@@ -130,6 +130,59 @@ Prioritized from cross-ecosystem research (official `HaveIBeenPwned.Cli` / `have
 - [x] **Release supply-chain assets** — attach a CycloneDX SBOM (`pwned-<version>.cdx.json`) and the Sigstore-signed build provenance bundle to each GitHub Release.
 - [x] **Expanded alert destinations** — add Microsoft Teams (Adaptive Cards), PagerDuty (Events API v2), SMTP email, and GitHub Issue auto-creation/commenting for CI monitoring pipelines.
 
+## Fixes & Hardening
+
+Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority)** come first.
+
+### Correctness
+- [ ] **Same-file baselines never alert (priority)** — `account`, `domain`, and `search` write `--save-baseline` before diffing against `--baseline`, so the documented same-path setup diffs each snapshot against itself: no webhook, no exit 8. Diff first, then save.
+- [ ] **Exit non-zero when checks fail (priority)** — batch `account`/`password` runs and `monitor` record per-target errors (401, 429, network) but exit 0, even with `--fail-if-pwned`, so CI fails open. Exit with the most specific error code when any target errors.
+- [ ] **False negatives from malformed dump lines (priority)** — the text-dump binary search in `OfflinePasswordsClient` returns "not found" as soon as a probe lands on a line without `:`. Skip malformed lines instead, and add property tests checking text, directory, `PWNB`, and `PWNL` lookups against a reference set.
+- [ ] **`monitor` loses alerts when a notification fails** — baselines and history are saved before notifications are sent, so a failed send drops the alert permanently, and one failing channel stops the rest. Save after delivery and send each channel independently.
+- [ ] **Single-file download resume ignores hash mode** — resuming `offline download --single` with `--ntlm` after an interrupted SHA-1 run merges both hash types into one file. Key the `.part` work directory by mode or refuse a mismatched resume.
+- [ ] **Exit codes for bad API responses and corrupt baselines** — `account-range` and `monitor` catch pydantic `ValidationError` as a `ValueError` usage error (exit 2), and corrupt `monitor` baselines also exit 2 instead of 7.
+- [ ] **Silent breach-catalog failures** — `audit --check-breaches` and `domain-report` treat a failed `/breaches` fetch as an empty catalog, producing zero correlations and default report fields without a warning.
+- [ ] **CSV parser errors crash the MCP server** — a `csv.Error` (for example an oversized field) escapes the `audit_vault` tool's error handling, so one bad file ends the `pwned mcp` stdio loop.
+- [ ] **KeePass credential errors exit 1** — a wrong KeePass master password or corrupt `.kdbx` raises pykeepass's own exceptions, which `audit` doesn't catch, printing a traceback instead of exiting 7.
+- [ ] **Range server leaks its port on backend errors** — `PwnedRangeServer` binds the socket before opening its backend and doesn't close it if that fails.
+- [ ] **Directory refresh stats** — `hashes_written` omits prefixes skipped as unchanged (HTTP 304), so incremental refreshes under-report the dataset size.
+
+### Security
+- [ ] **Secrets in error output (priority)** — a failed webhook post echoes the full webhook URL (the credential) to stderr, and `monitor` config validation errors echo the expanded GitHub token or SMTP password. Report status code and host only, and set `hide_input_in_errors` on the notification config models.
+- [ ] **Password validators echo the plaintext password (priority)** — the documented `SafePassword` Pydantic/FastAPI pattern includes the rejected password in `ValidationError` text and FastAPI 422 bodies. Ship a safe annotated type and update the examples to hide input.
+- [ ] **Refuse SMTP login over cleartext** — `EmailNotifyConfig` accepts credentials with neither `use_tls` nor `use_ssl`; require TLS or an explicit opt-in.
+- [ ] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
+- [ ] **Webhook URL from the environment** — `--notify-webhook` has no environment variable, so the URL (a credential) shows up in `ps` output and shell history; `--pagerduty-routing-key` already has one.
+- [ ] **Bound vault KDF parameters and archive sizes** — Bitwarden encrypted-export KDF iterations and memory, and 1PUX decompressed size, are unbounded, so a crafted file can hang `audit` or exhaust memory.
+- [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
+- [ ] **MCP tool output scope** — tool errors can echo fragments of arbitrary local JSON files, and `audit_vault` with `check_breaches` sends vault email addresses to HIBP in full, which the MCP tools table doesn't mention. Hide error input, consider an allowed root directory, and document the email lookup.
+- [ ] **GitHub issue alerts and repo visibility** — `monitor` posts monitored email addresses and their exposures into issues without checking whether the repository is public.
+
+### Reliability & Performance
+- [ ] **Shared retry policy for Pwned Passwords** — `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` never retry and report 429 as a generic `HIBPError` (exit 6, not 5), and the downloader has its own retry loop. Share one retry and error-mapping helper; land it with the `base_url` option under Planned.
+- [ ] **Rate-limit audit email lookups** — `audit --check-breaches` sends account lookups without RPM pacing, and one persistent 429 aborts the whole audit. Reuse the `batch` pacing and record per-email errors.
+- [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
+- [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.
+- [ ] **Non-blocking download writes** — `offline download` writes shards and rewrites the ETag index synchronously on the event loop, stalling all workers.
+- [ ] **Concurrent MCP audits** — the MCP `audit_vault` tool checks passwords one request at a time; the CLI uses the async path.
+- [ ] **Cache eviction** — expired `ResponseCache` files are never deleted, so a long-running `pwned serve` proxy cache grows without bound.
+- [ ] **Incremental async batch progress** — async password batches report progress only after every lookup finishes.
+
+### Tests & Tooling
+- [ ] **Real-crypto vault tests** — Bitwarden decryption is tested only against a fake `cryptography` module and KeePass only against mocks. Add `cryptography` and `pykeepass` to the dev group with known-answer fixtures, and narrow the `except Exception` that reports any failure as "Invalid master password".
+- [ ] **Scheduled integration tests** — the integration suite uses HIBP's public test key but never runs in CI; add a weekly scheduled job that doesn't gate PRs.
+- [ ] **Test minimum dependency versions** — CI never resolves the declared floors (`httpx>=0.27`, `pydantic>=2.0`, `pydantic-settings>=2.0`); add a `--resolution lowest-direct` job and raise floors that fail.
+- [ ] **Raise the coverage gate to 100%** — line and branch coverage is already 100%, but CI enforces 95%.
+- [ ] **Reproducible GitHub Action installs** — `action.yml` installs from git with fresh dependency resolution (ignoring `uv.lock`) and falls back to `main`; use the release image or a lockfile-derived constraints file.
+- [ ] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.
+
+### Code Health & Docs
+- [ ] **Consolidate hashing helpers** — password hashing and hex validation are duplicated across `passwords.py`, `offline.py`, `offline_index.py`, and `_parsers.py`, with private helpers imported across modules.
+- [ ] **Split `audit.py`** — 1,600+ lines of vault parsers plus the audit engine; separate the parsers from the engine and share the duplicated sync/async breach-correlation setup.
+- [ ] **Fix the `proxy=` claim in the Python API docs** — `send_webhook_notification` and `send_github_issue_notification` accept `client=` only.
+- [ ] **Align package metadata with the SDK positioning** — the `pyproject.toml` description and the container image's description label still say "CLI tool and Python client", and the README's library install isn't pinned to a release tag.
+- [ ] **Pre-commit hook note on the docs site** — the `docs/monitoring-and-ci.md` snippet omits that the hook runs in the `manual` stage (`--hook-stage manual`), which the README explains.
+
 ## Planned
 
 Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.com/cli), which covers one-off API lookups. Items marked **(priority)** come first.
