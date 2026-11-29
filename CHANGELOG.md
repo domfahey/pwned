@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.6.1 tarball.
+- Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
 ## [0.6.1] - 2026-11-28
 

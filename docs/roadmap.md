@@ -142,7 +142,8 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [ ] **Single-file download resume ignores hash mode** — resuming `offline download --single` with `--ntlm` after an interrupted SHA-1 run merges both hash types into one file. Key the `.part` work directory by mode or refuse a mismatched resume.
 - [ ] **Exit codes for bad API responses and corrupt baselines** — `account-range` and `monitor` catch pydantic `ValidationError` as a `ValueError` usage error (exit 2), and corrupt `monitor` baselines also exit 2 instead of 7.
 - [ ] **Silent breach-catalog failures** — `audit --check-breaches` and `domain-report` treat a failed `/breaches` fetch as an empty catalog, producing zero correlations and default report fields without a warning.
-- [ ] **Vault parser errors crash the MCP server** — pykeepass and `csv.Error` exceptions escape the audit error handling, so one bad file ends the `pwned mcp` stdio loop.
+- [ ] **CSV parser errors crash the MCP server** — a `csv.Error` (for example an oversized field) escapes the `audit_vault` tool's error handling, so one bad file ends the `pwned mcp` stdio loop.
+- [ ] **KeePass credential errors exit 1** — a wrong KeePass master password or corrupt `.kdbx` raises pykeepass's own exceptions, which `audit` doesn't catch, printing a traceback instead of exiting 7.
 - [ ] **Range server leaks its port on backend errors** — `PwnedRangeServer` binds the socket before opening its backend and doesn't close it if that fails.
 - [ ] **Directory refresh stats** — `hashes_written` omits prefixes skipped as unchanged (HTTP 304), so incremental refreshes under-report the dataset size.
 
