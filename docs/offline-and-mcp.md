@@ -38,7 +38,14 @@ pwned offline download /data/pwned-passwords-ntlm.txt \
 | `--force-refresh` | `False` | Ignore cached shards and saved ETags, forcing a full re-download and rebuilding the ETag index |
 
 How it works:
-- **Per-prefix directory mode (CLI default):** Atomically writes flat `00000.txt`–`FFFFF.txt` range files directly under `OUTPUT` and checkpoints hash mode (`sha1`/`ntlm`) plus prefix ETags in `.pwned-index.json` (or `--etag-cache`), directly compatible with `hibp password download`. Subsequent runs send `If-None-Match` so unchanged ranges return `HTTP 304 Not Modified` without re-reading cached files from disk. Mixing SHA-1 and NTLM modes against an indexed directory is rejected unless rebuilding with `--force-refresh` or `--no-resume`. Pass `--overwrite` / `-o` to write into a non-empty directory that has no saved index.
+- **Per-prefix directory mode** writes `00000.txt`–`FFFFF.txt` and checkpoints the hash mode and
+  prefix ETags in `.pwned-index.json` or `--etag-cache`. Later refreshes use `If-None-Match`
+  so unchanged ranges can return HTTP 304. Use `--overwrite` to update a nonempty directory
+  without an index.
+- **Changing hash modes** requires `--force-refresh` or `--no-resume` and enough space to stage
+  the new directory alongside the old one. During the switch, lookups may briefly be unavailable.
+  Reopen clients or restart `pwned serve` with the new mode after conversion. A server still
+  using the old directory returns HTTP 503.
 - **Single-file mode (`--single` / `-s`):** Atomically stages partial prefixes in 256 buckets under `.<output>.part/<00..FF>/<PREFIX>.txt` so filesystems (APFS/NTFS/ext4) never hold 1M staging files in a single directory, then merges shards in strict hexadecimal order (with zero-count entries stripped) into a temp file and atomically swaps it into `OUTPUT` via `os.replace()`. Pass `--overwrite` / `-o` when replacing an existing single file.
 - **Bounded worker pool & TTY progress:** Uses a fixed-size async worker pool (`--concurrency` / `--parallelism` / `-p`) to keep memory flat across all 1,048,576 prefixes while reporting live progress to `stderr` when attached to a TTY (so `--json`/`--format` stdout stays clean).
 - **Download statistics (`DownloadStats`):** Both CLI output and `download_offline_db()` return a `DownloadStats` model with `prefixes_total`, `prefixes_downloaded`, `prefixes_cached`, `hashes_written` (hashes written during that run), `elapsed_seconds`, `ranges_per_second`, `output_path`, `ntlm`, and `directory`.

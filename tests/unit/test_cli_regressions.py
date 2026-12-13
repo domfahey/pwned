@@ -171,6 +171,42 @@ def test_positive_sarif(
         assert "stealer logs" not in findings[0]["message"]["text"]
 
 
+def test_single_password_sarif_respects_threshold(cli_runner: CliRunner, tmp_path: Path) -> None:
+    digest = "A" * 40
+    dump = tmp_path / "dump.txt"
+    dump.write_text(digest + ":1\n")
+    result = cli_runner.invoke(
+        cli,
+        [
+            "password",
+            "--offline-db",
+            str(dump),
+            "--hashed",
+            "--threshold",
+            "2",
+            "--fail-if-pwned",
+            "--format",
+            "sarif",
+            digest,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["runs"][0]["results"] == []
+
+
+def test_legacy_password_batch_429_is_rate_limited(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(status_code=429, headers={"Retry-After": "0"}, is_reusable=True)
+    result = cli_runner.invoke(
+        cli,
+        ["password", "--stdin", "--hashed", "--json"],
+        input="A" * 40 + "\n" + "B" * 40 + "\n",
+    )
+    assert [item["error"] for item in json.loads(result.stdout)] == ["HTTP 429", "HTTP 429"]
+    assert result.exit_code == 5
+
+
 @pytest.mark.parametrize("alias", ["findings", "breaches", "pastes", "new_exposures"])
 def test_domain_aliases_are_data(cli_runner: CliRunner, httpx_mock: HTTPXMock, alias: str) -> None:
     httpx_mock.add_response(json={alias: ["Demo"]})

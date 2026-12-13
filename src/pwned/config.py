@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import importlib
 import os
-import re
 import tempfile
 from contextlib import suppress
+from io import StringIO
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
+from dotenv.parser import parse_stream
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, DotEnvSettingsSource, SettingsConfigDict
 
@@ -16,7 +17,6 @@ KEYRING_SERVICE = "pwned"
 KEYRING_USERNAME = "hibp_api_key"
 ConfigBackend = Literal["file", "keyring"]
 _API_KEY_ENV_VAR = "HIBP_API_KEY"
-_API_KEY_ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?HIBP_API_KEY\s*=", re.IGNORECASE)
 _KEYRING_INSTALL_HINT = "uv pip install 'pwned[keyring]'"
 _MIN_MASKED_LENGTH = 9
 
@@ -32,6 +32,31 @@ def _validate_api_key(api_key: str) -> None:
         raise ValueError("API key must not be empty.")
     if "\n" in api_key or "\r" in api_key:
         raise ValueError("API key must not contain newline characters.")
+
+
+def _edit_api_key_binding(content: str, new_key: str | None) -> tuple[bool, str]:
+    """Edit only real dotenv bindings, preserving comments and multiline values."""
+    chunks: list[str] = []
+    found = False
+    for binding in parse_stream(StringIO(content)):
+        original = binding.original.string
+        if binding.key is None or binding.key.casefold() != _API_KEY_ENV_VAR.casefold():
+            chunks.append(original)
+            continue
+
+        # The parser includes preceding blank lines in the binding.
+        leading = original[: len(original) - len(original.lstrip())]
+        chunks.append(leading.rstrip(" \t"))
+        if new_key is not None and not found:
+            chunks.append(f"{_API_KEY_ENV_VAR}={new_key}\n")
+        found = True
+
+    edited = "".join(chunks)
+    if new_key is not None and not found:
+        if edited and not edited.endswith(("\n", "\r")):
+            edited += "\n"
+        edited += f"{_API_KEY_ENV_VAR}={new_key}\n"
+    return found, edited
 
 
 def _import_keyring() -> _KeyringModule:
@@ -111,22 +136,9 @@ def save_api_key(api_key: str, *, path: Path | None = None) -> Path:
     if created_parent and os.name == "posix":
         os.chmod(target.parent, 0o700)
 
-    existing_lines = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
-    new_lines: list[str] = []
-    replaced = False
-    prefix = f"{_API_KEY_ENV_VAR}="
-    for line in existing_lines:
-        if _API_KEY_ASSIGNMENT.match(line):
-            if not replaced:
-                new_lines.append(f"{prefix}{api_key}")
-                replaced = True
-        else:
-            new_lines.append(line)
-
-    if not replaced:
-        new_lines.append(f"{prefix}{api_key}")
-
-    _write_env_file_atomic(target, "\n".join(new_lines) + "\n")
+    existing_content = target.read_text(encoding="utf-8") if target.exists() else ""
+    _, new_content = _edit_api_key_binding(existing_content, api_key)
+    _write_env_file_atomic(target, new_content)
     return target
 
 
@@ -136,16 +148,16 @@ def clear_api_key(*, path: Path | None = None) -> bool:
     if not target.exists():
         return False
 
-    lines = target.read_text(encoding="utf-8").splitlines()
-    remaining = [line for line in lines if not _API_KEY_ASSIGNMENT.match(line)]
-    if len(remaining) == len(lines):
+    content = target.read_text(encoding="utf-8")
+    removed, remaining_content = _edit_api_key_binding(content, None)
+    if not removed:
         return False
 
-    if not any(line.strip() for line in remaining):
+    if not remaining_content.strip():
         target.unlink()
         return True
 
-    _write_env_file_atomic(target, "\n".join(remaining) + "\n")
+    _write_env_file_atomic(target, remaining_content)
     return True
 
 

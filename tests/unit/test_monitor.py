@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import smtplib
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
+from pwned.baseline import save_baseline
 from pwned.client import HIBPClient, HIBPError, NotFoundError
 from pwned.formatting import format_output, serialize
 from pwned.history import ExposureHistoryStore
@@ -513,7 +516,9 @@ def test_run_monitor_baselines_safe_names_diff_and_save_order(tmp_path: Path) ->
     report1 = run_monitor(cfg, stub1, save_baselines=True)  # type: ignore[arg-type]
     assert report1.new_exposures == 5
 
-    acc_file = baseline_dir / f"account_{_account_hash(traversal_email)}.json"
+    scope = cfg.accounts[0].model_dump_json(exclude={"truncate"})
+    account_name = f"account_{_account_hash(traversal_email)}_{_account_hash(scope)}.json"
+    acc_file = baseline_dir / account_name
     dom_file = baseline_dir / f"domain_{_domain_hash('Example.COM')}.json"
     assert acc_file.is_file()
     assert dom_file.is_file()
@@ -550,6 +555,147 @@ def test_run_monitor_baselines_safe_names_diff_and_save_order(tmp_path: Path) ->
     # Fourth run after save_baselines=True -> updated baseline has everything, so 0 new
     report4 = run_monitor(cfg, stub2, save_baselines=False)  # type: ignore[arg-type]
     assert report4.new_exposures == 0
+
+
+def test_account_baseline_follows_scope_when_siblings_change(tmp_path: Path) -> None:
+    first = MonitorAccountTarget(email="alice@example.com", domain="one.example")
+    second = first.model_copy(update={"domain": "two.example"})
+    found = SearchResult(breaches=[Breach(Name="Adobe")])
+    clean = SearchResult()
+    client = Mock(spec=HIBPClient)
+    counts = []
+    for targets, results in [
+        ([first], [found]),
+        ([first, second], [found, clean]),
+        ([first, second], [clean, clean]),
+        ([first], [found]),
+    ]:
+        client.search_account.side_effect = results
+        config = MonitorConfig(baseline_dir=tmp_path, accounts=targets)
+        counts.append(run_monitor(config, client, save_baselines=True).new_exposures)
+    assert counts == [1, 0, 0, 1]
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_existing_account_baseline_migrates_once(tmp_path: Path, scoped: bool) -> None:
+    first = MonitorAccountTarget(email="alice@example.com", domain="one.example")
+    second = first.model_copy(update={"domain": "two.example"})
+    identifier = first.model_dump_json(exclude={"truncate"}) if scoped else first.email
+    legacy = tmp_path / f"account_{_account_hash(identifier)}.json"
+    found = SearchResult(breaches=[Breach(Name="Adobe")])
+    save_baseline(legacy, found)
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = found
+
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[first])
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 0
+    config = config.model_copy(update={"accounts": [second]})
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 1
+
+
+@pytest.mark.parametrize(
+    ("email_timestamp", "unique_email", "email_found", "expected_new"),
+    [
+        pytest.param(102, True, False, 1, id="email-newer"),
+        pytest.param(100, True, False, 0, id="scope-newer"),
+        pytest.param(101, True, False, 1, id="same-time-conflict"),
+        pytest.param(101, True, True, 0, id="same-time-agreement"),
+        pytest.param(102, False, False, 0, id="multiple-scopes"),
+    ],
+)
+def test_account_baseline_migrates_latest_legacy_snapshot(
+    tmp_path: Path, email_timestamp: int, unique_email: bool, email_found: bool, expected_new: int
+) -> None:
+    first = MonitorAccountTarget(email="alice@example.com", domain="one.example")
+    second = first.model_copy(update={"domain": "two.example"})
+    scope = first.model_dump_json(exclude={"truncate"})
+    legacy_scope = tmp_path / f"account_{_account_hash(scope)}.json"
+    legacy_email = tmp_path / f"account_{_account_hash(first.email)}.json"
+    found = SearchResult(breaches=[Breach(Name="Adobe")])
+    clean = SearchResult()
+    save_baseline(legacy_scope, found)
+    save_baseline(legacy_email, found if email_found else clean)
+    os.utime(legacy_scope, (101, 101))
+    os.utime(legacy_email, (email_timestamp, email_timestamp))
+
+    targets = [first] if unique_email else [first, second]
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=targets)
+    client = Mock(spec=HIBPClient)
+    results = [found] if unique_email else [found, clean]
+    client.search_account.side_effect = results * 2
+
+    assert run_monitor(config, client, save_baselines=True).new_exposures == expected_new
+    assert run_monitor(config, client).new_exposures == 0
+
+
+@pytest.mark.parametrize("block_snapshot", [False, True])
+def test_invalid_baseline_directory_does_not_deliver_or_commit_history(
+    tmp_path: Path, block_snapshot: bool
+) -> None:
+    baseline_dir = tmp_path / "blocked"
+    blocked = baseline_dir
+    if block_snapshot:
+        blocked = baseline_dir / f"domain_{_domain_hash('example.com')}.json"
+        blocked.mkdir(parents=True)
+    unrelated = blocked / "notes" if block_snapshot else blocked
+    unrelated.write_text("unrelated file", encoding="utf-8")
+    db_path = tmp_path / "history.db"
+    config = MonitorConfig(
+        baseline_dir=baseline_dir,
+        db_path=db_path,
+        domains=[MonitorDomainTarget(domain="example.com")],
+    )
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    deliver = Mock()
+
+    with pytest.raises(OSError):
+        run_monitor(config, client, save_baselines=True, on_report=deliver)
+
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().total_runs == 0
+    deliver.assert_not_called()
+    assert unrelated.read_text(encoding="utf-8") == "unrelated file"
+    blocked.rename(tmp_path / "original")
+    report = run_monitor(config, client, save_baselines=True)
+    assert report.new_exposures == 1
+    assert report.history_summary is not None
+    assert report.history_summary.new_in_latest_run == 1
+
+
+def test_late_baseline_publication_failure_restores_files_and_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline_dir = tmp_path / "baselines"
+    db_path = tmp_path / "history.db"
+    domains = ["first.example", "second.example", "third.example"]
+    paths = [baseline_dir / f"domain_{_domain_hash(domain)}.json" for domain in domains]
+    save_baseline(paths[0], {"breaches": {"ops": ["Adobe"]}, "stealer_logs": {}})
+    original = paths[0].read_bytes()
+    config = MonitorConfig(
+        baseline_dir=baseline_dir,
+        db_path=db_path,
+        domains=[MonitorDomainTarget(domain=domain) for domain in domains],
+    )
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe", "LinkedIn"]}
+    replace = os.replace
+
+    def fail_last_publication(source: Path, destination: Path) -> None:
+        if destination == paths[2]:
+            raise OSError("baseline publication failed")
+        replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_last_publication)
+        with pytest.raises(OSError, match="baseline publication failed"):
+            run_monitor(config, client, save_baselines=True)
+
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().total_runs == 0
+    assert list(baseline_dir.iterdir()) == paths[:1]
+    assert paths[0].read_bytes() == original
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 5
 
 
 def test_run_monitor_corrupt_domain_baseline_raises_value_error(tmp_path: Path) -> None:

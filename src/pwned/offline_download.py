@@ -19,6 +19,7 @@ from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
 from pwned.offline import _detect_directory_mode
+from pwned.offline_index import _PREFIX_FILE_RE
 from pwned.passwords import BASE_URL, _validated_range
 
 MAX_PREFIX_EXCLUSIVE = 0x100000
@@ -137,29 +138,75 @@ def _merge_shards(
     return hashes_written
 
 
+def _discard_ranges(directory: Path, output: Path, index: Path) -> None:
+    """Remove only managed files. Never recursively delete a previously live tree."""
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if (
+                _PREFIX_FILE_RE.fullmatch(entry.name)
+                or entry.name == DEFAULT_INDEX_FILENAME
+                or output / entry.name == index
+            ) and entry.is_file(follow_symlinks=False):
+                os.unlink(entry.path)
+    # If an unexpected entry appeared, retain it and report its location.
+    directory.rmdir()
+
+
 def _publish_conversion(
     staged: Path, output: Path, prefixes: range, index: Path, etags: dict[str, str], mode: str
 ) -> None:
-    """Publish only complete conversions. Keep the previous shards until the index commits."""
-    backup = staged / "previous"
-    backup.mkdir()
+    """Switch complete directories so no live index can describe mixed shards."""
+    if output.is_symlink():
+        raise OSError(f"Cannot replace a symlinked offline directory: {output}")
+    local_index = index.parent == output
+    if local_index:
+        if os.path.lexists(staged / index.name):
+            raise ValueError("ETag index cannot replace a hash range")
+        _save_etags(staged / index.name, etags, mode=mode)
+    if (output / DEFAULT_INDEX_FILENAME).exists() and not (
+        staged / DEFAULT_INDEX_FILENAME
+    ).exists():
+        _save_etags(staged / DEFAULT_INDEX_FILENAME, {}, mode=mode)
+
+    inspected = output.stat()
+    other_entries = []
+    with os.scandir(output) as entries:
+        for entry in entries:
+            if _PREFIX_FILE_RE.fullmatch(entry.name):
+                if int(entry.name[:5], 16) not in prefixes:
+                    raise ValueError("Mode conversion must replace all existing hash ranges")
+            elif entry.name != DEFAULT_INDEX_FILENAME and Path(entry.path) != index:
+                if os.path.lexists(staged / entry.name):
+                    raise OSError(f"Name collides with an offline database file: {entry.path}")
+                other_entries.append(entry.name)
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise OSError(f"Offline destination must be a regular file: {entry.path}")
+
+    shutil.copymode(output, staged)
+    backup = staged.parent / "previous"
+    moved = []
+    output.replace(backup)
     try:
-        for prefix in prefixes:
-            name = f"{prefix:05X}.txt"
-            if (output / name).exists():
-                (output / name).replace(backup / name)
-            (staged / name).replace(output / name)
-        _save_etags(index, etags, mode=mode)
+        parked = backup.stat()
+        if not os.path.samestat(inspected, parked) or inspected.st_mtime_ns != parked.st_mtime_ns:
+            raise OSError(f"Offline directory changed during conversion: {output}")
+        for name in other_entries:
+            (backup / name).replace(staged / name)
+            moved.append(name)
+        staged.replace(output)
+        if not local_index:
+            _save_etags(index, etags, mode=mode)
     except BaseException:
-        for prefix in prefixes:
-            name = f"{prefix:05X}.txt"
-            if (backup / name).exists():
-                (backup / name).replace(output / name)
-            elif not (staged / name).exists():
-                (output / name).unlink(missing_ok=True)
-            else:
-                break
+        # Only restore the directory name once all unrelated entries are back.
+        # If recovery fails, the caller keeps both trees for manual recovery.
+        if not staged.exists():
+            output.replace(staged)
+        for name in moved:
+            (staged / name).replace(backup / name)
+        backup.replace(output)
         raise
+    _discard_ranges(backup, output, index)
 
 
 async def download_offline_db(
@@ -236,6 +283,15 @@ async def download_offline_db(
     existing_etags, existing_mode = (
         _load_index(index_path) if index_path is not None else ({}, None)
     )
+    if directory:
+        if not output_path.is_dir():
+            existing_etags, existing_mode = {}, None
+        elif existing_mode is None or etag_cache_path is not None:
+            detected = _detect_directory_mode(output_path)
+            if detected is not None:
+                if existing_mode not in (None, detected):
+                    existing_etags = {}
+                existing_mode = detected
     converting = directory and existing_mode is not None and existing_mode != requested_mode
     if converting and existing_mode is not None and resume and not force:
         raise ValueError(
@@ -372,8 +428,9 @@ async def download_offline_db(
     shard_dir = output_path
     try:
         if converting and dir_index is not None:
-            with tempfile.TemporaryDirectory(dir=output_path.parent) as staging:
-                shard_dir = Path(staging)
+            staging = Path(tempfile.mkdtemp(dir=output_path.parent))
+            try:
+                shard_dir = staging / "new"
                 await _download()
                 _publish_conversion(
                     shard_dir,
@@ -383,6 +440,12 @@ async def download_offline_db(
                     etags,
                     requested_mode,
                 )
+            finally:
+                # Preserve both trees if the filesystem refused a rollback.
+                if not (staging / "previous").exists():
+                    if shard_dir.exists():
+                        _discard_ranges(shard_dir, output_path, dir_index)
+                    staging.rmdir()
         else:
             await _download()
     finally:

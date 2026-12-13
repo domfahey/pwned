@@ -15,7 +15,8 @@ DEFAULT_TTL_SECONDS = 3600
 
 def _service_cache_key(key: str, base: httpx.URL, default: str) -> str:
     """Keep the standard service keys and isolate custom origins and base paths."""
-    service = f"{base.scheme}://{base.netloc.decode('ascii')}{base.path.rstrip('/')}"
+    wire_path = base.raw_path.partition(b"?")[0].decode("ascii")
+    service = f"{base.scheme}://{base.netloc.decode('ascii')}{wire_path.removesuffix('/')}"
     return key if service == default else f"{service}|{key}"
 
 

@@ -302,6 +302,25 @@ class TestOfflineSingleFileMode:
 
 
 class TestOfflineDirectoryMode:
+    @pytest.mark.parametrize("publish_replacement", [False, True])
+    def test_running_server_reports_unavailable_directory(
+        self, tmp_path: Path, publish_replacement: bool
+    ) -> None:
+        directory = _write_range_dir(tmp_path / "db", [("A" * 40, 7)], index_mode="sha1")
+        server = create_range_server(host="127.0.0.1", port=0, offline_db=directory)
+        with _running_server(server), httpx.Client(base_url=server.url) as client:
+            directory.replace(tmp_path / "previous")
+            if publish_replacement:
+                _write_range_dir(directory, [("A" * 32, 2)], index_mode="ntlm")
+
+            response = client.get("/range/AAAAA")
+
+            assert response.status_code == 503
+            assert str(directory) not in response.text
+            assert server.metrics.snapshot()["pwned_range_errors_total"] == 1
+            with pytest.raises(OSError, match="reopen"):
+                server.lookup_range("AAAAA")
+
     def test_sha1_directory_existing_missing_and_malformed(self, tmp_path: Path) -> None:
         pw_hash = _sha1_hex("password")
         prefix = pw_hash[:5]

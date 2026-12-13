@@ -46,6 +46,22 @@ def test_cache_separates_service_origins_and_paths(httpx_mock: HTTPXMock, ranges
     asyncio.run(check())
 
 
+def test_cache_separates_distinct_encoded_range_base_paths(tmp_path: Path) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if b"%2F" in request.url.raw_path:
+            if b"//range/" in request.url.raw_path:
+                return httpx.Response(200, text="A" * 35 + ":9\n")
+            return httpx.Response(200, text="")
+        return httpx.Response(200, text="A" * 35 + ":7\n")
+
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    for path, expected in [("one%2Ftwo", 0), ("one/two", 7), ("a%2Fb/", 0), ("a%2Fb//", 9)]:
+        transport = httpx.MockTransport(respond)
+        with httpx.Client(base_url=f"https://example.test/{path}", transport=transport) as raw:
+            assert PwnedPasswordsClient(client=raw).check_hash("A" * 40) == expected
+            assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == expected
+
+
 def test_default_ttl_seconds() -> None:
     assert DEFAULT_TTL_SECONDS == 3600
 

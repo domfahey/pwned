@@ -17,7 +17,7 @@ from pwned.cache import ResponseCache
 from pwned.client import REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import _HIBPBase
-from pwned.offline import OfflinePasswordsClient, _find_line_start
+from pwned.offline import OfflinePasswordsClient, _find_line_start, _read_directory_range
 from pwned.offline_index import CompactIndexReader, OfflineFormat
 from pwned.passwords import PwnedPasswordsClient, _validate_prefix
 
@@ -201,17 +201,15 @@ class _RangeBackend(Protocol):
 class _OfflineDirectoryBackend:
     backend_name: ServerBackendKind = "offline"
 
-    def __init__(self, directory: Path, *, ntlm: bool) -> None:
-        self._directory = directory
-        self._ntlm = ntlm
-        self.mode_name: ServerModeKind = "ntlm" if ntlm else "sha1"
+    def __init__(self, validated: OfflinePasswordsClient) -> None:
+        self._directory = validated.path
+        self._opened = validated._directory_stat
+        self._ntlm = validated.ntlm
+        self.mode_name: ServerModeKind = "ntlm" if self._ntlm else "sha1"
 
     def get_range(self, prefix: str, *, ntlm: bool) -> dict[str, int]:
         _check_offline_mode(configured_ntlm=self._ntlm, requested_ntlm=ntlm)
-        prefix_file = self._directory / f"{prefix}.txt"
-        if not prefix_file.is_file():
-            return {}
-        return _parse_range_response(prefix_file.read_text(encoding="utf-8"))
+        return _read_directory_range(self._directory, self._opened, prefix)
 
     def close(self) -> None:
         return
@@ -347,6 +345,10 @@ class _RangeRequestHandler(BaseHTTPRequestHandler):
             range_server.metrics.record_error()
             self._send_response(HTTPStatus.BAD_REQUEST, f"{exc}\n".encode())
             return
+        except OSError:
+            range_server.metrics.record_error()
+            self._send_response(HTTPStatus.SERVICE_UNAVAILABLE, b"Service Unavailable\n")
+            return
         except HIBPError:
             range_server.metrics.record_error(upstream=True)
             self._send_response(
@@ -455,7 +457,7 @@ class PwnedRangeServer:
         self._backend: _RangeBackend
         if offline_path is not None:
             if offline_format == "directory":
-                self._backend = _OfflineDirectoryBackend(offline_path, ntlm=ntlm)
+                self._backend = _OfflineDirectoryBackend(validated)
             elif offline_format == "compact":
                 self._backend = _OfflineCompactBackend(offline_path, ntlm=ntlm)
             else:

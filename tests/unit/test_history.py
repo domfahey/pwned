@@ -166,6 +166,131 @@ def test_same_timestamp_distinguishes_changes_by_run(
             assert (trend.new_in_latest_run, trend.resolved_in_latest_run) == (new, resolved)
 
 
+@pytest.mark.parametrize("repeat_first", [True, False])
+@pytest.mark.parametrize("already_migrated", [False, True])
+def test_legacy_same_timestamp_changes_are_not_double_counted(
+    tmp_path: Path, repeat_first: bool, already_migrated: bool
+) -> None:
+    db_path = tmp_path / "legacy.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(db_path) as store:
+        for domains in (["a.test"], ["a.test", "b.test"] if repeat_first else ["b.test"]):
+            store.record_snapshot(
+                checked_targets=[("domain", domain) for domain in domains],
+                observed_exposures=[
+                    ("domain", domain, "alias_breach", "a:Demo") for domain in domains
+                ],
+                timestamp=stamp,
+            )
+    with closing(sqlite3.connect(db_path)) as db:
+        if already_migrated:
+            # The previous migration counted A again alongside the actual new B.
+            db.execute(
+                "INSERT INTO latest_target_changes "
+                "SELECT MAX(id), 'domain', 'a.test', 1, 0 FROM monitor_runs"
+            )
+            db.commit()
+        else:
+            db.execute("DROP TABLE latest_target_changes")
+
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().new_in_latest_run == 1
+        if repeat_first:
+            assert store.get_trend_summary(target="a.test").new_in_latest_run == 0
+            assert store.get_trend_summary(target="b.test").new_in_latest_run == 1
+        else:
+            # Neither target was checked twice. Only the global count is known.
+            for domain in ("a.test", "b.test"):
+                with pytest.warns(UserWarning, match="ambiguous"):
+                    assert store.get_trend_summary(target=domain).new_in_latest_run == 0
+
+
+def test_legacy_repair_preserves_a_concurrent_snapshot(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    with ExposureHistoryStore(db_path) as writer:
+        writer.record_snapshot(
+            checked_targets=[("domain", "a.test")],
+            observed_exposures=[("domain", "a.test", "alias_breach", "a:Demo")],
+        )
+        with writer._conn:
+            writer._conn.execute("UPDATE latest_target_changes SET new_count = 2")
+
+        def before_write(sql: str) -> None:
+            if sql == "BEGIN IMMEDIATE":
+                writer.record_snapshot(
+                    checked_targets=[("domain", "a.test")], observed_exposures=[]
+                )
+
+        class Reader(ExposureHistoryStore):
+            def _initialize(self) -> None:
+                self._conn.set_trace_callback(before_write)
+                super()._initialize()
+
+        with Reader(db_path) as reader:
+            trend = reader.get_trend_summary(target="a.test")
+            assert (trend.total_runs, trend.new_in_latest_run, trend.resolved_in_latest_run) == (
+                2,
+                0,
+                1,
+            )
+
+
+def test_legacy_reactivation_at_older_timestamp_is_ambiguous(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(db_path) as store:
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test"), ("domain", "b.test")],
+            observed_exposures=[
+                ("domain", "a.test", "alias_breach", "a:Demo"),
+                ("domain", "b.test", "alias_breach", "b:Demo"),
+            ],
+            timestamp=stamp,
+        )
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test")],
+            observed_exposures=[],
+            timestamp=stamp + timedelta(days=1),
+        )
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test")],
+            observed_exposures=[("domain", "a.test", "alias_breach", "a:Demo")],
+            timestamp=stamp,
+        )
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("DROP TABLE latest_target_changes")
+
+    with ExposureHistoryStore(db_path) as store:
+        for domain in ("a.test", "b.test"):
+            with pytest.warns(UserWarning, match="ambiguous"):
+                assert store.get_trend_summary(target=domain).new_in_latest_run == 0
+
+
+def test_legacy_same_timestamp_resolutions_are_not_double_counted(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(db_path) as store:
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test"), ("domain", "b.test")],
+            observed_exposures=[
+                ("domain", "a.test", "alias_breach", "a:Demo"),
+                ("domain", "b.test", "alias_breach", "b:Demo"),
+            ],
+            timestamp=stamp - timedelta(days=1),
+        )
+        for domain in ("a.test", "b.test"):
+            store.record_snapshot(
+                checked_targets=[("domain", domain)], observed_exposures=[], timestamp=stamp
+            )
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("DROP TABLE latest_target_changes")
+
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().resolved_in_latest_run == 1
+        with pytest.warns(UserWarning, match="ambiguous"):
+            assert store.get_trend_summary(target="a.test").resolved_in_latest_run == 0
+
+
 def test_record_snapshot_lifecycle_new_active_resolved_reappeared(tmp_path: Path) -> None:
     db_path = tmp_path / "history.db"
     ts1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=UTC)

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.6.1 tarball.
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
+### Fixed
+- Monitor baselines now follow each account scope. Failed baseline writes roll back SQLite history, and legacy history reports warn when changes cannot be attributed to a target.
+- Offline hash mode conversions preserve unrelated files and prevent lookups from returning a false clean result during the switch. Reopen clients and restart `pwned serve` after conversion.
+- Single-password SARIF respects `--threshold`, rate-limited password batches return exit code 5, and distinct encoded service paths use separate cache entries.
+- Saving and clearing an API key now handles quoted dotenv assignments without changing unrelated settings.
+
 ## [0.6.1] - 2026-11-28
 
 ### Changed

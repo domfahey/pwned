@@ -276,6 +276,41 @@ class TestSaveApiKey:
             "HIBP_API_KEY=final-key\nHIBP_USER_AGENT=ua\n"
         )
 
+    def test_multiline_values_and_quoted_keys_are_preserved(self, tmp_path: Path) -> None:
+        custom = tmp_path / ".env"
+        custom.write_text(
+            "HIBP_USER_AGENT=\"one\n'HIBP_API_KEY'=example\nthree\"\n"
+            'HIBP_API_KEY=old\n# comment\n\n"HIBP_API_KEY"=literal\n',
+            encoding="utf-8",
+        )
+
+        save_api_key("fixture2", path=custom)
+        assert custom.read_text(encoding="utf-8") == (
+            "HIBP_USER_AGENT=\"one\n'HIBP_API_KEY'=example\nthree\"\n"
+            'HIBP_API_KEY=fixture2\n# comment\n\n"HIBP_API_KEY"=literal\n'
+        )
+        assert clear_api_key(path=custom)
+        assert custom.read_text(encoding="utf-8") == (
+            "HIBP_USER_AGENT=\"one\n'HIBP_API_KEY'=example\nthree\"\n"
+            '# comment\n\n"HIBP_API_KEY"=literal\n'
+        )
+
+    def test_save_api_key_separates_unterminated_existing_value(self, tmp_path: Path) -> None:
+        custom = tmp_path / ".env"
+        custom.write_text("HIBP_USER_AGENT=demo", encoding="utf-8")
+
+        save_api_key("fixture2", path=custom)
+
+        assert custom.read_text(encoding="utf-8") == "HIBP_USER_AGENT=demo\nHIBP_API_KEY=fixture2\n"
+
+    def test_clear_indented_api_key_does_not_indent_next_setting(self, tmp_path: Path) -> None:
+        custom = tmp_path / ".env"
+        custom.write_text("  HIBP_API_KEY=old\nHIBP_USER_AGENT=demo\n", encoding="utf-8")
+
+        assert clear_api_key(path=custom)
+
+        assert custom.read_text(encoding="utf-8") == "HIBP_USER_AGENT=demo\n"
+
     @pytest.mark.parametrize(
         "bad_key",
         ["", "   ", "\t", "abc\ndef", "abc\rdef", "abc\r\ndef"],
@@ -312,7 +347,10 @@ class TestSaveApiKey:
 
 
 class TestClearApiKey:
-    @pytest.mark.parametrize("prefix", ["export HIBP_API_KEY=", "HIBP_API_KEY = ", "hibp_api_key="])
+    @pytest.mark.parametrize(
+        "prefix",
+        ["export HIBP_API_KEY=", "HIBP_API_KEY = ", "hibp_api_key=", "'HIBP_API_KEY'="],
+    )
     @pytest.mark.parametrize("replace", [False, True])
     def test_clear_recognizes_loaded_assignments(
         self, prefix: str, replace: bool, monkeypatch: pytest.MonkeyPatch

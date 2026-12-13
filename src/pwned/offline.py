@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 from pathlib import Path
 from typing import BinaryIO
 
@@ -21,6 +22,7 @@ _SHA1_HEX_LEN = 40
 _NTLM_HEX_LEN = 32
 _BACKWARD_CHUNK_SIZE = 256
 _HEX_BYTES = re.compile(rb"[0-9A-Fa-f]+")
+_DIRECTORY_UNAVAILABLE = "Offline directory unavailable; reopen it to verify its hash mode"
 
 
 def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
@@ -45,6 +47,40 @@ def _detect_directory_mode(directory: Path) -> str | None:
                     if mode is not None:
                         break
     return mode
+
+
+def _require_directory_identity(directory: Path, opened: os.stat_result) -> None:
+    if not os.path.samestat(opened, directory.stat()):
+        raise OSError(_DIRECTORY_UNAVAILABLE)
+
+
+def _is_range_shard(shard: Path) -> bool:
+    try:
+        return stat.S_ISREG(shard.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _read_directory_range(directory: Path, opened: os.stat_result, prefix: str) -> dict[str, int]:
+    """Never turn a missing or replaced database into a clean lookup."""
+    shard = directory / f"{prefix}.txt"
+    try:
+        if not _is_range_shard(shard):
+            _require_directory_identity(directory, opened)
+            if _is_range_shard(shard):
+                raise OSError(_DIRECTORY_UNAVAILABLE)
+            _require_directory_identity(directory, opened)
+            return {}
+
+        with shard.open(encoding="utf-8") as handle:
+            # A rollback may restore the directory after opening the replacement shard.
+            _require_directory_identity(directory, opened)
+            if not os.path.samestat(os.fstat(handle.fileno()), shard.stat()):
+                raise OSError(_DIRECTORY_UNAVAILABLE)
+            _require_directory_identity(directory, opened)
+            return _parse_range_response(handle.read())
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as exc:
+        raise OSError(_DIRECTORY_UNAVAILABLE) from exc
 
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
@@ -113,11 +149,15 @@ class OfflinePasswordsClient:
         elif self._format == "bloom":
             self._bloom = BloomFilterReader(self._path, ntlm=ntlm)
         else:
-            mode = (
-                _detect_directory_mode(self._path)
-                if self.is_directory
-                else _sample_mode(self._path, suffixes=False)
-            )
+            if self.is_directory:
+                # A rollback can restore the same directory during a mode probe.
+                # Confirm the mode on both sides of the identity lookup.
+                mode = _detect_directory_mode(self._path)
+                self._directory_stat = self._path.stat()
+                if _detect_directory_mode(self._path) != mode:
+                    raise OSError(_DIRECTORY_UNAVAILABLE)
+            else:
+                mode = _sample_mode(self._path, suffixes=False)
             expected_mode = "ntlm" if ntlm else "sha1"
             if mode is not None and mode != expected_mode:
                 kind = "directory" if self.is_directory else "file"
@@ -177,13 +217,8 @@ class OfflinePasswordsClient:
         if self._bloom is not None:
             return self._bloom.lookup_hash(normalized_hash)
         if self._file is None:
-            prefix_file = self._path / f"{normalized_hash[:5]}.txt"
-            if not prefix_file.is_file():
-                return 0
-            return _parse_range_response(prefix_file.read_text(encoding="utf-8")).get(
-                normalized_hash[5:],
-                0,
-            )
+            counts = _read_directory_range(self._path, self._directory_stat, normalized_hash[:5])
+            return counts.get(normalized_hash[5:], 0)
 
         file_handle = self._file
         target = normalized_hash.encode("ascii")

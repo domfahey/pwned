@@ -10,7 +10,7 @@ import pytest
 from pytest_httpx import HTTPXMock
 
 from pwned.cache import ResponseCache
-from pwned.client import HIBPError
+from pwned.client import HIBPError, RateLimitError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.passwords import (
     BASE_URL,
@@ -39,6 +39,18 @@ def client() -> Iterator[PwnedPasswordsClient]:
 
 
 class TestCheckPassword:
+    def test_rate_limit_error_preserves_retry_after(
+        self, client: PwnedPasswordsClient, httpx_mock: HTTPXMock
+    ) -> None:
+        httpx_mock.add_response(
+            url=f"https://api.pwnedpasswords.com/range/{PREFIX}",
+            status_code=429,
+            headers={"Retry-After": "3"},
+        )
+        with pytest.raises(RateLimitError, match="HTTP 429") as exc_info:
+            client.check_password("password")
+        assert exc_info.value.retry_after == 3
+
     def test_found(self, client: PwnedPasswordsClient, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{PREFIX}",
@@ -391,6 +403,20 @@ class TestIsPwned:
 
 
 class TestAsyncPwnedPasswordsClient:
+    def test_rate_limit_error_preserves_retry_after(self, httpx_mock: HTTPXMock) -> None:
+        async def run() -> None:
+            httpx_mock.add_response(
+                url=f"{BASE_URL}/range/{PREFIX}",
+                status_code=429,
+                headers={"Retry-After": "4"},
+            )
+            async with AsyncPwnedPasswordsClient() as client:
+                with pytest.raises(RateLimitError, match="HTTP 429") as exc_info:
+                    await client.check_password("password")
+            assert exc_info.value.retry_after == 4
+
+        asyncio.run(run())
+
     def test_context_manager_and_default_options(self, httpx_mock: HTTPXMock) -> None:
         async def run() -> None:
             httpx_mock.add_response(

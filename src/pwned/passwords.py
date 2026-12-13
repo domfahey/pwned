@@ -7,7 +7,7 @@ import httpx
 from pwned._parsers import _md4 as _md4
 from pwned._parsers import _parse_range_response as _parse_range_response
 from pwned.cache import ResponseCache, _service_cache_key
-from pwned.client import REQUEST_TIMEOUT, HIBPError
+from pwned.client import REQUEST_TIMEOUT, HIBPError, RateLimitError, _parse_raw_retry_after
 from pwned.config import DEFAULT_USER_AGENT
 
 BASE_URL = "https://api.pwnedpasswords.com"
@@ -59,6 +59,13 @@ def _range_cache_key(base: httpx.URL, normalized_prefix: str, *, ntlm: bool) -> 
     return _service_cache_key(
         f"pwnedpasswords:/range/{normalized_prefix}?mode={mode}", base, BASE_URL
     )
+
+
+def _range_http_error(response: httpx.Response) -> HIBPError:
+    message = f"HTTP {response.status_code}"
+    if response.status_code == 429:
+        return RateLimitError(message, retry_after=_parse_raw_retry_after(response))
+    return HIBPError(message)
 
 
 class _MalformedRangeError(HIBPError):
@@ -144,7 +151,7 @@ class PwnedPasswordsClient:
             )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise HIBPError(f"HTTP {exc.response.status_code}") from exc
+            raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
         counts = _validated_range(resp.text, ntlm=ntlm)
@@ -261,7 +268,7 @@ class AsyncPwnedPasswordsClient:
             )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise HIBPError(f"HTTP {exc.response.status_code}") from exc
+            raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
         counts = _validated_range(resp.text, ntlm=ntlm)

@@ -3,13 +3,16 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
+import stat
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import httpx
@@ -290,9 +293,82 @@ def load_monitor_config(path: Path) -> MonitorConfig:
     return config
 
 
+def _baseline_digest(identifier: str) -> str:
+    return hashlib.sha256(identifier.lower().encode("utf-8")).hexdigest()[:16]
+
+
 def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], identifier: str) -> Path:
-    digest = hashlib.sha256(identifier.lower().encode("utf-8")).hexdigest()[:16]
+    digest = _baseline_digest(identifier)
     return baseline_dir / f"{kind}_{digest}.json"
+
+
+def _account_baselines(
+    baseline_dir: Path, target: MonitorAccountTarget, *, unique_email: bool
+) -> tuple[Path, Path | None]:
+    email_digest = _baseline_digest(target.email)
+    scope = target.model_dump_json(exclude={"truncate"})
+    path = baseline_dir / f"account_{email_digest}_{_baseline_digest(scope)}.json"
+    if path.is_file():
+        return path, path
+
+    legacy_scope = _baseline_path(baseline_dir, "account", scope)
+    previous = legacy_scope if legacy_scope.is_file() else None
+
+    # The old email-only snapshot does not identify its scope. Use it only for
+    # an unambiguous target, before any new-format snapshot for this email exists.
+    # The old monitor switched filenames as siblings changed, so when both old
+    # files exist, take the newer one. Treat conflicting tied files as unknown.
+    legacy_email = _baseline_path(baseline_dir, "account", target.email)
+    if (
+        unique_email
+        and legacy_email.is_file()
+        and not any(baseline_dir.glob(f"account_{email_digest}_*.json"))
+    ):
+        if previous is None:
+            return path, legacy_email
+        email_time = legacy_email.stat().st_mtime_ns
+        scoped_time = previous.stat().st_mtime_ns
+        if email_time > scoped_time:
+            return path, legacy_email
+        if email_time == scoped_time and load_baseline(legacy_email) != load_baseline(previous):
+            return path, None
+    return path, previous
+
+
+@contextmanager
+def _stage_baselines(pending: _PendingBaselines) -> Iterator[Callable[[], None]]:
+    baseline_dir = next(iter(pending)).parent
+    baseline_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=baseline_dir, prefix=".monitor-") as directory:
+        staged = Path(directory)
+        backup_dir = staged / "previous"
+        backup_dir.mkdir()
+        backups: dict[Path, Path] = {}
+        for path, snapshot in pending.items():
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(mode):
+                    raise OSError(f"Baseline destination must be a regular file: {path}")
+                backup = backup_dir / path.name
+                shutil.copy2(path, backup, follow_symlinks=False)
+                backups[path] = backup
+            save_baseline(staged / path.name, snapshot)
+
+        with ExitStack() as rollback:
+
+            def publish() -> None:
+                for path in pending:
+                    os.replace(staged / path.name, path)
+                    if path in backups:
+                        rollback.callback(os.replace, backups[path], path)
+                    else:
+                        rollback.callback(path.unlink, missing_ok=True)
+
+            yield publish
+            rollback.pop_all()
 
 
 def _apply_account_filters(result: SearchResult, target: MonitorAccountTarget) -> SearchResult:
@@ -349,7 +425,7 @@ def _check_account_target(
     baseline_dir: Path | None,
     pending: _PendingBaselines | None,
     on_error: Callable[[HIBPError], None] | None,
-    scoped: bool,
+    unique_email: bool,
 ) -> tuple[MonitorAccountResult, int, list[_ObservedExposure]]:
     try:
         result = client.search_account(
@@ -378,10 +454,8 @@ def _check_account_target(
     result = _apply_account_filters(result, target)
     observed = _account_observed_exposures(target.email, result)
     if baseline_dir is not None:
-        # Preserve existing filenames when the email uniquely identifies the target.
-        identifier = target.model_dump_json(exclude={"truncate"}) if scoped else target.email
-        path = _baseline_path(baseline_dir, "account", identifier)
-        previous = load_baseline(path) if path.is_file() else None
+        path, previous_path = _account_baselines(baseline_dir, target, unique_email=unique_email)
+        previous = load_baseline(previous_path) if previous_path is not None else None
         if pending is not None:
             pending[path] = result
         diffed = diff_search_result(result, previous) if previous is not None else result
@@ -610,7 +684,7 @@ def run_monitor(
             baseline_dir=config.baseline_dir,
             pending=pending,
             on_error=on_error,
-            scoped=account_counts[account_target.email.lower()] > 1,
+            unique_email=account_counts[account_target.email.lower()] == 1,
         )
         account_results.append(result)
         total_exposures += count
@@ -659,8 +733,10 @@ def run_monitor(
         webhook_sent=False,
     )
     effective_db_path = db_path_override if db_path_override is not None else config.db_path
-    # Include the proposed history in the report, rolling it back on delivery failure.
+    # Stage before delivery. ExitStack unwinds history first, so a failed
+    # database commit also rolls back the published files.
     with ExitStack() as stack:
+        publish_baselines = stack.enter_context(_stage_baselines(pending)) if pending else None
         if effective_db_path is not None:
             store = stack.enter_context(ExposureHistoryStore(effective_db_path))
             stack.enter_context(store.transaction())
@@ -687,10 +763,9 @@ def run_monitor(
         )
         if on_report is not None:
             on_report(report)
+        if publish_baselines is not None:
+            publish_baselines()
 
-    if pending is not None:
-        for path, snapshot in pending.items():
-            save_baseline(path, snapshot)
     return report
 
 

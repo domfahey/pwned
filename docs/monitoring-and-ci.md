@@ -45,8 +45,16 @@ pwned monitor --config pwned.toml --save-baselines
 
 Key behaviors:
 - **Secret-safe TOML:** `${ENV_VAR}` placeholders in `notify.webhook_url`, `notify.pagerduty_routing_key`, `notify.email.username`, `notify.email.password`, and `notify.github_issue.token` are expanded from environment variables at runtime so secrets never enter git.
-- **Safe baseline filenames:** Per-target snapshots inside `baseline_dir` use deterministic SHA-256 filenames (`account_<hash16>.json`, `domain_<hash16>.json`) to prevent path traversal.
-- **Read-before-save diffing:** When `--save-baselines` is passed, existing baselines are read first to compute `new_exposures` before updating the stored snapshot.
+- **Baseline filenames** use deterministic SHA-256 hashes inside `baseline_dir`. Account snapshots
+  use `account_<email_hash16>_<scope_hash16>.json` and follow their scope as other targets are added
+  or removed. Domain snapshots use `domain_<hash16>.json`. The monitor can read older scoped snapshots
+  and can use an email-only snapshot when the email has one configured target and no new-format
+  snapshots. When both older files qualify, the monitor uses the newer file. If their timestamps
+  match and their contents disagree, the monitor reports current exposures again. The next successful
+  `--save-baselines` run writes the new filename and leaves the older files in place.
+- **Saving baselines** with `--save-baselines` stages snapshots before delivery. If publication
+  fails, the monitor restores earlier snapshots and rolls back the SQLite run. Retrying can repeat
+  a notification that was already delivered.
 - **Smart `latestBreach` pre-check:** Enable `smart_precheck = true` in `[monitor]` (or pass `--smart-precheck`) with `baseline_dir` configured to poll unauthenticated `GET /latestBreach` first and skip `GET /breachedDomain/{domain}` queries for already-baselined domains when no new breach has been published (stealer log checks and newly added domains still run).
 - **Zero alert fatigue:** Webhooks, SMTP emails, and GitHub Issues fire **only** when `new_exposures > 0` (`MonitorReport.notifications_sent` records delivered channels).
 
@@ -68,6 +76,8 @@ pwned monitor --config pwned.toml --db history.sqlite3 --save-baselines
 ```
 
 How remediation tracking works:
+- Older databases can have several runs with the same timestamp. If a change cannot be attributed
+  to a target, scoped reports warn and omit it. The global totals stay intact.
 - **Lifecycle timestamps:** Each observed exposure (`breach`, `paste`, `stealer_log`, `alias_breach`, `alias_stealer_log`) records UTC `first_seen_at`, `last_seen_at`, `times_seen`, and `resolved_at`.
 - **Remediation rate:** When a previously active exposure is absent on a subsequent check of the same target, `resolved_at` is stamped and counted toward `resolved_exposures` and `remediation_rate` (`total_resolved / (active_exposures + total_resolved) * 100`). If the exposure reappears in a later run, `resolved_at` is cleared and it is tracked as active again.
 - **No false resolutions:** Targets that fail with an API/network error (`status == "error"`) and domains skipped by `--smart-precheck` are excluded from `checked_targets`, so transient failures or pre-check skips never falsely resolve active exposures.
