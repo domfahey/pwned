@@ -62,6 +62,58 @@ def test_cache_separates_distinct_encoded_range_base_paths(tmp_path: Path) -> No
             assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == expected
 
 
+def test_cache_upgrade_does_not_reuse_legacy_decoded_custom_path_key(tmp_path: Path) -> None:
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    old_base = httpx.URL("https://range.test/one%252Ftwo/")
+    legacy_service = (
+        f"{old_base.scheme}://{old_base.netloc.decode('ascii')}{old_base.path.rstrip('/')}"
+    )
+    cache.set(
+        legacy_service + "|pwnedpasswords:/range/AAAAA?mode=sha1",
+        b"A" * 35 + b":2\n",
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.raw_path == b"/one%2Ftwo/range/AAAAA"
+        return httpx.Response(200, text="A" * 35 + ":7\n")
+
+    with httpx.Client(
+        base_url="https://range.test/one%2Ftwo", transport=httpx.MockTransport(respond)
+    ) as raw:
+        assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 7
+
+
+@pytest.mark.parametrize(
+    "legacy_base_url",
+    ["https://api.pwnedpasswords.com/%2F", "https://api.pwnedpasswords.com//"],
+)
+def test_cache_upgrade_ignores_legacy_envelope_in_default_slot(
+    tmp_path: Path, legacy_base_url: str
+) -> None:
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    legacy_base = httpx.URL(legacy_base_url)
+    legacy_service = (
+        f"{legacy_base.scheme}://{legacy_base.netloc.decode('ascii')}{legacy_base.path.rstrip('/')}"
+    )
+    assert legacy_service == "https://api.pwnedpasswords.com"
+    old_default_key = "pwnedpasswords:/range/AAAAA?mode=sha1"
+    legacy_path = cache._key_path(old_default_key)
+    legacy_path.parent.mkdir(parents=True)
+    legacy_path.write_text(
+        json.dumps({"expires_at": 9999999999.0, "payload": "A" * 35 + ":2\n"}),
+        encoding="utf-8",
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.raw_path == b"/range/AAAAA"
+        return httpx.Response(200, text="A" * 35 + ":7\n")
+
+    with httpx.Client(
+        base_url="https://api.pwnedpasswords.com", transport=httpx.MockTransport(respond)
+    ) as raw:
+        assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 7
+
+
 def test_default_ttl_seconds() -> None:
     assert DEFAULT_TTL_SECONDS == 3600
 
@@ -123,6 +175,7 @@ def test_set_and_get_roundtrip(tmp_path: Path) -> None:
     cached_file = cache._key_path("breaches")
     assert cached_file.is_file()
     raw = json.loads(cached_file.read_text(encoding="utf-8"))
+    assert raw["cache_version"] == "v2"
     assert raw["payload"] == payload.decode("utf-8")
     assert isinstance(raw["expires_at"], float)
 

@@ -202,14 +202,14 @@ class _OfflineDirectoryBackend:
     backend_name: ServerBackendKind = "offline"
 
     def __init__(self, validated: OfflinePasswordsClient) -> None:
-        self._directory = validated.path
+        self._directory = validated._directory_path
         self._opened = validated._directory_stat
         self._ntlm = validated.ntlm
         self.mode_name: ServerModeKind = "ntlm" if self._ntlm else "sha1"
 
     def get_range(self, prefix: str, *, ntlm: bool) -> dict[str, int]:
         _check_offline_mode(configured_ntlm=self._ntlm, requested_ntlm=ntlm)
-        return _read_directory_range(self._directory, self._opened, prefix)
+        return _read_directory_range(self._directory, self._opened, prefix, ntlm=ntlm)
 
     def close(self) -> None:
         return

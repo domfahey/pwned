@@ -45,16 +45,22 @@ pwned monitor --config pwned.toml --save-baselines
 
 Key behaviors:
 - **Secret-safe TOML:** `${ENV_VAR}` placeholders in `notify.webhook_url`, `notify.pagerduty_routing_key`, `notify.email.username`, `notify.email.password`, and `notify.github_issue.token` are expanded from environment variables at runtime so secrets never enter git.
-- **Baseline filenames** use deterministic SHA-256 hashes inside `baseline_dir`. Account snapshots
-  use `account_<email_hash16>_<scope_hash16>.json` and follow their scope as other targets are added
-  or removed. Domain snapshots use `domain_<hash16>.json`. The monitor can read older scoped snapshots
-  and can use an email-only snapshot when the email has one configured target and no new-format
-  snapshots. When both older files qualify, the monitor uses the newer file. If their timestamps
-  match and their contents disagree, the monitor reports current exposures again. The next successful
-  `--save-baselines` run writes the new filename and leaves the older files in place.
-- **Saving baselines** with `--save-baselines` stages snapshots before delivery. If publication
-  fails, the monitor restores earlier snapshots and rolls back the SQLite run. Retrying can repeat
-  a notification that was already delivered.
+- **Account baselines** track breaches by email and breach filters. Changing `truncate` or
+  `include_stealer_logs` preserves the breach history. Targets with the same email share paste and
+  stealer log history, so a shared finding triggers one alert per run. Turning off log checks keeps
+  the last checked logs. A finding that disappears on a checked run and returns triggers a new alert.
+- **Baseline filenames** use the first 16 hexadecimal digits of SHA-256 hashes inside `baseline_dir`.
+  Account files use `account_<email_hash16>_<scope_hash16>.json` for breaches,
+  `account_<email_hash16>_pastes.json` for pastes and `account_<email_hash16>_stealer_logs.json` for
+  logs. Domain files use `domain_<hash16>.json`.
+- **Upgrading** uses the most recent eligible snapshot for each category. An old email-only file
+  can supply breaches when the email has one target and no newer-format files. If equally recent
+  files disagree, the monitor reports current findings again for that category. The next successful
+  `--save-baselines` run writes the new files and leaves older files in place.
+- **Saving baselines** with `--save-baselines` stages snapshots before delivery. If another
+  run changes a snapshot or is publishing in the same directory, the monitor stops without
+  overwriting that run's files. A failed publication restores earlier snapshots and rolls back
+  the SQLite run. Retry after the other run finishes. A retry can repeat an alert already sent.
 - **Smart `latestBreach` pre-check:** Enable `smart_precheck = true` in `[monitor]` (or pass `--smart-precheck`) with `baseline_dir` configured to poll unauthenticated `GET /latestBreach` first and skip `GET /breachedDomain/{domain}` queries for already-baselined domains when no new breach has been published (stealer log checks and newly added domains still run).
 - **Zero alert fatigue:** Webhooks, SMTP emails, and GitHub Issues fire **only** when `new_exposures > 0` (`MonitorReport.notifications_sent` records delivered channels).
 

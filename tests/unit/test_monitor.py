@@ -8,13 +8,14 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
-from pwned.baseline import save_baseline
+import pwned.monitor as monitor_module
+from pwned.baseline import BaselineError, save_baseline
 from pwned.client import HIBPClient, HIBPError, NotFoundError
 from pwned.formatting import format_output, serialize
 from pwned.history import ExposureHistoryStore
@@ -516,11 +517,13 @@ def test_run_monitor_baselines_safe_names_diff_and_save_order(tmp_path: Path) ->
     report1 = run_monitor(cfg, stub1, save_baselines=True)  # type: ignore[arg-type]
     assert report1.new_exposures == 5
 
-    scope = cfg.accounts[0].model_dump_json(exclude={"truncate"})
+    scope = cfg.accounts[0].model_dump_json(exclude={"truncate", "include_stealer_logs"})
     account_name = f"account_{_account_hash(traversal_email)}_{_account_hash(scope)}.json"
     acc_file = baseline_dir / account_name
     dom_file = baseline_dir / f"domain_{_domain_hash('Example.COM')}.json"
     assert acc_file.is_file()
+    assert (baseline_dir / f"account_{_account_hash(traversal_email)}_pastes.json").is_file()
+    assert (baseline_dir / f"account_{_account_hash(traversal_email)}_stealer_logs.json").is_file()
     assert dom_file.is_file()
     assert acc_file.parent == baseline_dir
     assert dom_file.parent == baseline_dir
@@ -574,6 +577,164 @@ def test_account_baseline_follows_scope_when_siblings_change(tmp_path: Path) -> 
         config = MonitorConfig(baseline_dir=tmp_path, accounts=targets)
         counts.append(run_monitor(config, client, save_baselines=True).new_exposures)
     assert counts == [1, 0, 0, 1]
+
+
+def test_only_breaches_follow_account_filters(tmp_path: Path) -> None:
+    first = MonitorAccountTarget(
+        email="alice@example.com", domain="one.example", include_stealer_logs=True
+    )
+    second = first.model_copy(update={"domain": "two.example"})
+    disabled = second.model_copy(update={"include_stealer_logs": False})
+    breach = Breach(Name="Demo")
+    paste = Paste(Source="Example", Id="1")
+    found = SearchResult(breaches=[breach], pastes=[paste], stealer_logs=["log"])
+    client = Mock(spec=HIBPClient)
+    counts = []
+    for target, result in [
+        (first, found),
+        (second, found),  # Different breach scope, same pastes and logs.
+        (disabled, SearchResult(breaches=[breach])),  # Resolves only the paste.
+        (first, found),  # Paste reappears. The unchecked log is still known.
+        (second, SearchResult(breaches=[breach], pastes=[paste], stealer_logs=[])),
+        (first, found),  # The log now reappears too.
+    ]:
+        client.search_account.return_value = result
+        config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
+        account = run_monitor(config, client, save_baselines=True).accounts[0]
+        counts.append((account.new_breaches, account.new_pastes, account.new_stealer_logs))
+    assert counts == [
+        (["Demo"], ["Example:1"], ["log"]),
+        (["Demo"], [], []),
+        ([], [], []),
+        ([], ["Example:1"], []),
+        ([], [], []),
+        ([], [], ["log"]),
+    ]
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_shared_categories_alert_once_per_email_across_siblings(tmp_path: Path, save: bool) -> None:
+    first = MonitorAccountTarget(
+        email="alice@example.com", domain="one.example", include_stealer_logs=True
+    )
+    second = first.model_copy(update={"domain": "two.example", "include_stealer_logs": False})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[first, second])
+    client = Mock(spec=HIBPClient)
+    paste = Paste(Source="Example", Id="1")
+    client.search_account.side_effect = [
+        SearchResult(pastes=[paste], stealer_logs=["log"]),
+        SearchResult(pastes=[paste]),
+    ] * 2
+    report = run_monitor(config, client, save_baselines=save)
+    assert report.new_exposures == 2
+    assert report.accounts[0].new_pastes == ["Example:1"]
+    assert report.accounts[1].new_pastes == []
+    assert run_monitor(config, client).new_exposures == (0 if save else 2)
+
+
+def test_shared_snapshots_keep_every_observation_from_this_run(tmp_path: Path) -> None:
+    first = MonitorAccountTarget(
+        email="alice@example.com", domain="one.example", include_stealer_logs=True
+    )
+    second = first.model_copy(update={"domain": "two.example"})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[first, second])
+    client = Mock(spec=HIBPClient)
+    found = SearchResult(pastes=[Paste(Source="Example", Id="1")], stealer_logs=["log"])
+    clean = SearchResult(stealer_logs=[])
+    client.search_account.side_effect = [
+        found,
+        clean,
+        clean,
+        found,
+        found,
+        found,
+        clean,
+        clean,
+        found,
+        found,
+    ]
+
+    # Whichever target sees an exposure, it stays active until both stop seeing it.
+    assert [run_monitor(config, client, save_baselines=True).new_exposures for _ in range(5)] == [
+        2,
+        0,
+        0,
+        0,
+        2,
+    ]
+
+
+def test_invalid_account_snapshot_is_preserved_on_error(tmp_path: Path) -> None:
+    target = MonitorAccountTarget(email="alice@example.com")
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
+    path = tmp_path / f"account_{_account_hash(target.email)}_pastes.json"
+    path.write_text("[]")
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult()
+    with pytest.raises(BaselineError, match="JSON object"):
+        run_monitor(config, client, save_baselines=True)
+    assert path.read_text() == "[]"
+
+
+@pytest.mark.parametrize("latest_found", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_account_migration_shares_legacy_sibling_observations(
+    tmp_path: Path, latest_found: bool, reverse: bool
+) -> None:
+    first = MonitorAccountTarget(
+        email="alice@example.com", domain="one.example", include_stealer_logs=True
+    )
+    second = first.model_copy(update={"domain": "two.example"})
+    found = SearchResult(pastes=[Paste(Source="Example", Id="1")], stealer_logs=["log"])
+    clean = SearchResult(stealer_logs=[])
+    for target, timestamp, present in [(first, 100, not latest_found), (second, 102, latest_found)]:
+        scope = target.model_dump_json(exclude={"truncate"})
+        path = tmp_path / f"account_{_account_hash(scope)}.json"
+        save_baseline(path, found if present else clean)
+        os.utime(path, (timestamp, timestamp))
+
+    targets = [second, first] if reverse else [first, second]
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=targets)
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = found
+    assert run_monitor(config, client, save_baselines=True).new_exposures == (
+        0 if latest_found else 2
+    )
+    assert run_monitor(config, client).new_exposures == 0
+
+
+def test_account_migration_ignores_unrelated_files(tmp_path: Path) -> None:
+    target = MonitorAccountTarget(email="alice@example.com")
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
+    digest = _account_hash(target.email)
+    found = SearchResult(breaches=[Breach(Name="Demo")])
+    save_baseline(tmp_path / f"account_{digest}.json", found)
+    unrelated = tmp_path / f"account_{digest}_unrelated-report.json"
+    unrelated.write_text("not a baseline")
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = found
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 0
+    assert unrelated.read_text() == "not a baseline"
+
+
+@pytest.mark.parametrize("old_style", [False, True])
+def test_account_migrates_both_log_settings_by_category(tmp_path: Path, old_style: bool) -> None:
+    enabled = MonitorAccountTarget(email="alice@example.com", include_stealer_logs=True)
+    disabled = enabled.model_copy(update={"include_stealer_logs": False})
+    found = SearchResult(breaches=[Breach(Name="Demo")], stealer_logs=["log"])
+    prefix = "account_" if old_style else f"account_{_account_hash(enabled.email)}_"
+    for target, snapshot, timestamp in [(enabled, found, 100), (disabled, SearchResult(), 102)]:
+        scope = target.model_dump_json(exclude={"truncate"})
+        path = tmp_path / f"{prefix}{_account_hash(scope)}.json"
+        save_baseline(path, snapshot)
+        os.utime(path, (timestamp, timestamp))
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = found
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[enabled])
+    result = run_monitor(config, client, save_baselines=True).accounts[0]
+    assert result.new_breaches == ["Demo"]
+    assert result.new_stealer_logs == []
+    assert run_monitor(config, client).new_exposures == 0
 
 
 @pytest.mark.parametrize("scoped", [False, True])
@@ -696,6 +857,95 @@ def test_late_baseline_publication_failure_restores_files_and_history(
     assert list(baseline_dir.iterdir()) == paths[:1]
     assert paths[0].read_bytes() == original
     assert run_monitor(config, client, save_baselines=True).new_exposures == 5
+
+
+@pytest.mark.parametrize("previously_present", [True, False])
+def test_failed_monitor_preserves_an_intervening_commit(
+    tmp_path: Path, previously_present: bool
+) -> None:
+    directory = tmp_path / "baselines"
+    first = MonitorDomainTarget(domain="first.example")
+    second = MonitorDomainTarget(domain="second.example")
+    writer = MonitorConfig(baseline_dir=directory, domains=[first], db_path=tmp_path / "writer.db")
+    interrupted = MonitorConfig(baseline_dir=directory, domains=[first, second])
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    if previously_present:
+        run_monitor(writer, client, save_baselines=True)
+        client.get_domain_breaches.return_value = {}
+
+    def commit_before_publication(report: MonitorReport) -> None:
+        run_monitor(writer, client, save_baselines=True)
+        # Block the second destination after both snapshots have been staged.
+        (directory / f"domain_{_domain_hash(second.domain)}.json").mkdir()
+
+    with pytest.raises(OSError, match="baseline changed"):
+        run_monitor(interrupted, client, save_baselines=True, on_report=commit_before_publication)
+
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    retry = run_monitor(writer, client, save_baselines=True)
+    assert retry.history_summary is not None
+    expected = 1 if previously_present else 0
+    assert retry.new_exposures == retry.history_summary.new_in_latest_run == expected
+
+
+def test_monitor_rejects_a_baseline_changed_between_read_and_staging(tmp_path: Path) -> None:
+    config = MonitorConfig(
+        baseline_dir=tmp_path, domains=[MonitorDomainTarget(domain="example.com")]
+    )
+    client = Mock(spec=HIBPClient)
+    found = {"ops": ["Adobe"]}
+    client.get_domain_breaches.return_value = found
+    run_monitor(config, client, save_baselines=True)
+
+    def resolve_during_lookup(domain: str) -> dict[str, list[str]]:
+        other = Mock(spec=HIBPClient)
+        other.get_domain_breaches.return_value = {}
+        run_monitor(config, other, save_baselines=True)
+        return found
+
+    client.get_domain_breaches.side_effect = resolve_during_lookup
+    deliver = Mock()
+    with pytest.raises(OSError, match="baseline changed"):
+        run_monitor(config, client, save_baselines=True, on_report=deliver)
+    deliver.assert_not_called()
+    client.get_domain_breaches.side_effect = None
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 1
+
+
+def test_monitor_rejects_overlapping_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target])
+    baseline = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    replace = os.replace
+
+    def publish_concurrently(source: Path, destination: Path) -> None:
+        replace(source, destination)
+        if destination == baseline:
+            monkeypatch.setattr(os, "replace", replace)
+            with pytest.raises(OSError):
+                run_monitor(config, client, save_baselines=True)
+
+    monkeypatch.setattr(os, "replace", publish_concurrently)
+    run_monitor(config, client, save_baselines=True)
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 0
+
+
+def test_windows_publication_lock_is_exclusive_and_released_on_failure(tmp_path: Path) -> None:
+    with patch("pwned.monitor.sys", platform="win32"), patch("pwned.monitor.os") as windows:
+        windows.O_CREAT, windows.O_EXCL, windows.O_TEMPORARY = 1, 2, 4
+        with (
+            pytest.raises(OSError, match="commit failed"),
+            monitor_module._lock_baseline_directory(tmp_path),
+        ):
+            windows.open.assert_called_once_with(tmp_path / ".monitor.lock", 1 | 2 | 4)
+            windows.close.assert_not_called()
+            raise OSError("commit failed")
+        windows.close.assert_called_once_with(windows.open.return_value)
 
 
 def test_run_monitor_corrupt_domain_baseline_raises_value_error(tmp_path: Path) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -302,6 +303,37 @@ class TestOfflineSingleFileMode:
 
 
 class TestOfflineDirectoryMode:
+    @pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove the active cwd")
+    def test_server_opened_on_dot_rejects_detached_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        directory = _write_range_dir(tmp_path / "db", [("A" * 40, 7)])
+        monkeypatch.chdir(directory)
+        server = create_range_server(host="127.0.0.1", port=0, offline_db=".")
+        with _running_server(server), httpx.Client(base_url=server.url, trust_env=False) as client:
+            before = client.get("/range/AAAAA")
+            assert before.status_code == 200
+            assert before.text == f"{'A' * 35}:7\r\n"
+            previous = tmp_path / "previous"
+            directory.rename(previous)
+            _write_range_dir(directory, [("A" * 32, 2)])
+            (previous / "AAAAA.txt").unlink()
+            previous.rmdir()
+
+            assert client.get("/range/AAAAA").status_code == 503
+
+    def test_running_server_rejects_wrong_width_shard_in_same_directory(
+        self, tmp_path: Path
+    ) -> None:
+        directory = _write_range_dir(tmp_path / "db", [("A" * 40, 7)], index_mode="sha1")
+        server = create_range_server(host="127.0.0.1", port=0, offline_db=directory)
+        with _running_server(server), httpx.Client(base_url=server.url, trust_env=False) as client:
+            assert client.get("/range/AAAAA").status_code == 200
+            (directory / "AAAAA.txt").write_text("B" * 27 + ":2\n")
+            response = client.get("/range/AAAAA")
+            assert response.status_code == 503
+            assert str(directory) not in response.text
+
     @pytest.mark.parametrize("publish_replacement", [False, True])
     def test_running_server_reports_unavailable_directory(
         self, tmp_path: Path, publish_replacement: bool

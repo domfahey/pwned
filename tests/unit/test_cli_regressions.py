@@ -89,6 +89,43 @@ def test_monitor_keeps_account_scopes_separate(cli_runner: CliRunner, api: HTTPX
         assert json.loads(result.stdout)["new_exposures"] == expected
 
 
+@pytest.mark.parametrize("category", ["breach", "paste"])
+@pytest.mark.parametrize("resolved", [True, False], ids=["returning", "unchanged"])
+def test_monitor_toggling_logs_keeps_breach_and_paste_history(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, category: str, resolved: bool
+) -> None:
+    httpx_mock.add_response(method="POST", status_code=200, is_reusable=True)
+    args = [
+        "monitor",
+        "--save-baselines",
+        "--json",
+        "--fail-if-pwned",
+        "--notify-webhook",
+        "https://hooks.example.test/events",
+    ]
+    for run, include_logs in enumerate((False, True, False)):
+        Path("pwned.toml").write_text(
+            '[monitor]\nbaseline_dir = "snapshots"\ndb = "history.db"\n'
+            f'[[accounts]]\nemail = "{EMAIL}"\ninclude_stealer_logs = {str(include_logs).lower()}\n'
+        )
+        found = not (include_logs and resolved)
+        breaches = [{"Name": "Demo"}] if found and category == "breach" else []
+        pastes = [{"Source": "Example", "Id": "1"}] if found and category == "paste" else []
+        httpx_mock.add_response(method="GET", json=breaches)
+        httpx_mock.add_response(method="GET", json=pastes)
+        if include_logs:
+            httpx_mock.add_response(method="GET", json=[])
+        result = cli_runner.invoke(cli, args)
+        report = json.loads(result.stdout)
+        alert = run == 0 or (run == 2 and resolved)
+        assert result.exit_code == (8 if alert else 0), result.output
+        assert (
+            report["new_exposures"] == report["history_summary"]["new_in_latest_run"] == int(alert)
+        )
+        assert report["webhook_sent"] is alert
+    assert len(httpx_mock.get_requests(method="POST")) == (2 if resolved else 1)
+
+
 @pytest.mark.parametrize("args", [ACCOUNT, BATCH, DOMAIN])
 def test_pagerduty_routing_key(
     cli_runner: CliRunner, api: HTTPXMock, args: list[str], monkeypatch: pytest.MonkeyPatch

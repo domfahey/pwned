@@ -5,9 +5,10 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 import tomllib
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -27,7 +28,7 @@ from pwned.baseline import (
 )
 from pwned.client import HIBPClient, HIBPError, NotFoundError
 from pwned.filtering import filter_breaches
-from pwned.formatting import OutputFormat
+from pwned.formatting import OutputFormat, serialize
 from pwned.history import (
     ExposureCategory,
     ExposureHistoryStore,
@@ -48,7 +49,8 @@ from pwned.notify import (
 _ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
 _ObservedExposure = tuple[ExposureTargetType, str, ExposureCategory, str]
 _ReconcileScope = tuple[ExposureTargetType, str, ExposureCategory]
-_PendingBaselines = dict[Path, SearchResult | dict[str, Any]]
+_BaselineVersion = tuple[int, int, int] | None
+_PendingBaselines = dict[Path, tuple[_BaselineVersion, dict[str, Any]]]
 
 
 def _account_reconcile_scopes(target: MonitorAccountTarget) -> list[_ReconcileScope]:
@@ -302,68 +304,166 @@ def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], ident
     return baseline_dir / f"{kind}_{digest}.json"
 
 
-def _account_baselines(
-    baseline_dir: Path, target: MonitorAccountTarget, *, unique_email: bool
-) -> tuple[Path, Path | None]:
-    email_digest = _baseline_digest(target.email)
-    scope = target.model_dump_json(exclude={"truncate"})
-    path = baseline_dir / f"account_{email_digest}_{_baseline_digest(scope)}.json"
-    if path.is_file():
-        return path, path
+def _load_account_snapshot(path: Path) -> dict[str, Any]:
+    snapshot = load_baseline(path)
+    if not isinstance(snapshot, dict):
+        raise BaselineError("Baseline search result must be a JSON object.")
+    return snapshot
 
-    legacy_scope = _baseline_path(baseline_dir, "account", scope)
-    previous = legacy_scope if legacy_scope.is_file() else None
 
-    # The old email-only snapshot does not identify its scope. Use it only for
-    # an unambiguous target, before any new-format snapshot for this email exists.
-    # The old monitor switched filenames as siblings changed, so when both old
-    # files exist, take the newer one. Treat conflicting tied files as unknown.
-    legacy_email = _baseline_path(baseline_dir, "account", target.email)
-    if (
-        unique_email
-        and legacy_email.is_file()
-        and not any(baseline_dir.glob(f"account_{email_digest}_*.json"))
-    ):
-        if previous is None:
-            return path, legacy_email
-        email_time = legacy_email.stat().st_mtime_ns
-        scoped_time = previous.stat().st_mtime_ns
-        if email_time > scoped_time:
-            return path, legacy_email
-        if email_time == scoped_time and load_baseline(legacy_email) != load_baseline(previous):
-            return path, None
-    return path, previous
+def _legacy_account_values(
+    directory: Path,
+    target: MonitorAccountTarget,
+    fields: set[str],
+    siblings: list[MonitorAccountTarget],
+) -> dict[str, Any]:
+    """Migrate each category from the newest snapshot that actually checked it."""
+    prefix = f"account_{_baseline_digest(target.email)}_"
+    shared = fields - {"breaches"}
+    scoped: set[Path] = set()
+    candidates: set[Path] = set()
+    for sibling in siblings if shared else [target]:
+        for logs in (False, True):
+            old = sibling.model_copy(update={"include_stealer_logs": logs})
+            scope = old.model_dump_json(exclude={"truncate"})
+            legacy = _baseline_path(directory, "account", scope)
+            candidates.add(legacy)
+            if sibling == target:
+                scoped.add(legacy)
+                scoped.add(directory / f"{prefix}{_baseline_digest(scope)}.json")
+
+    # Earlier versions used either an email hash or a scope hash alone. Only
+    # the later two-hash format can identify scopes no longer in the config.
+    email_path = _baseline_path(directory, "account", target.email)
+    scopes = set(directory.glob(prefix + "[0-9a-f]" * 16 + ".json"))
+    if len(siblings) == 1 and not scopes:
+        scoped.add(email_path)
+    candidates.update(scoped)
+    if shared:
+        candidates.update(scopes)
+        candidates.add(email_path)
+
+    previous: dict[str, Any] = {}
+    timestamps: dict[str, int] = {}
+    for path in candidates:
+        if not path.is_file():
+            continue
+        timestamp = path.stat().st_mtime_ns
+        snapshot = _load_account_snapshot(path)
+        for field in fields:
+            if field == "breaches" and path not in scoped:
+                continue
+            if field == "stealer_logs" and snapshot.get(field) is None:
+                continue
+            value = snapshot.get(field, [])
+            if field not in timestamps or timestamp > timestamps[field]:
+                previous[field] = value
+                timestamps[field] = timestamp
+            elif timestamp == timestamps[field] and previous[field] != value:
+                # Tied files disagree. Report current findings again for this category.
+                previous[field] = []
+    return previous
+
+
+def _diff_account(
+    directory: Path,
+    target: MonitorAccountTarget,
+    result: SearchResult,
+    snapshots: _PendingBaselines,
+    siblings: list[MonitorAccountTarget],
+) -> SearchResult:
+    prefix = f"account_{_baseline_digest(target.email)}_"
+    scope = target.model_dump_json(exclude={"truncate", "include_stealer_logs"})
+    paths = {
+        "breaches": directory / f"{prefix}{_baseline_digest(scope)}.json",
+        "pastes": directory / f"{prefix}pastes.json",
+    }
+    if result.stealer_logs is not None:
+        paths["stealer_logs"] = directory / f"{prefix}stealer_logs.json"
+
+    previous: dict[str, Any] = {}
+    seen: dict[str, list[Any]] = {}
+    for field, path in paths.items():
+        if path not in snapshots:
+            snapshots[path] = _baseline_version(path), {field: []}
+        version, earlier = snapshots[path]
+        seen[field] = earlier[field]
+        if version is not None:
+            previous[field] = _load_account_snapshot(path).get(field)
+
+    missing = paths.keys() - previous.keys()
+    if missing:
+        previous.update(_legacy_account_values(directory, target, missing, siblings))
+
+    # Keep the union seen by sibling targets, even if their responses differ.
+    unseen = diff_search_result(result, seen)
+    additions = serialize(unseen)
+    for field, observations in seen.items():
+        observations.extend(additions[field])
+    return diff_search_result(unseen, previous)
+
+
+def _baseline_version(path: Path) -> _BaselineVersion:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Baseline destination must be a regular file: {path}")
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def _check_baseline_versions(pending: _PendingBaselines) -> None:
+    for path, (version, _) in pending.items():
+        if _baseline_version(path) != version:
+            raise OSError(f"Monitor baseline changed during this run: {path}")
+
+
+@contextmanager
+def _lock_baseline_directory(directory: Path) -> Iterator[None]:
+    """Exclude other publishers through commit or rollback, including file-only runs."""
+    if sys.platform == "win32":
+        # Windows cannot flock directories. Delete the marker on close, even on process exit.
+        fd = os.open(directory / ".monitor.lock", os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
+    else:
+        import fcntl
+
+        fd = os.open(directory, os.O_RDONLY)
+    try:
+        if sys.platform != "win32":
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
 
 
 @contextmanager
 def _stage_baselines(pending: _PendingBaselines) -> Iterator[Callable[[], None]]:
     baseline_dir = next(iter(pending)).parent
     baseline_dir.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=baseline_dir, prefix=".monitor-") as directory:
+    with (
+        TemporaryDirectory(dir=baseline_dir, prefix=".monitor-") as directory,
+        ExitStack() as locks,
+    ):
         staged = Path(directory)
         backup_dir = staged / "previous"
         backup_dir.mkdir()
-        backups: dict[Path, Path] = {}
-        for path, snapshot in pending.items():
-            try:
-                mode = path.lstat().st_mode
-            except FileNotFoundError:
-                pass
-            else:
-                if not stat.S_ISREG(mode):
-                    raise OSError(f"Baseline destination must be a regular file: {path}")
-                backup = backup_dir / path.name
-                shutil.copy2(path, backup, follow_symlinks=False)
-                backups[path] = backup
+        _check_baseline_versions(pending)
+        for path, (version, snapshot) in pending.items():
+            if version is not None:
+                shutil.copy2(path, backup_dir / path.name, follow_symlinks=False)
             save_baseline(staged / path.name, snapshot)
 
         with ExitStack() as rollback:
 
             def publish() -> None:
-                for path in pending:
+                # Another run may have committed since staging, even with a shared history DB.
+                locks.enter_context(_lock_baseline_directory(baseline_dir))
+                _check_baseline_versions(pending)
+                for path, (version, _) in pending.items():
                     os.replace(staged / path.name, path)
-                    if path in backups:
-                        rollback.callback(os.replace, backups[path], path)
+                    if version is not None:
+                        rollback.callback(os.replace, backup_dir / path.name, path)
                     else:
                         rollback.callback(path.unlink, missing_ok=True)
 
@@ -423,9 +523,9 @@ def _check_account_target(
     client: HIBPClient,
     *,
     baseline_dir: Path | None,
-    pending: _PendingBaselines | None,
+    snapshots: _PendingBaselines,
     on_error: Callable[[HIBPError], None] | None,
-    unique_email: bool,
+    siblings: list[MonitorAccountTarget],
 ) -> tuple[MonitorAccountResult, int, list[_ObservedExposure]]:
     try:
         result = client.search_account(
@@ -454,11 +554,7 @@ def _check_account_target(
     result = _apply_account_filters(result, target)
     observed = _account_observed_exposures(target.email, result)
     if baseline_dir is not None:
-        path, previous_path = _account_baselines(baseline_dir, target, unique_email=unique_email)
-        previous = load_baseline(previous_path) if previous_path is not None else None
-        if pending is not None:
-            pending[path] = result
-        diffed = diff_search_result(result, previous) if previous is not None else result
+        diffed = _diff_account(baseline_dir, target, result, snapshots, siblings)
     else:
         diffed = result
 
@@ -500,10 +596,13 @@ def _check_domain_target(
     latest_breach_marker: dict[str, str | None] | None = None,
 ) -> tuple[MonitorDomainResult, int, bool, list[_ObservedExposure]]:
     path: Path | None = None
+    version: _BaselineVersion = None
     previous: dict[str, Any] | None = None
     if baseline_dir is not None:
         path = _baseline_path(baseline_dir, "domain", target.domain)
         if path.is_file():
+            if pending is not None:
+                version = _baseline_version(path)
             loaded = load_baseline(path)
             if not isinstance(loaded, dict):
                 raise BaselineError("Baseline domain snapshot must be a JSON object.")
@@ -538,11 +637,14 @@ def _check_domain_target(
                 [],
             )
         if pending is not None and path is not None:
-            pending[path] = {
-                "breaches": {} if prev_breaches is None else prev_breaches,
-                "stealer_logs": stealer_logs,
-                "latest_breach": latest_breach_marker,
-            }
+            pending[path] = (
+                version,
+                {
+                    "breaches": {} if prev_breaches is None else prev_breaches,
+                    "stealer_logs": stealer_logs,
+                    "latest_breach": latest_breach_marker,
+                },
+            )
         observed = _domain_observed_exposures(
             target.domain, domain_breaches={}, stealer_logs=stealer_logs
         )
@@ -615,7 +717,7 @@ def _check_domain_target(
             }
             if latest_breach_marker is not None:
                 snapshot["latest_breach"] = latest_breach_marker
-            pending[path] = snapshot
+            pending[path] = version, snapshot
         if previous is not None:
             prev_breaches = previous.get("breaches")
             prev_logs = previous.get("stealer_logs")
@@ -674,7 +776,11 @@ def run_monitor(
     total_exposures = 0
     pending: _PendingBaselines | None = {} if save_baselines else None
 
-    account_counts = Counter(target.email.lower() for target in config.accounts)
+    # Track shared categories even in a read-only run, without publishing them.
+    account_snapshots = pending if pending is not None else {}
+    targets_by_email: dict[str, list[MonitorAccountTarget]] = defaultdict(list)
+    for target in config.accounts:
+        targets_by_email[target.email.lower()].append(target)
     for idx, account_target in enumerate(config.accounts, start=1):
         if idx > 1 and delay > 0.0:
             sleep(delay)
@@ -682,9 +788,9 @@ def run_monitor(
             account_target,
             client,
             baseline_dir=config.baseline_dir,
-            pending=pending,
+            snapshots=account_snapshots,
             on_error=on_error,
-            unique_email=account_counts[account_target.email.lower()] == 1,
+            siblings=targets_by_email[account_target.email.lower()],
         )
         account_results.append(result)
         total_exposures += count

@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -18,8 +19,8 @@ from pwned._parsers import _parse_range_response
 from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
-from pwned.offline import _detect_directory_mode
-from pwned.offline_index import _PREFIX_FILE_RE
+from pwned.offline import _CONVERSION_PREFIX, _detect_directory_mode
+from pwned.offline_index import _PREFIX_FILE_RE, _read_directory_mode
 from pwned.passwords import BASE_URL, _validated_range
 
 MAX_PREFIX_EXCLUSIVE = 0x100000
@@ -138,6 +139,82 @@ def _merge_shards(
     return hashes_written
 
 
+def _directory_index_path(output: Path, index: Path) -> Path:
+    """Validate and normalize an in-directory ETag destination."""
+    range_name = _PREFIX_FILE_RE.fullmatch(index.name.lower()) is not None
+    index_parent = index.parent.resolve()
+    resolved_output = output.resolve()
+    local = index_parent == resolved_output
+    if not local:
+        with contextlib.suppress(FileNotFoundError):
+            local = index_parent.samefile(resolved_output)
+    if not local:
+        # Keep using the validated parent if a symlink is retargeted during a request.
+        return index_parent / index.name
+    if range_name:
+        raise ValueError("ETag index cannot replace a hash range")
+    return output / index.name
+
+
+def _check_directory(directory: Path, opened: os.stat_result | None) -> None:
+    """An older downloader may replace the locked directory while a request is in flight."""
+    if opened is not None and not os.path.samestat(opened, directory.lstat()):
+        raise OSError(f"Offline download directory changed: {directory}")
+
+
+@contextlib.contextmanager
+def _lock_directory(directory: Path, *, shared: bool = False) -> Iterator[None]:
+    """Coordinate POSIX writers without creating files inside the dump."""
+    if sys.platform == "win32":
+        # The sibling marker held by _directory_writer also covers renames.
+        yield
+        return
+    import fcntl
+
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise OSError(f"Another offline download is in progress: {directory}") from exc
+        _check_directory(directory, os.fstat(fd))
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _directory_writer(output: Path) -> Iterator[Path]:
+    """Hold one writer per dump from mode detection through the last checkpoint."""
+    if output.exists() and not output.is_dir():
+        raise FileExistsError(f"Output path is an existing file: {output}")
+    location = output.resolve()
+    location.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        # A sibling marker survives replacement of the dump and closes on process exit.
+        marker = location.parent / f".{location.name}.pwned-download.lock"
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
+        except (FileExistsError, PermissionError) as exc:
+            # A file pending deletion on Windows can also report access denied.
+            if isinstance(exc, PermissionError) and not marker.exists():
+                raise
+            raise OSError(f"Another offline download is in progress: {output}") from exc
+        try:
+            output.mkdir(exist_ok=True)
+            yield location
+        finally:
+            os.close(fd)
+    else:
+        if not output.exists():
+            # The name may be temporarily absent during a directory swap.
+            with _lock_directory(location.parent, shared=True):
+                output.mkdir(exist_ok=True)
+        with _lock_directory(location):
+            yield location
+
+
 def _discard_ranges(directory: Path, output: Path, index: Path) -> None:
     """Remove only managed files. Never recursively delete a previously live tree."""
     with os.scandir(directory) as entries:
@@ -156,12 +233,8 @@ def _publish_conversion(
     staged: Path, output: Path, prefixes: range, index: Path, etags: dict[str, str], mode: str
 ) -> None:
     """Switch complete directories so no live index can describe mixed shards."""
-    if output.is_symlink():
-        raise OSError(f"Cannot replace a symlinked offline directory: {output}")
     local_index = index.parent == output
     if local_index:
-        if os.path.lexists(staged / index.name):
-            raise ValueError("ETag index cannot replace a hash range")
         _save_etags(staged / index.name, etags, mode=mode)
     if (output / DEFAULT_INDEX_FILENAME).exists() and not (
         staged / DEFAULT_INDEX_FILENAME
@@ -186,26 +259,32 @@ def _publish_conversion(
     shutil.copymode(output, staged)
     backup = staged.parent / "previous"
     moved = []
-    output.replace(backup)
-    try:
-        parked = backup.stat()
-        if not os.path.samestat(inspected, parked) or inspected.st_mtime_ns != parked.st_mtime_ns:
-            raise OSError(f"Offline directory changed during conversion: {output}")
-        for name in other_entries:
-            (backup / name).replace(staged / name)
-            moved.append(name)
-        staged.replace(output)
-        if not local_index:
-            _save_etags(index, etags, mode=mode)
-    except BaseException:
-        # Only restore the directory name once all unrelated entries are back.
-        # If recovery fails, the caller keeps both trees for manual recovery.
-        if not staged.exists():
-            output.replace(staged)
-        for name in moved:
-            (staged / name).replace(backup / name)
-        backup.replace(output)
-        raise
+    # The old lock follows its inode. Lock the replacement and guard the gap
+    # between renames, including a possible rollback.
+    with _lock_directory(staged), _lock_directory(output.parent):
+        output.replace(backup)
+        try:
+            parked = backup.stat()
+            if (
+                not os.path.samestat(inspected, parked)
+                or inspected.st_mtime_ns != parked.st_mtime_ns
+            ):
+                raise OSError(f"Offline directory changed during conversion: {output}")
+            for name in other_entries:
+                (backup / name).replace(staged / name)
+                moved.append(name)
+            staged.replace(output)
+            if not local_index:
+                _save_etags(index, etags, mode=mode)
+        except BaseException:
+            # Only restore the directory name once all unrelated entries are back.
+            # If recovery fails, the caller keeps both trees for manual recovery.
+            if not staged.exists():
+                output.replace(staged)
+            for name in moved:
+                (staged / name).replace(backup / name)
+            backup.replace(output)
+            raise
     _discard_ranges(backup, output, index)
 
 
@@ -248,21 +327,60 @@ async def download_offline_db(
         start_prefix=start_prefix,
         end_prefix=end_prefix,
     )
+    with _directory_writer(output_path) if directory else contextlib.nullcontext() as locked_dir:
+        return await _download_offline_db(
+            output_path,
+            ntlm=ntlm,
+            locked_dir=locked_dir,
+            concurrency=concurrency,
+            resume=resume,
+            force=force,
+            overwrite=overwrite,
+            etag_cache_path=etag_cache_path,
+            start_prefix=start_prefix,
+            end_prefix=end_prefix,
+            user_agent=user_agent,
+            timeout=timeout,
+            max_retries=max_retries,
+            proxy=proxy,
+            client=client,
+            sleep=sleep,
+            on_progress=on_progress,
+        )
 
+
+async def _download_offline_db(
+    provided_output: Path,
+    *,
+    ntlm: bool,
+    locked_dir: Path | None,
+    concurrency: int,
+    resume: bool,
+    force: bool,
+    overwrite: bool,
+    etag_cache_path: Path | None,
+    start_prefix: int,
+    end_prefix: int,
+    user_agent: str,
+    timeout: float,
+    max_retries: int | None,
+    proxy: str | None,
+    client: httpx.AsyncClient | None,
+    sleep: Callable[[float], Awaitable[None]],
+    on_progress: Callable[[int, int], None] | None,
+) -> DownloadStats:
+    directory = locked_dir is not None
+    output_path = locked_dir if locked_dir is not None else provided_output
+    opened = locked_dir.stat() if locked_dir is not None else None
     index_path: Path | None
     dir_index: Path | None = None
     if directory:
-        if output_path.exists() and not output_path.is_dir():
-            raise FileExistsError(f"Output path is an existing file: {output_path}")
         resolved_index = (
-            etag_cache_path if etag_cache_path is not None else output_path / DEFAULT_INDEX_FILENAME
+            _directory_index_path(output_path, etag_cache_path)
+            if etag_cache_path is not None
+            else output_path / DEFAULT_INDEX_FILENAME
         )
-        if (
-            output_path.is_dir()
-            and any(output_path.iterdir())
-            and not resolved_index.exists()
-            and not overwrite
-        ):
+        if any(output_path.iterdir()) and not resolved_index.exists() and not overwrite:
             raise FileExistsError(
                 f"Output directory is not empty and has no saved index: {output_path} "
                 "(use --overwrite to replace)"
@@ -283,15 +401,16 @@ async def download_offline_db(
     existing_etags, existing_mode = (
         _load_index(index_path) if index_path is not None else ({}, None)
     )
+    default_index = output_path / DEFAULT_INDEX_FILENAME
+    default_mode = None
     if directory:
-        if not output_path.is_dir():
-            existing_etags, existing_mode = {}, None
-        elif existing_mode is None or etag_cache_path is not None:
-            detected = _detect_directory_mode(output_path)
-            if detected is not None:
-                if existing_mode not in (None, detected):
-                    existing_etags = {}
-                existing_mode = detected
+        detected = _detect_directory_mode(output_path)
+        default_mode = (
+            existing_mode if dir_index == default_index else _read_directory_mode(output_path)
+        )
+        if detected is None or existing_mode not in (None, detected):
+            existing_etags = {}
+        existing_mode = detected
     converting = directory and existing_mode is not None and existing_mode != requested_mode
     if converting and existing_mode is not None and resume and not force:
         raise ValueError(
@@ -299,6 +418,13 @@ async def download_offline_db(
             f"requested {requested_mode.upper()} mode "
             "(use --force-refresh or --no-resume to rebuild)"
         )
+    if converting and provided_output == Path("."):
+        raise ValueError(
+            "Cannot convert offline output '.' in place. "
+            "Run the download from the parent directory and pass the directory name."
+        )
+    if converting and provided_output.is_symlink():
+        raise OSError(f"Cannot replace a symlinked offline directory: {provided_output}")
 
     started = time.monotonic()
     work_dir = output_path.parent / f".{output_path.name}.part"
@@ -320,8 +446,12 @@ async def download_offline_db(
     if converting:
         # Do not checkpoint the new mode or its ETags into the live directory.
         index_path = None
-    elif dir_index is not None and (not dir_index.exists() or force or not resume):
-        _save_etags(dir_index, etags, mode=index_mode)
+    elif dir_index is not None:
+        if default_mode not in (None, requested_mode):
+            # Readers use the default index even when this refresh uses a custom one.
+            _save_etags(default_index, {}, mode=requested_mode)
+        if not dir_index.exists() or force or not resume:
+            _save_etags(dir_index, etags, mode=index_mode)
     params: dict[str, str] = {"mode": "ntlm"} if ntlm else {}
     total_prefixes = end_prefix - start_prefix
 
@@ -387,6 +517,7 @@ async def download_offline_db(
                     raise HIBPError(f"HTTP {resp.status_code} for prefix {prefix}")
 
                 counts = _validated_range(resp.text, ntlm=ntlm)
+                _check_directory(output_path, opened)
                 with _atomic_open(shard_path) as handle:
                     handle.write(resp.text)
                 if directory:
@@ -428,10 +559,11 @@ async def download_offline_db(
     shard_dir = output_path
     try:
         if converting and dir_index is not None:
-            staging = Path(tempfile.mkdtemp(dir=output_path.parent))
+            staging = Path(tempfile.mkdtemp(prefix=_CONVERSION_PREFIX, dir=output_path.parent))
             try:
                 shard_dir = staging / "new"
                 await _download()
+                _check_directory(output_path, opened)
                 _publish_conversion(
                     shard_dir,
                     output_path,
@@ -452,6 +584,7 @@ async def download_offline_db(
         if owns_client:
             await active_client.aclose()
         if index_path is not None:
+            _check_directory(output_path, opened)
             _save_etags(index_path, etags, mode=index_mode)
 
     if not directory:
@@ -470,7 +603,7 @@ async def download_offline_db(
         hashes_written=hashes_written,
         elapsed_seconds=elapsed,
         ranges_per_second=ranges_per_second,
-        output_path=str(output_path),
+        output_path=str(provided_output),
         ntlm=ntlm,
         directory=directory,
     )
