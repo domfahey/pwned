@@ -8,7 +8,15 @@ import tempfile
 import time
 from pathlib import Path
 
+import httpx
+
 DEFAULT_TTL_SECONDS = 3600
+
+
+def _service_cache_key(key: str, base: httpx.URL, default: str) -> str:
+    """Keep the standard service keys and isolate custom origins and base paths."""
+    service = f"{base.scheme}://{base.netloc.decode('ascii')}{base.path.rstrip('/')}"
+    return key if service == default else f"{service}|{key}"
 
 
 def get_cache_dir() -> Path:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
 import sys
 import tempfile
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from pwned.baseline import BaselineError
 from pwned.cache import ResponseCache
 from pwned.client import (
     BadRequestError,
@@ -47,6 +49,44 @@ class FileOrStoreError(click.ClickException):
     exit_code = int(ExitCode.FILE_OR_STORE_ERROR)
 
 
+def _check_error_code(error: HIBPError) -> ExitCode:
+    if isinstance(error, BadRequestError):
+        return ExitCode.INVALID_USAGE
+    if isinstance(error, UnauthorizedError):
+        return ExitCode.AUTH_ERROR
+    if isinstance(error, ForbiddenError):
+        return ExitCode.FORBIDDEN
+    if isinstance(error, RateLimitError):
+        return ExitCode.RATE_LIMITED
+    return ExitCode.NETWORK_ERROR
+
+
+class CheckFailures:
+    """Collect a batch exit status without retaining exceptions or input data."""
+
+    def __init__(self) -> None:
+        self._code = ExitCode.OK
+        self._invalid_input = False
+
+    def __call__(self, error: HIBPError | ValueError) -> None:
+        if isinstance(error, ValueError):
+            self._invalid_input = True
+            return
+        # Prefer specific request failures (2-5) over generic network failures (6).
+        code = _check_error_code(error)
+        if not self._code or code < self._code:
+            self._code = code
+
+    def finish(self, *, findings: bool) -> None:
+        if self._code:
+            sys.exit(int(self._code))
+        # Preserve the findings exit when only some local hash inputs were invalid.
+        if findings:
+            sys.exit(int(ExitCode.FINDINGS))
+        if self._invalid_input:
+            sys.exit(int(ExitCode.INVALID_USAGE))
+
+
 def handle_errors[**P, R](f: Callable[P, R]) -> Callable[P, R]:
     @wraps(f)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -60,26 +100,17 @@ def handle_errors[**P, R](f: Callable[P, R]) -> Callable[P, R]:
             msg = "Not found." if detail in ("", "Not found") else f"Not found: {detail}"
             click.echo(msg, err=True)
             sys.exit(int(ExitCode.NOT_FOUND))
-        except BadRequestError as e:
-            click.echo(f"Error: {e}", err=True)
-            sys.exit(int(ExitCode.INVALID_USAGE))
         except UnauthorizedError as e:
             detail = str(e) or "Invalid or missing API key"
             suffix = "" if detail.endswith(".") else "."
             click.echo(f"Error: {detail}{suffix}", err=True)
             sys.exit(int(ExitCode.AUTH_ERROR))
-        except ForbiddenError as e:
-            click.echo(f"Error: {e}", err=True)
-            sys.exit(int(ExitCode.FORBIDDEN))
-        except RateLimitError as e:
-            click.echo(f"Error: {e}", err=True)
-            sys.exit(int(ExitCode.RATE_LIMITED))
         except HIBPError as e:
             click.echo(f"Error: {e}", err=True)
-            sys.exit(int(ExitCode.NETWORK_ERROR))
+            sys.exit(int(_check_error_code(e)))
         except BrokenPipeError:
             raise
-        except OSError as e:
+        except (OSError, BaselineError, sqlite3.Error) as e:
             click.echo(f"Error: {e}", err=True)
             sys.exit(int(ExitCode.FILE_OR_STORE_ERROR))
         except ValidationError as e:

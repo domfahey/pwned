@@ -387,9 +387,51 @@ class TestFormatSarif:
         return doc  # type: ignore[no-any-return]
 
     def test_sarif_empty_list_and_dict_and_other(self) -> None:
-        for payload in ([], {}, ["a", "b"], 42, {"unrelated": "value"}):
+        clean_domain = DomainReport(
+            domain="example.test", total_exposed_aliases=0, total_exposures=0, unique_breaches=0
+        )
+        for payload in ([], {}, ["a", "b"], 42, {"unrelated": "value"}, {"count": 0}, clean_domain):
             doc = self._assert_valid_sarif_envelope(format_output(payload, fmt="sarif"))
             assert doc["runs"][0]["results"] == []
+
+    def test_monitor_sarif_includes_each_account_exposure_and_domain_logs(self) -> None:
+        report = MonitorReport(
+            accounts_checked=1,
+            domains_checked=1,
+            new_exposures=4,
+            accounts=[
+                MonitorAccountResult(
+                    email="ops@example.test",
+                    status="pwned",
+                    new_breaches=["Demo"],
+                    new_pastes=["Paste:1"],
+                    new_stealer_logs=["site.test"],
+                )
+            ],
+            domains=[
+                MonitorDomainResult(
+                    domain="example.test", status="pwned", new_stealer_logs={"it": ["other.test"]}
+                )
+            ],
+        )
+        doc = self._assert_valid_sarif_envelope(format_output(report, fmt="sarif"))
+        results = doc["runs"][0]["results"]
+        assert [entry["ruleId"] for entry in results] == ["HIBP001"] * 3 + ["HIBP003"]
+        for row, name in zip(results, ["Demo", "Paste:1", "site.test", "other.test"], strict=True):
+            assert name in row["message"]["text"]
+
+    def test_sarif_domain_report_with_only_stealer_logs(self) -> None:
+        report = DomainReport(
+            domain="example.test",
+            total_exposed_aliases=0,
+            total_exposures=0,
+            unique_breaches=0,
+            stealer_log_aliases=2,
+        )
+        doc = self._assert_valid_sarif_envelope(format_output(report, fmt="sarif"))
+        (row,) = doc["runs"][0]["results"]
+        assert row["ruleId"] == "HIBP003"
+        assert "2 in stealer logs" in row["message"]["text"]
 
     def test_sarif_unrelated_list_of_dicts(self) -> None:
         doc = self._assert_valid_sarif_envelope(format_output([{"foo": "bar"}], fmt="sarif"))

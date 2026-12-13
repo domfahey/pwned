@@ -312,6 +312,23 @@ class TestSaveApiKey:
 
 
 class TestClearApiKey:
+    @pytest.mark.parametrize("prefix", ["export HIBP_API_KEY=", "HIBP_API_KEY = ", "hibp_api_key="])
+    @pytest.mark.parametrize("replace", [False, True])
+    def test_clear_recognizes_loaded_assignments(
+        self, prefix: str, replace: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("pwned.config.get_keyring_api_key", lambda: None)
+        path = get_config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{prefix}old\nHIBP_USER_AGENT=example\n")
+        assert load_settings().get_api_key() == "old"
+        if replace:
+            save_api_key("new")
+            assert load_settings().get_api_key() == "new"
+        assert clear_api_key()
+        assert load_settings().get_api_key() is None
+        assert path.read_text() == "HIBP_USER_AGENT=example\n"
+
     def test_clear_api_key_missing_file_returns_false(self, tmp_path: Path) -> None:
         assert clear_api_key(path=tmp_path / "missing.env") is False
 

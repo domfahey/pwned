@@ -21,6 +21,12 @@ from pwned.validators import (
 PWNED_PW_BASE = "https://api.pwnedpasswords.com"
 
 
+def test_malformed_success_is_a_lookup_failure(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(html="<html>Maintenance</html>")
+    with pytest.raises(HIBPError):
+        validate_password_not_pwned("synthetic", fail_open=False)
+
+
 class _FakeChecker:
     def __init__(self, count: int = 0, error: Exception | None = None) -> None:
         self.count = count

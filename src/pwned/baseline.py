@@ -4,13 +4,17 @@ import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from pwned.batch import AccountBatchItem
 from pwned.formatting import serialize
 from pwned.models import Breach, Paste, SearchResult
+
+
+class BaselineError(ValueError):
+    """A saved baseline is unreadable or has the wrong shape."""
 
 
 def save_baseline(path: Path, data: Any) -> Path:
@@ -32,17 +36,29 @@ def save_baseline(path: Path, data: Any) -> Path:
 
 def load_baseline(path: Path) -> Any:
     """Load and parse a JSON baseline snapshot from path."""
-    raw = path.read_text(encoding="utf-8")
     try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid baseline JSON in {path}: {exc}") from exc
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise BaselineError(f"Invalid baseline JSON in {path}: {exc}") from exc
+
+
+def apply_baseline[T](
+    current: T,
+    previous: Path | None,
+    destination: Path | None,
+    diff: Callable[[T, Any], T],
+) -> T:
+    """Compare before replacing the snapshot, even when both paths are identical."""
+    result = diff(current, load_baseline(previous)) if previous is not None else current
+    if destination is not None:
+        save_baseline(destination, current)
+    return result
 
 
 def diff_breaches(current: Sequence[Breach], previous: Any) -> list[Breach]:
     """Return breaches in current whose Name was not present in previous."""
     if not isinstance(previous, list):
-        raise ValueError("Baseline breaches must be a JSON array.")
+        raise BaselineError("Baseline breaches must be a JSON array.")
     seen = {
         item["Name"]
         for item in previous
@@ -53,7 +69,7 @@ def diff_breaches(current: Sequence[Breach], previous: Any) -> list[Breach]:
 
 def _diff_pastes(current: Sequence[Paste], previous: Any) -> list[Paste]:
     if not isinstance(previous, list):
-        raise ValueError("Baseline pastes must be a JSON array.")
+        raise BaselineError("Baseline pastes must be a JSON array.")
     seen = {
         (item["Source"], item["Id"])
         for item in previous
@@ -69,7 +85,7 @@ def _diff_pastes(current: Sequence[Paste], previous: Any) -> list[Paste]:
 def diff_search_result(current: SearchResult, previous: Any) -> SearchResult:
     """Return a SearchResult with only breaches, pastes, and stealer logs absent from previous."""
     if not isinstance(previous, dict):
-        raise ValueError("Baseline search result must be a JSON object.")
+        raise BaselineError("Baseline search result must be a JSON object.")
 
     new_breaches = diff_breaches(current.breaches, previous.get("breaches") or [])
     new_pastes = _diff_pastes(current.pastes, previous.get("pastes") or [])
@@ -80,7 +96,7 @@ def diff_search_result(current: SearchResult, previous: Any) -> SearchResult:
     else:
         raw_logs = previous.get("stealer_logs") or []
         if not isinstance(raw_logs, list):
-            raise ValueError("Baseline stealer_logs must be a JSON array.")
+            raise BaselineError("Baseline stealer_logs must be a JSON array.")
         seen_logs = {entry for entry in raw_logs if isinstance(entry, str)}
         new_stealer_logs = [log for log in current.stealer_logs if log not in seen_logs]
 
@@ -96,7 +112,7 @@ def diff_account_batch(
 ) -> list[AccountBatchItem]:
     """Filter each account's breaches against previous, preserving error items."""
     if not isinstance(previous, list):
-        raise ValueError("Baseline account batch must be a JSON array.")
+        raise BaselineError("Baseline account batch must be a JSON array.")
 
     prev_map: dict[str, set[str]] = {}
     for entry in previous:
@@ -127,13 +143,13 @@ def diff_account_batch(
 def diff_domain_breaches(current: Mapping[str, list[str]], previous: Any) -> dict[str, list[str]]:
     """Return {alias: new_breaches} for aliases with breaches absent from previous."""
     if not isinstance(previous, dict):
-        raise ValueError("Baseline domain breaches must be a JSON object.")
+        raise BaselineError("Baseline domain breaches must be a JSON object.")
 
     result: dict[str, list[str]] = {}
     for alias, breaches in current.items():
         raw_prev = previous.get(alias) or []
         if not isinstance(raw_prev, list):
-            raise ValueError(f"Baseline breaches for alias {alias!r} must be a JSON array.")
+            raise BaselineError(f"Baseline breaches for alias {alias!r} must be a JSON array.")
         seen = {b for b in raw_prev if isinstance(b, str)}
         new_breaches = [b for b in breaches if b not in seen]
         if new_breaches:

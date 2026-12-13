@@ -419,6 +419,20 @@ class _FakeSMTP:
         self.sent_messages.append(msg)
 
 
+def test_partial_email_refusal_is_a_delivery_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = EmailNotifyConfig(
+        host="smtp.example.test",
+        from_addr="alerts@example.test",
+        to_addrs=["a@example.test", "b@example.test"],
+    )
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(
+        _FakeSMTP, "send_message", lambda self, msg: {"b@example.test": (550, b"Rejected")}
+    )
+    with pytest.raises(HIBPError, match="refused"):
+        send_email_notification(config, {"new_exposures": 1})
+
+
 def test_send_email_notification_modes_and_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     created: list[_FakeSMTP] = []
 

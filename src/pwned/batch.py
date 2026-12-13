@@ -112,6 +112,7 @@ def _check_single_account(
     *,
     domain: str | None,
     include_unverified: bool,
+    on_error: Callable[[HIBPError], None] | None,
 ) -> AccountBatchItem:
     try:
         breaches = client.get_account_breaches(
@@ -123,6 +124,8 @@ def _check_single_account(
     except NotFoundError:
         return AccountBatchItem(account=account, breaches=[], status="clean")
     except HIBPError as exc:
+        if on_error is not None:
+            on_error(exc)
         return AccountBatchItem(account=account, breaches=[], status="error", error=str(exc))
     return _account_item(account, breaches)
 
@@ -157,6 +160,7 @@ def batch_check_accounts(
     include_unverified: bool = True,
     sleep: Callable[[float], None] = time.sleep,
     on_progress: Callable[[int, int, AccountBatchItem], None] | None = None,
+    on_error: Callable[[HIBPError], None] | None = None,
 ) -> list[AccountBatchItem]:
     """Check a sequence of accounts for breaches with optional RPM pacing."""
     total = len(accounts)
@@ -171,6 +175,7 @@ def batch_check_accounts(
             client,
             domain=domain,
             include_unverified=include_unverified,
+            on_error=on_error,
         )
         results.append(item)
         if on_progress is not None:
@@ -267,6 +272,7 @@ def batch_check_passwords(
     pad: bool = True,
     hashed: bool = False,
     on_progress: Callable[[int, int, PasswordBatchItem], None] | None = None,
+    on_error: Callable[[HIBPError | ValueError], None] | None = None,
 ) -> list[PasswordBatchItem]:
     """Check a sequence of passwords or hashes without storing inputs in results."""
     if threshold < 1:
@@ -288,6 +294,8 @@ def batch_check_passwords(
                 else:
                     count = client.check_password(password, ntlm=ntlm, pad=pad)
             except (HIBPError, ValueError) as exc:
+                if on_error is not None:
+                    on_error(exc)
                 item = PasswordBatchItem(
                     index=idx,
                     pwn_count=0,
@@ -314,6 +322,7 @@ async def async_batch_check_passwords(
     hashed: bool = False,
     concurrency: int = 10,
     on_progress: Callable[[int, int, PasswordBatchItem], None] | None = None,
+    on_error: Callable[[HIBPError | ValueError], None] | None = None,
 ) -> list[PasswordBatchItem]:
     """Check passwords or hashes concurrently while preserving input index order."""
     if threshold < 1:
@@ -334,6 +343,8 @@ async def async_batch_check_passwords(
                 else:
                     count = await client.check_password(value, ntlm=ntlm, pad=pad)
             except (HIBPError, ValueError) as exc:
+                if on_error is not None:
+                    on_error(exc)
                 return value, None, str(exc)
             return value, count, None
 

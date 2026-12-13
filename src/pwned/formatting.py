@@ -270,7 +270,47 @@ def _sarif_breach_result(
     )
 
 
+def _sarif_monitor_results(report: dict[str, Any]) -> list[dict[str, Any]]:
+    results = []
+    for account in report.get("accounts", []):
+        for field, kind in (
+            ("new_breaches", "breach"),
+            ("new_pastes", "paste"),
+            ("new_stealer_logs", "stealer log"),
+        ):
+            for entry in account.get(field, []):
+                text = f"Account {account['email']} found in {kind} {entry}."
+                results.append(_sarif_result("HIBP001", "error", text))
+    for domain in report.get("domains", []):
+        for field, kind in (("new_aliases", "breaches"), ("new_stealer_logs", "stealer logs")):
+            for alias, entries in domain.get(field, {}).items():
+                text = f"{alias}@{domain['domain']} exposed in {kind}: {', '.join(entries)}."
+                results.append(_sarif_result("HIBP003", "warning", text))
+    return results
+
+
 def _sarif_dict_results(serialized: dict[str, Any]) -> list[dict[str, Any]]:
+    if "new_exposures" in serialized:
+        return _sarif_monitor_results(serialized)
+    if "domain" in serialized and "total_exposed_aliases" in serialized:
+        aliases = serialized["total_exposed_aliases"]
+        logs = serialized.get("stealer_log_aliases")
+        if not aliases and not logs:
+            return []
+        text = f"Exposed aliases for {serialized['domain']} include {aliases} in breaches"
+        if logs is not None:
+            text += f" and {logs} in stealer logs"
+        return [_sarif_result("HIBP003", "warning", text + ".")]
+    if serialized.keys() == {"count"} and isinstance(serialized["count"], int):
+        count = serialized["count"]
+        if count > 0:
+            return [_sarif_result("HIBP002", "error", f"Password seen {count} times in breaches.")]
+        return []
+    if serialized and all(
+        len(suffix) in (27, 35) and isinstance(count, int) for suffix, count in serialized.items()
+    ):
+        text = f"Password range contains {len(serialized)} compromised hashes."
+        return [_sarif_result("HIBP002", "error", text)]
     if "findings" in serialized and isinstance(serialized["findings"], list):
         results = [
             _sarif_result(
@@ -346,21 +386,21 @@ def _sarif_dict_results(serialized: dict[str, Any]) -> list[dict[str, Any]]:
                 prefix="Breach ",
             )
         ]
-    if serialized and _is_str_list_mapping(serialized):
-        return [
-            _sarif_result(
-                "HIBP003",
-                "warning",
-                f"Domain alias {alias} exposed in breaches: {', '.join(breaches)}.",
-            )
-            for alias, breaches in serialized.items()
-        ]
     return []
 
 
 def _sarif_list_results(serialized: list[Any]) -> list[dict[str, Any]]:
     if not serialized or not all(isinstance(item, dict) for item in serialized):
         return []
+    if all("Source" in item and "Id" in item for item in serialized):
+        return _sarif_dict_results({"pastes": serialized})
+    if all("hashSuffix" in item for item in serialized):
+        return [
+            _sarif_result(
+                "HIBP001", "error", f"Account range match: {', '.join(item.get('websites', []))}."
+            )
+            for item in serialized
+        ]
     if all("account" in item and "status" in item for item in serialized):
         return [
             _sarif_result(
@@ -395,9 +435,21 @@ def _sarif_list_results(serialized: list[Any]) -> list[dict[str, Any]]:
     return []
 
 
-def _format_sarif(serialized: Any) -> str:
+def _format_sarif(data: Any) -> str:
+    serialized = serialize(data)
     results: list[dict[str, Any]] = []
-    if isinstance(serialized, dict):
+    # Domain aliases may be named "breaches", "pastes" or "findings".
+    if isinstance(data, dict) and _is_str_list_mapping(data):
+        results = [
+            _sarif_result(
+                "HIBP003",
+                "warning",
+                f"Domain alias {alias} exposed in breaches: {', '.join(breaches)}.",
+            )
+            for alias, breaches in data.items()
+            if breaches
+        ]
+    elif isinstance(serialized, dict):
         results = _sarif_dict_results(serialized)
     elif isinstance(serialized, list):
         results = _sarif_list_results(serialized)
@@ -876,6 +928,8 @@ def _format_html(serialized: Any) -> str:
 
 def format_output(data: Any, *, fmt: OutputFormat = "text") -> str:
     """Format API response data according to the requested output format."""
+    if fmt == "sarif":
+        return _format_sarif(data)
     serialized = serialize(data)
     if fmt == "text":
         return _format_text(serialized)
@@ -887,8 +941,6 @@ def format_output(data: Any, *, fmt: OutputFormat = "text") -> str:
         return _format_csv(serialized)
     if fmt == "table":
         return _format_table(serialized)
-    if fmt == "sarif":
-        return _format_sarif(serialized)
     if fmt == "markdown":
         return _format_markdown(serialized)
     if fmt == "html":

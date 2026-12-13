@@ -11,7 +11,7 @@ import httpx
 from pydantic import Field, field_validator, model_validator
 
 from pwned.client import REQUEST_TIMEOUT, HIBPError
-from pwned.formatting import format_output, serialize
+from pwned.formatting import _is_str_list_mapping, format_output, serialize
 from pwned.models import _HIBPBase
 
 WebhookFormat = Literal["auto", "slack", "discord", "teams", "pagerduty", "generic"]
@@ -80,6 +80,8 @@ def has_exposures(data: Any) -> bool:
             )
         return bool(serialized)
     if isinstance(serialized, dict):
+        if _is_str_list_mapping(serialized):
+            return any(serialized.values())
         if "compromised_entries" in serialized or "findings" in serialized:
             return (
                 bool(serialized.get("findings"))
@@ -307,7 +309,9 @@ def send_email_notification(
                 smtp.starttls(context=ssl.create_default_context())
             if config.username and config.password:
                 smtp.login(config.username, config.password)
-            smtp.send_message(msg)
+            refused = smtp.send_message(msg)
+            if refused:
+                raise HIBPError(f"SMTP server refused {len(refused)} recipient(s).")
     except (smtplib.SMTPException, OSError) as exc:
         raise HIBPError(f"Email notification failed: {exc}") from exc
 

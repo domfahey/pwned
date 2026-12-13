@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from html.parser import HTMLParser
 
 _TAG_RE = re.compile(r"<[^>]*>")
+_RANGE_SUFFIX_RE = re.compile(r"[0-9A-F]+")
 
 
 class _HTMLStripper(HTMLParser):
@@ -59,22 +60,30 @@ def parse_input_lines(
     return result
 
 
-def _parse_range_response(text: str) -> dict[str, int]:
-    """Parse an HIBP range API body into uppercase suffix -> positive count."""
+def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dict[str, int]:
+    """Parse positive counts. Validate every nonblank row when a width is specified."""
     results: dict[str, int] = {}
     for line in text.splitlines():
-        parts = line.strip().split(":")
-        if len(parts) != 2:
+        if not line.strip():
             continue
-        suffix = parts[0].strip().upper()
-        if not suffix:
-            continue
+        suffix, _, raw_count = line.partition(":")
+        suffix = suffix.strip().upper()
+        raw_count = raw_count.strip()
         try:
-            count = int(parts[1])
+            count = int(raw_count)
         except ValueError:
+            if suffix_length is not None:
+                raise
             continue
+        if suffix_length is not None and (
+            len(suffix) != suffix_length
+            or not _RANGE_SUFFIX_RE.fullmatch(suffix)
+            or not raw_count.isascii()
+            or not raw_count.isdecimal()
+        ):
+            raise ValueError("Malformed password range for the requested hash mode")
         # Padded responses include fake entries with count=0; only report genuine matches.
-        if count > 0:
+        if suffix and count > 0:
             results[suffix] = count
     return results
 

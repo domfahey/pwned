@@ -1425,6 +1425,40 @@ class _MonitorFakeSMTP:
         self.sent_messages.append(msg)
 
 
+def test_failed_channel_does_not_block_other_notifications_or_consume_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = MonitorConfig(
+        baseline_dir=tmp_path,
+        notify=MonitorNotifyConfig(
+            webhook_url="https://hooks.example.test/alert",
+            email=EmailNotifyConfig(host="localhost", from_addr="a@test", to_addrs=["b@test"]),
+            github_issue=GitHubIssueNotifyConfig(repo="test/issues", token="test"),
+        ),
+        accounts=[MonitorAccountTarget(email="ops@example.test")],
+    )
+    client = _StubHIBPClient(
+        accounts={"ops@example.test": SearchResult(breaches=[Breach(Name="Demo")])}
+    )
+    calls: list[str] = []
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        calls.append("webhook")
+        raise HIBPError("webhook failed")
+
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", fail)
+    monkeypatch.setattr(
+        "pwned.monitor.send_email_notification", lambda *a, **kw: calls.append("email")
+    )
+    monkeypatch.setattr(
+        "pwned.monitor.send_github_issue_notification", lambda *a, **kw: calls.append("github")
+    )
+    with pytest.raises(HIBPError, match="webhook failed"):
+        run_monitor(cfg, client, save_baselines=True)  # type: ignore[arg-type]
+    assert calls == ["webhook", "email", "github"]
+    assert not list(tmp_path.glob("account_*.json"))
+
+
 def test_run_monitor_pagerduty_email_and_github_issue_notifications(
     monkeypatch: pytest.MonkeyPatch,
     httpx_mock: Any,

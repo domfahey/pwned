@@ -5,7 +5,10 @@ import os
 import re
 import time
 import tomllib
+from collections import Counter
 from collections.abc import Callable
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,6 +16,7 @@ import httpx
 from pydantic import Field, field_validator
 
 from pwned.baseline import (
+    BaselineError,
     diff_domain_breaches,
     diff_search_result,
     load_baseline,
@@ -41,18 +45,12 @@ from pwned.notify import (
 _ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
 _ObservedExposure = tuple[ExposureTargetType, str, ExposureCategory, str]
 _ReconcileScope = tuple[ExposureTargetType, str, ExposureCategory]
+_PendingBaselines = dict[Path, SearchResult | dict[str, Any]]
 
 
 def _account_reconcile_scopes(target: MonitorAccountTarget) -> list[_ReconcileScope]:
     scopes: list[_ReconcileScope] = [("account", target.email, "paste")]
-    if (
-        target.domain is None
-        and target.include_unverified
-        and target.since is None
-        and target.data_class is None
-        and not target.verified_only
-        and not target.exclude_retired
-    ):
+    if target.domain is None and target.include_unverified and not target.has_breach_filters:
         scopes.append(("account", target.email, "breach"))
     if target.include_stealer_logs:
         scopes.append(("account", target.email, "stealer_log"))
@@ -91,6 +89,15 @@ class MonitorAccountTarget(_HIBPBase):
     data_class: str | None = None
     verified_only: bool = False
     exclude_retired: bool = False
+
+    @property
+    def has_breach_filters(self) -> bool:
+        return (
+            self.since is not None
+            or self.data_class is not None
+            or self.verified_only
+            or self.exclude_retired
+        )
 
     @field_validator("email")
     @classmethod
@@ -289,12 +296,7 @@ def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], ident
 
 
 def _apply_account_filters(result: SearchResult, target: MonitorAccountTarget) -> SearchResult:
-    if (
-        target.since is None
-        and target.data_class is None
-        and not target.verified_only
-        and not target.exclude_retired
-    ):
+    if not target.has_breach_filters:
         return result
     filtered_breaches = filter_breaches(
         result.breaches,
@@ -345,17 +347,21 @@ def _check_account_target(
     client: HIBPClient,
     *,
     baseline_dir: Path | None,
-    save_baselines: bool,
+    pending: _PendingBaselines | None,
+    on_error: Callable[[HIBPError], None] | None,
+    scoped: bool,
 ) -> tuple[MonitorAccountResult, int, list[_ObservedExposure]]:
     try:
         result = client.search_account(
             target.email,
-            truncate=target.truncate,
+            truncate=target.truncate and not target.has_breach_filters,
             domain=target.domain,
             include_unverified=target.include_unverified,
             include_stealer_logs=target.include_stealer_logs,
         )
     except HIBPError as exc:
+        if on_error is not None:
+            on_error(exc)
         return (
             MonitorAccountResult(
                 email=target.email,
@@ -372,10 +378,12 @@ def _check_account_target(
     result = _apply_account_filters(result, target)
     observed = _account_observed_exposures(target.email, result)
     if baseline_dir is not None:
-        path = _baseline_path(baseline_dir, "account", target.email)
+        # Preserve existing filenames when the email uniquely identifies the target.
+        identifier = target.model_dump_json(exclude={"truncate"}) if scoped else target.email
+        path = _baseline_path(baseline_dir, "account", identifier)
         previous = load_baseline(path) if path.is_file() else None
-        if save_baselines:
-            save_baseline(path, result)
+        if pending is not None:
+            pending[path] = result
         diffed = diff_search_result(result, previous) if previous is not None else result
     else:
         diffed = result
@@ -413,7 +421,8 @@ def _check_domain_target(
     client: HIBPClient,
     *,
     baseline_dir: Path | None,
-    save_baselines: bool,
+    pending: _PendingBaselines | None,
+    on_error: Callable[[HIBPError], None] | None,
     latest_breach_marker: dict[str, str | None] | None = None,
 ) -> tuple[MonitorDomainResult, int, bool, list[_ObservedExposure]]:
     path: Path | None = None
@@ -423,7 +432,7 @@ def _check_domain_target(
         if path.is_file():
             loaded = load_baseline(path)
             if not isinstance(loaded, dict):
-                raise ValueError("Baseline domain snapshot must be a JSON object.")
+                raise BaselineError("Baseline domain snapshot must be a JSON object.")
             previous = loaded
 
     if (
@@ -440,6 +449,8 @@ def _check_domain_target(
         except NotFoundError:
             stealer_logs = {}
         except HIBPError as exc:
+            if on_error is not None:
+                on_error(exc)
             return (
                 MonitorDomainResult(
                     domain=target.domain,
@@ -452,15 +463,12 @@ def _check_domain_target(
                 True,
                 [],
             )
-        if save_baselines and path is not None:
-            save_baseline(
-                path,
-                {
-                    "breaches": {} if prev_breaches is None else prev_breaches,
-                    "stealer_logs": stealer_logs,
-                    "latest_breach": latest_breach_marker,
-                },
-            )
+        if pending is not None and path is not None:
+            pending[path] = {
+                "breaches": {} if prev_breaches is None else prev_breaches,
+                "stealer_logs": stealer_logs,
+                "latest_breach": latest_breach_marker,
+            }
         observed = _domain_observed_exposures(
             target.domain, domain_breaches={}, stealer_logs=stealer_logs
         )
@@ -485,6 +493,8 @@ def _check_domain_target(
     except NotFoundError:
         domain_breaches = {}
     except HIBPError as exc:
+        if on_error is not None:
+            on_error(exc)
         return (
             MonitorDomainResult(
                 domain=target.domain,
@@ -505,6 +515,8 @@ def _check_domain_target(
         except NotFoundError:
             stealer_logs = {}
         except HIBPError as exc:
+            if on_error is not None:
+                on_error(exc)
             return (
                 MonitorDomainResult(
                     domain=target.domain,
@@ -522,14 +534,14 @@ def _check_domain_target(
         target.domain, domain_breaches=domain_breaches, stealer_logs=stealer_logs
     )
     if path is not None:
-        if save_baselines:
+        if pending is not None:
             snapshot: dict[str, Any] = {
                 "breaches": domain_breaches,
                 "stealer_logs": stealer_logs,
             }
             if latest_breach_marker is not None:
                 snapshot["latest_breach"] = latest_breach_marker
-            save_baseline(path, snapshot)
+            pending[path] = snapshot
         if previous is not None:
             prev_breaches = previous.get("breaches")
             prev_logs = previous.get("stealer_logs")
@@ -575,8 +587,10 @@ def run_monitor(
     pagerduty_routing_key_override: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     webhook_client: httpx.Client | None = None,
+    on_error: Callable[[HIBPError], None] | None = None,
+    on_report: Callable[[MonitorReport], None] | None = None,
 ) -> MonitorReport:
-    """Execute account and domain checks defined in a MonitorConfig."""
+    """Execute checks and commit state after notifications and on_report succeed."""
     delay = 60.0 / config.rpm if config.rpm is not None else 0.0
     account_results: list[MonitorAccountResult] = []
     domain_results: list[MonitorDomainResult] = []
@@ -584,7 +598,9 @@ def run_monitor(
     reconcile_scopes: list[_ReconcileScope] = []
     observed_exposures: list[_ObservedExposure] = []
     total_exposures = 0
+    pending: _PendingBaselines | None = {} if save_baselines else None
 
+    account_counts = Counter(target.email.lower() for target in config.accounts)
     for idx, account_target in enumerate(config.accounts, start=1):
         if idx > 1 and delay > 0.0:
             sleep(delay)
@@ -592,7 +608,9 @@ def run_monitor(
             account_target,
             client,
             baseline_dir=config.baseline_dir,
-            save_baselines=save_baselines,
+            pending=pending,
+            on_error=on_error,
+            scoped=account_counts[account_target.email.lower()] > 1,
         )
         account_results.append(result)
         total_exposures += count
@@ -615,7 +633,8 @@ def run_monitor(
             domain_target,
             client,
             baseline_dir=config.baseline_dir,
-            save_baselines=save_baselines,
+            pending=pending,
+            on_error=on_error,
             latest_breach_marker=current_marker,
         )
         if was_skipped:
@@ -630,9 +649,21 @@ def run_monitor(
         domain_results.append(dom_result)
         total_exposures += count
 
+    report = MonitorReport(
+        accounts_checked=len(config.accounts),
+        domains_checked=len(config.domains),
+        domains_skipped=domains_skipped,
+        new_exposures=total_exposures,
+        accounts=account_results,
+        domains=domain_results,
+        webhook_sent=False,
+    )
     effective_db_path = db_path_override if db_path_override is not None else config.db_path
-    if effective_db_path is not None:
-        with ExposureHistoryStore(effective_db_path) as store:
+    # Include the proposed history in the report, rolling it back on delivery failure.
+    with ExitStack() as stack:
+        if effective_db_path is not None:
+            store = stack.enter_context(ExposureHistoryStore(effective_db_path))
+            stack.enter_context(store.transaction())
             sync = store.record_snapshot(
                 checked_targets=checked_targets,
                 observed_exposures=observed_exposures,
@@ -640,73 +671,73 @@ def run_monitor(
                 accounts_checked=len(config.accounts),
                 domains_checked=len(config.domains),
             )
-        report = MonitorReport(
-            accounts_checked=len(config.accounts),
-            domains_checked=len(config.domains),
-            domains_skipped=domains_skipped,
-            new_exposures=total_exposures,
-            resolved_exposures=sync.resolved_exposures,
-            accounts=account_results,
-            domains=domain_results,
-            webhook_sent=False,
-            history_summary=sync.summary,
+            report = report.model_copy(
+                update={
+                    "resolved_exposures": sync.resolved_exposures,
+                    "history_summary": sync.summary,
+                }
+            )
+        report = _notify_monitor(
+            report,
+            config.notify,
+            webhook_url=webhook_url_override or config.notify.webhook_url,
+            webhook_format=webhook_format_override or config.notify.format,
+            routing_key=pagerduty_routing_key_override or config.notify.pagerduty_routing_key,
+            client=webhook_client,
         )
-    else:
-        report = MonitorReport(
-            accounts_checked=len(config.accounts),
-            domains_checked=len(config.domains),
-            domains_skipped=domains_skipped,
-            new_exposures=total_exposures,
-            accounts=account_results,
-            domains=domain_results,
-            webhook_sent=False,
+        if on_report is not None:
+            on_report(report)
+
+    if pending is not None:
+        for path, snapshot in pending.items():
+            save_baseline(path, snapshot)
+    return report
+
+
+def _notify_monitor(
+    report: MonitorReport,
+    notify: MonitorNotifyConfig,
+    *,
+    webhook_url: str | None,
+    webhook_format: WebhookFormat,
+    routing_key: str | None,
+    client: httpx.Client | None,
+) -> MonitorReport:
+    deliveries: dict[str, Callable[[], object]] = {}
+    title = "pwned Monitor Alert"
+    if webhook_url:
+        deliveries["webhook"] = partial(
+            send_webhook_notification,
+            webhook_url,
+            report,
+            fmt=webhook_format,
+            title=title,
+            routing_key=routing_key,
+            severity=notify.pagerduty_severity,
+            client=client,
+        )
+    if notify.email is not None:
+        deliveries["email"] = partial(send_email_notification, notify.email, report, title=title)
+    if notify.github_issue is not None:
+        deliveries["github_issue"] = partial(
+            send_github_issue_notification, notify.github_issue, report, title=title, client=client
         )
 
     sent_channels: list[str] = []
-    webhook_sent = False
-    effective_url = webhook_url_override or config.notify.webhook_url
-    if effective_url:
-        effective_fmt: WebhookFormat = (
-            webhook_format_override if webhook_format_override is not None else config.notify.format
-        )
-        effective_routing_key = (
-            pagerduty_routing_key_override or config.notify.pagerduty_routing_key
-        )
-        if send_webhook_notification(
-            effective_url,
-            report,
-            fmt=effective_fmt,
-            title="pwned Monitor Alert",
-            routing_key=effective_routing_key,
-            severity=config.notify.pagerduty_severity,
-            client=webhook_client,
-        ):
-            webhook_sent = True
-            sent_channels.append("webhook")
-
-    if config.notify.email is not None and send_email_notification(
-        config.notify.email,
-        report,
-        title="pwned Monitor Alert",
-    ):
-        sent_channels.append("email")
-
-    if (
-        config.notify.github_issue is not None
-        and send_github_issue_notification(
-            config.notify.github_issue,
-            report,
-            title="pwned Monitor Alert",
-            client=webhook_client,
-        )
-        is not None
-    ):
-        sent_channels.append("github_issue")
+    failures: list[HIBPError | ValueError] = []
+    for channel, deliver in deliveries.items():
+        try:
+            if deliver():
+                sent_channels.append(channel)
+        except (HIBPError, ValueError) as exc:
+            failures.append(exc)
+    if failures:
+        raise failures[0]
 
     updates: dict[str, Any] = {}
-    if webhook_sent:
+    if "webhook" in sent_channels:
         updates["webhook_sent"] = True
-    if sent_channels or config.notify.email is not None or config.notify.github_issue is not None:
+    if sent_channels or notify.email is not None or notify.github_issue is not None:
         updates["notifications_sent"] = sent_channels
     if updates:
         report = report.model_copy(update=updates)

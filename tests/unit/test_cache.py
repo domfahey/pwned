@@ -1,14 +1,49 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
+from pytest_httpx import HTTPXMock
 
+from pwned.async_client import AsyncHIBPClient
 from pwned.cache import DEFAULT_TTL_SECONDS, ResponseCache, get_cache_dir
+from pwned.client import HIBPClient
+from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
+
+
+@pytest.mark.parametrize("ranges", [True, False])
+def test_cache_separates_service_origins_and_paths(httpx_mock: HTTPXMock, ranges: bool) -> None:
+    cache = ResponseCache()
+    origins = ["https://a.test/v1", "https://b.test/v1", "https://b.test/v2"]
+    for i, origin in enumerate(origins):
+        if ranges:
+            httpx_mock.add_response(url=f"{origin}/range/AAAAA", text="A" * 35 + f":{i + 1}\n")
+        else:
+            httpx_mock.add_response(url=f"{origin}/breaches", json=[{"Name": str(i)}])
+
+    with httpx.Client(base_url=origins[0]) as raw:
+        if ranges:
+            assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 1
+        else:
+            assert HIBPClient(client=raw, cache=cache).get_breaches()[0].name == "0"
+
+    async def check() -> None:
+        for i, origin in enumerate(origins):
+            async with httpx.AsyncClient(base_url=origin) as raw:
+                if ranges:
+                    pw = AsyncPwnedPasswordsClient(client=raw, cache=cache)
+                    assert await pw.check_hash("A" * 40) == i + 1
+                else:
+                    api = AsyncHIBPClient(client=raw, cache=cache)
+                    assert (await api.get_breaches())[0].name == str(i)
+
+    asyncio.run(check())
 
 
 def test_default_ttl_seconds() -> None:

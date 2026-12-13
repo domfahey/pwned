@@ -12,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 from typing import get_args
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -2449,6 +2450,8 @@ class TestExtractDomainAndParserDomains:
             ("   ", None),
             ("https://www.GitHub.com:8443/login?next=/", "github.com"),
             ("https://sub.example.com./path", "sub.example.com"),
+            ("//app.example.test/login", "app.example.test"),
+            ("app.example.test:8443/login", "app.example.test"),
             ("http://WWW.Adobe.COM/", "adobe.com"),
             ("github.com/org/repo", "github.com"),
             ("www.example.com", "example.com"),
@@ -3399,6 +3402,7 @@ class TestBreachCorrelation:
         )
         assert summary.breach_findings == []
         assert summary.breach_correlated_entries == 0
+        assert summary.catalog_warning
         sync_hibp.get_stealer_logs_by_email.assert_not_called()
 
         # ForbiddenError from get_stealer_logs_by_email propagates
@@ -3442,6 +3446,7 @@ class TestBreachCorrelation:
         )
         assert async_summary.breach_findings == []
         assert async_summary.breach_correlated_entries == 0
+        assert async_summary.catalog_warning
 
         with pytest.raises(ForbiddenError, match="requires Pwned Pro"):
             asyncio.run(
@@ -3453,6 +3458,34 @@ class TestBreachCorrelation:
                     include_stealer_logs=True,
                 )
             )
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    def test_explicit_key_with_injected_client(self, httpx_mock: HTTPXMock, is_async: bool) -> None:
+        entries = [AuditEntry(name="Site", username="user@example.test", password="fixture")]
+        httpx_mock.add_response(json=[{"Name": "Demo"}], is_optional=True)
+
+        async def check() -> AuditSummary:
+            passwords = MagicMock(spec=AsyncPwnedPasswordsClient)
+            passwords.check_password.return_value = 0
+            async with httpx.AsyncClient(base_url="https://api.test") as raw:
+                client = AsyncHIBPClient(client=raw, api_key="explicit")
+                result = await async_audit_entries(
+                    entries, passwords, check_breaches=True, hibp_client=client
+                )
+                assert "hibp-api-key" not in raw.headers
+                return result
+
+        if is_async:
+            summary = asyncio.run(check())
+        else:
+            passwords = MagicMock(spec=PwnedPasswordsClient)
+            passwords.check_password.return_value = 0
+            with httpx.Client(base_url="https://api.test") as raw:
+                client = HIBPClient(client=raw, api_key="explicit")
+                summary = audit_entries(entries, passwords, check_breaches=True, hibp_client=client)
+                assert "hibp-api-key" not in raw.headers
+        assert summary.breach_correlated_entries == 1
+        assert httpx_mock.get_requests()[0].headers["hibp-api-key"] == "explicit"
 
     def test_real_unauthenticated_and_authenticated_hibp_clients(
         self, httpx_mock: HTTPXMock

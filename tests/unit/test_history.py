@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -131,6 +132,38 @@ def test_store_creates_parent_dirs_wal_mode_and_empty_summary(tmp_path: Path) ->
         ]
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(("scoped", "legacy"), [(False, False), (True, False), (True, True)])
+def test_same_timestamp_distinguishes_changes_by_run(
+    tmp_path: Path, scoped: bool, legacy: bool
+) -> None:
+    db_path = tmp_path / "history.db"
+    fixed = datetime(2026, 1, 1, tzinfo=UTC)
+    for present, new, resolved in (
+        (True, 1, 0),
+        (True, 0, 0),
+        (False, 0, 1),
+        (False, 0, 0),
+        (True, 1, 0),
+    ):
+        with ExposureHistoryStore(db_path) as store:
+            run = store.record_snapshot(
+                checked_targets=[("domain", "example.test")],
+                observed_exposures=[("domain", "example.test", "alias_breach", "a:Demo")]
+                if present
+                else [],
+                reconcile_scopes=[("domain", "example.test", "alias_breach")] if scoped else None,
+                timestamp=fixed,
+            )
+            assert (run.new_exposures, run.resolved_exposures) == (new, resolved)
+        if legacy:
+            # Older files contain only the exposures and monitor_runs tables.
+            with closing(sqlite3.connect(db_path)) as db:
+                db.execute("DROP TABLE IF EXISTS latest_target_changes")
+        with ExposureHistoryStore(db_path) as store:
+            trend = store.get_trend_summary(target_type="domain", target="EXAMPLE.test")
+            assert (trend.new_in_latest_run, trend.resolved_in_latest_run) == (new, resolved)
 
 
 def test_record_snapshot_lifecycle_new_active_resolved_reappeared(tmp_path: Path) -> None:

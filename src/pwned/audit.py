@@ -144,6 +144,7 @@ class AuditSummary(_HIBPBase):
     wordlist_findings: list[WordlistFinding] = Field(default_factory=list)
     breach_findings: list[BreachCorrelationFinding] = Field(default_factory=list)
     breach_correlated_entries: NonNegativeInt = 0
+    catalog_warning: str | None = None
 
 
 def extract_domain(raw_url: str) -> str | None:
@@ -153,8 +154,13 @@ def extract_domain(raw_url: str) -> str | None:
         return None
     try:
         parsed = urlparse(cleaned)
-        if not parsed.scheme and "." in cleaned and not any(ch.isspace() for ch in cleaned):
-            parsed = urlparse(f"https://{cleaned}")
+        if (
+            not parsed.netloc
+            and (not parsed.scheme or "." in parsed.scheme)
+            and "." in cleaned
+            and not any(ch.isspace() for ch in cleaned)
+        ):
+            parsed = urlparse(f"//{cleaned}")
     except ValueError:
         return None
     host = parsed.hostname
@@ -990,13 +996,17 @@ def load_export(
                 )
             entries = parse_bitwarden_encrypted_json(path, master_password=master_password)
         else:
-            entries = _SIMPLE_PARSERS[source](path)
+            try:
+                entries = _SIMPLE_PARSERS[source](path)
+            except csv.Error as exc:
+                raise ValueError(f"Invalid CSV export: {exc}") from exc
     if exclude_machines:
         return [entry for entry in entries if not entry.username.endswith("$")]
     return entries
 
 
 _CheckKey = tuple[bool, Literal["sha1", "ntlm"] | None, str]
+_BreachCorrelation = tuple[list[BreachCorrelationFinding], int, str | None]
 
 
 class _OptionalSummaryFields(TypedDict, total=False):
@@ -1009,6 +1019,7 @@ class _OptionalSummaryFields(TypedDict, total=False):
     wordlist_findings: list[WordlistFinding]
     breach_findings: list[BreachCorrelationFinding]
     breach_correlated_entries: int
+    catalog_warning: str
 
 
 _MISSING = object()
@@ -1018,6 +1029,8 @@ def _client_has_api_key(hibp_client: object) -> bool:
     api_key = getattr(hibp_client, "api_key", _MISSING)
     if api_key is not _MISSING:
         return bool(api_key)
+    if getattr(hibp_client, "_injected_api_key", None):
+        return True
     inner_client = getattr(hibp_client, "_client", None)
     headers = getattr(inner_client, "headers", None)
     if isinstance(headers, Mapping):
@@ -1052,11 +1065,11 @@ def _index_breach_catalog(catalog: Sequence[Breach]) -> dict[str, list[str]]:
 def _collect_breach_findings(
     entries: Sequence[AuditEntry],
     *,
-    catalog: Sequence[Breach],
+    catalog: Sequence[Breach] | None,
     account_breaches_by_email: Mapping[str, list[str]],
     stealer_logs_by_email: Mapping[str, list[str]],
-) -> tuple[list[BreachCorrelationFinding], int]:
-    catalog_index = _index_breach_catalog(catalog)
+) -> _BreachCorrelation:
+    catalog_index = _index_breach_catalog(catalog or [])
     findings: list[BreachCorrelationFinding] = []
     correlated_indices: set[int] = set()
 
@@ -1113,7 +1126,10 @@ def _collect_breach_findings(
     findings.sort(
         key=lambda finding: (finding.source, finding.name, finding.username, finding.domain)
     )
-    return findings, len(correlated_indices)
+    warning = (
+        "Breach catalog unavailable. Site correlations are incomplete." if catalog is None else None
+    )
+    return findings, len(correlated_indices), warning
 
 
 def _correlate_breaches_sync(
@@ -1122,15 +1138,15 @@ def _correlate_breaches_sync(
     breach_catalog: Sequence[Breach] | None,
     hibp_client: HIBPClient | None,
     include_stealer_logs: bool,
-) -> tuple[list[BreachCorrelationFinding], int]:
-    catalog: Sequence[Breach]
+) -> _BreachCorrelation:
+    catalog: Sequence[Breach] | None
     if breach_catalog is not None:
         catalog = breach_catalog
     elif hibp_client is not None and any(entry.domains for entry in entries):
         try:
             catalog = hibp_client.get_breaches()
         except HIBPError:
-            catalog = []
+            catalog = None
     else:
         catalog = []
 
@@ -1174,15 +1190,15 @@ async def _correlate_breaches_async(
     hibp_client: AsyncHIBPClient | None,
     include_stealer_logs: bool,
     semaphore: asyncio.Semaphore,
-) -> tuple[list[BreachCorrelationFinding], int]:
-    catalog: Sequence[Breach]
+) -> _BreachCorrelation:
+    catalog: Sequence[Breach] | None
     if breach_catalog is not None:
         catalog = breach_catalog
     elif hibp_client is not None and any(entry.domains for entry in entries):
         try:
             catalog = await hibp_client.get_breaches()
         except HIBPError:
-            catalog = []
+            catalog = None
     else:
         catalog = []
 
@@ -1424,7 +1440,7 @@ def _build_audit_summary(
     min_strength_score: int,
     check_ad_hygiene: bool,
     custom_wordlist: Sequence[str] | AbstractSet[str] | None,
-    breach_correlation: tuple[list[BreachCorrelationFinding], int] | None = None,
+    breach_correlation: _BreachCorrelation | None = None,
 ) -> AuditSummary:
     findings = [
         AuditFinding(
@@ -1494,7 +1510,9 @@ def _build_audit_summary(
         extra["wordlist_findings"] = wordlist_findings
 
     if breach_correlation is not None:
-        breach_findings, breach_correlated_entries = breach_correlation
+        breach_findings, breach_correlated_entries, warning = breach_correlation
+        if warning:
+            extra["catalog_warning"] = warning
         extra["breach_findings"] = breach_findings
         extra["breach_correlated_entries"] = breach_correlated_entries
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import tempfile
 from contextlib import suppress
 from pathlib import Path
@@ -15,6 +16,7 @@ KEYRING_SERVICE = "pwned"
 KEYRING_USERNAME = "hibp_api_key"
 ConfigBackend = Literal["file", "keyring"]
 _API_KEY_ENV_VAR = "HIBP_API_KEY"
+_API_KEY_ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?HIBP_API_KEY\s*=", re.IGNORECASE)
 _KEYRING_INSTALL_HINT = "uv pip install 'pwned[keyring]'"
 _MIN_MASKED_LENGTH = 9
 
@@ -114,7 +116,7 @@ def save_api_key(api_key: str, *, path: Path | None = None) -> Path:
     replaced = False
     prefix = f"{_API_KEY_ENV_VAR}="
     for line in existing_lines:
-        if line.lstrip().startswith(prefix):
+        if _API_KEY_ASSIGNMENT.match(line):
             if not replaced:
                 new_lines.append(f"{prefix}{api_key}")
                 replaced = True
@@ -135,8 +137,7 @@ def clear_api_key(*, path: Path | None = None) -> bool:
         return False
 
     lines = target.read_text(encoding="utf-8").splitlines()
-    prefix = f"{_API_KEY_ENV_VAR}="
-    remaining = [line for line in lines if not line.lstrip().startswith(prefix)]
+    remaining = [line for line in lines if not _API_KEY_ASSIGNMENT.match(line)]
     if len(remaining) == len(lines):
         return False
 

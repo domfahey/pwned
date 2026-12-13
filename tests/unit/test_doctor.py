@@ -233,6 +233,8 @@ class TestRunDoctor:
         ntlm_dir.mkdir()
         ntlm_hex = _ntlm_hex("password")
         (ntlm_dir / f"{ntlm_hex[:5]}.txt").write_text(f"{ntlm_hex[5:]}:10\r\n", encoding="utf-8")
+        unindexed = run_doctor(offline_db=ntlm_dir, check_network=False)
+        assert unindexed.healthy and unindexed.offline_db_mode == "ntlm"
         (ntlm_dir / ".pwned-index.json").write_text(
             json.dumps({"mode": "ntlm", "etags": {}}, separators=(",", ":")),
             encoding="utf-8",

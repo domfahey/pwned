@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -859,6 +860,20 @@ def test_check_account_range(httpx_mock: HTTPXMock) -> None:
     # Missing email -> isError=True
     err3, _ = _parse_tool_result(_call_tool(server, "check_account_range", {}))
     assert err3
+
+
+def test_bad_csv_does_not_abort_stdio(tmp_path: Path) -> None:
+    path = tmp_path / "data.csv"
+    path.write_text("name,password\n" + "a" * (csv.field_size_limit() + 1) + ",x\n")
+    params = {"name": "audit_vault", "arguments": {"source": "csv", "path": str(path)}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+    requests = io.StringIO(json.dumps(call) + "\n" + json.dumps(ping))
+    output = io.StringIO()
+    serve_stdio(MCPServer(), in_stream=requests, out_stream=output)
+    error, reply = map(json.loads, output.getvalue().splitlines())
+    assert error["result"]["isError"] is True
+    assert reply["id"] == 2 and "result" in reply
 
 
 def test_serve_stdio_streams_and_default_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
