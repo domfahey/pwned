@@ -345,24 +345,45 @@ def _legacy_account_values(
 
     previous: dict[str, Any] = {}
     timestamps: dict[str, int] = {}
-    for path in candidates:
-        if not path.is_file():
+    # Read newest first. An older file can still supply an unchecked category,
+    # but a superseded file (even a damaged one) has no bearing on this run.
+    files = ((path.stat().st_mtime_ns, path) for path in candidates if path.is_file())
+    for timestamp, path in sorted(files, reverse=True):
+        eligible = {
+            field
+            for field in fields
+            if (field != "breaches" or path in scoped)
+            and (field not in timestamps or timestamp == timestamps[field])
+        }
+        if not eligible:
             continue
-        timestamp = path.stat().st_mtime_ns
         snapshot = _load_account_snapshot(path)
-        for field in fields:
-            if field == "breaches" and path not in scoped:
-                continue
+        for field in eligible:
             if field == "stealer_logs" and snapshot.get(field) is None:
                 continue
             value = snapshot.get(field, [])
-            if field not in timestamps or timestamp > timestamps[field]:
+            if field not in timestamps:
                 previous[field] = value
                 timestamps[field] = timestamp
-            elif timestamp == timestamps[field] and previous[field] != value:
+            elif previous[field] != value:
                 # Tied files disagree. Report current findings again for this category.
                 previous[field] = []
     return previous
+
+
+def _account_baselines(
+    directory: Path, target: MonitorAccountTarget
+) -> dict[str, tuple[Path, _BaselineVersion]]:
+    """Capture destination versions before a slow request can be overtaken."""
+    prefix = f"account_{_baseline_digest(target.email)}_"
+    scope = target.model_dump_json(exclude={"truncate", "include_stealer_logs"})
+    paths = {
+        "breaches": directory / f"{prefix}{_baseline_digest(scope)}.json",
+        "pastes": directory / f"{prefix}pastes.json",
+    }
+    if target.include_stealer_logs:
+        paths["stealer_logs"] = directory / f"{prefix}stealer_logs.json"
+    return {field: (path, _baseline_version(path)) for field, path in paths.items()}
 
 
 def _diff_account(
@@ -371,27 +392,20 @@ def _diff_account(
     result: SearchResult,
     snapshots: _PendingBaselines,
     siblings: list[MonitorAccountTarget],
+    baselines: dict[str, tuple[Path, _BaselineVersion]],
 ) -> SearchResult:
-    prefix = f"account_{_baseline_digest(target.email)}_"
-    scope = target.model_dump_json(exclude={"truncate", "include_stealer_logs"})
-    paths = {
-        "breaches": directory / f"{prefix}{_baseline_digest(scope)}.json",
-        "pastes": directory / f"{prefix}pastes.json",
-    }
-    if result.stealer_logs is not None:
-        paths["stealer_logs"] = directory / f"{prefix}stealer_logs.json"
-
     previous: dict[str, Any] = {}
     seen: dict[str, list[Any]] = {}
-    for field, path in paths.items():
-        if path not in snapshots:
-            snapshots[path] = _baseline_version(path), {field: []}
-        version, earlier = snapshots[path]
+    for field, (path, initial) in baselines.items():
+        if field == "stealer_logs" and result.stealer_logs is None:
+            continue
+        # Only successful checks contribute, retaining the first version for shared paths.
+        version, earlier = snapshots.setdefault(path, (initial, {field: []}))
         seen[field] = earlier[field]
         if version is not None:
             previous[field] = _load_account_snapshot(path).get(field)
 
-    missing = paths.keys() - previous.keys()
+    missing = seen.keys() - previous.keys()
     if missing:
         previous.update(_legacy_account_values(directory, target, missing, siblings))
 
@@ -527,6 +541,7 @@ def _check_account_target(
     on_error: Callable[[HIBPError], None] | None,
     siblings: list[MonitorAccountTarget],
 ) -> tuple[MonitorAccountResult, int, list[_ObservedExposure]]:
+    baselines = _account_baselines(baseline_dir, target) if baseline_dir is not None else {}
     try:
         result = client.search_account(
             target.email,
@@ -554,7 +569,7 @@ def _check_account_target(
     result = _apply_account_filters(result, target)
     observed = _account_observed_exposures(target.email, result)
     if baseline_dir is not None:
-        diffed = _diff_account(baseline_dir, target, result, snapshots, siblings)
+        diffed = _diff_account(baseline_dir, target, result, snapshots, siblings, baselines)
     else:
         diffed = result
 
@@ -711,9 +726,14 @@ def _check_domain_target(
     )
     if path is not None:
         if pending is not None:
+            # A breach-only check must not clear the last observed logs, including
+            # those checked by an earlier target for this domain in the same run.
+            version, earlier = pending.get(path, (version, previous or {}))
             snapshot: dict[str, Any] = {
                 "breaches": domain_breaches,
-                "stealer_logs": stealer_logs,
+                "stealer_logs": (
+                    stealer_logs if target.include_stealer_logs else earlier.get("stealer_logs", {})
+                ),
             }
             if latest_breach_marker is not None:
                 snapshot["latest_breach"] = latest_breach_marker
@@ -774,7 +794,11 @@ def run_monitor(
     reconcile_scopes: list[_ReconcileScope] = []
     observed_exposures: list[_ObservedExposure] = []
     total_exposures = 0
-    pending: _PendingBaselines | None = {} if save_baselines else None
+    effective_db_path = db_path_override if db_path_override is not None else config.db_path
+    # History-only runs also need to detect a baseline replaced during a lookup.
+    pending: _PendingBaselines | None = (
+        {} if save_baselines or effective_db_path is not None else None
+    )
 
     # Track shared categories even in a read-only run, without publishing them.
     account_snapshots = pending if pending is not None else {}
@@ -838,11 +862,12 @@ def run_monitor(
         domains=domain_results,
         webhook_sent=False,
     )
-    effective_db_path = db_path_override if db_path_override is not None else config.db_path
     # Stage before delivery. ExitStack unwinds history first, so a failed
     # database commit also rolls back the published files.
     with ExitStack() as stack:
-        publish_baselines = stack.enter_context(_stage_baselines(pending)) if pending else None
+        publish_baselines = (
+            stack.enter_context(_stage_baselines(pending)) if save_baselines and pending else None
+        )
         if effective_db_path is not None:
             store = stack.enter_context(ExposureHistoryStore(effective_db_path))
             stack.enter_context(store.transaction())
@@ -859,6 +884,8 @@ def run_monitor(
                     "history_summary": sync.summary,
                 }
             )
+            if not save_baselines and pending:
+                _check_baseline_versions(pending)
         report = _notify_monitor(
             report,
             config.notify,

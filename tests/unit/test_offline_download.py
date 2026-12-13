@@ -735,6 +735,81 @@ class TestResumeAndETags:
             asyncio.run(download)
         assert other.read_text() == "A" * 35 + ":7\n"
 
+    def test_conversion_rejects_case_distinct_ranges_without_changing_either(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        original = target / "0000A.txt"
+        other = target / "0000a.txt"
+        original.write_text("A" * 35 + ":7\n")
+        if other.exists():
+            pytest.skip("Case-sensitive filesystem required")
+        other.write_text("unrelated notes")
+        index = target / DEFAULT_INDEX_FILENAME
+        index.write_text('{"mode":"sha1","etags":{}}')
+        httpx_mock.add_response(text="B" * 27 + ":2\n", is_optional=True)
+        with pytest.raises(ValueError, match="Duplicate.*0000A"):
+            asyncio.run(
+                download_offline_db(
+                    target, directory=True, ntlm=True, force=True, start_prefix=10, end_prefix=11
+                )
+            )
+        assert httpx_mock.get_requests() == []
+        assert original.read_text() == "A" * 35 + ":7\n"
+        assert other.read_text() == "unrelated notes"
+        assert _load_index(index) == ({}, "sha1")
+        assert list(tmp_path.iterdir()) == [target]
+
+    def test_conversion_accepts_a_single_lowercase_range(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        (target / "0000a.txt").write_text("A" * 35 + ":7\n")
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+        asyncio.run(
+            download_offline_db(
+                target, directory=True, ntlm=True, force=True, start_prefix=10, end_prefix=11
+            )
+        )
+        assert (target / "0000A.txt").read_text() == "B" * 27 + ":2\n"
+        assert _load_index(target / DEFAULT_INDEX_FILENAME) == ({}, "ntlm")
+
+    @pytest.mark.parametrize("during_move", [False, True])
+    def test_conversion_keeps_unexpected_range_in_parked_directory(
+        self,
+        tmp_path: Path,
+        httpx_mock: HTTPXMock,
+        monkeypatch: pytest.MonkeyPatch,
+        during_move: bool,
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        (target / "00000.txt").write_text("A" * 35 + ":7\n")
+        (target / "notes").write_text("keep")
+        original = os.replace
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+
+        def replace(src: str | Path, dst: str | Path) -> None:
+            original(src, dst)
+            if Path(dst) == target and not during_move:
+                parked = Path(src).parent / "previous"
+            elif Path(src).name == "notes" and during_move:
+                parked = Path(src).parent
+            else:
+                return
+            (parked / "00001.txt").write_text("unrelated notes")
+            os.utime(parked, (100, 100))
+
+        monkeypatch.setattr(os, "replace", replace)
+        with pytest.raises(OSError):
+            asyncio.run(
+                download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
+            )
+        assert [p.read_text() for p in tmp_path.rglob("00001.txt")] == ["unrelated notes"]
+        assert (target / "notes").read_text() == "keep"
+
     def test_conversion_requires_all_existing_ranges(
         self, tmp_path: Path, httpx_mock: HTTPXMock
     ) -> None:
@@ -747,6 +822,39 @@ class TestResumeAndETags:
                 download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
             )
         assert (target / "00001.txt").read_text() == "A" * 35 + ":7\n"
+
+    def test_conversion_never_overwrites_an_unexpected_staged_file(self, tmp_path: Path) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        (target / "notes").write_text("original")
+        with (
+            pytest.raises(OSError),
+            offline_download_module._stage_conversion(
+                target, range(1), target / DEFAULT_INDEX_FILENAME, {}, "ntlm"
+            ) as staged,
+        ):
+            staged.mkdir()
+            (staged / "notes").write_text("arrived during download")
+            (staged / "00000.txt").mkdir()
+        assert (target / "notes").read_text() == "original"
+        assert (staged / "notes").read_text() == "arrived during download"
+        assert (staged / "00000.txt").is_dir()
+
+    def test_conversion_failure_before_first_shard_removes_staging(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        (target / "00000.txt").write_text("A" * 35 + ":7\n")
+        httpx_mock.add_response(status_code=503)
+        with pytest.raises(HIBPError, match="503"):
+            asyncio.run(
+                download_offline_db(
+                    target, directory=True, force=True, ntlm=True, end_prefix=1, max_retries=0
+                )
+            )
+        assert list(tmp_path.iterdir()) == [target]
+        assert (target / "00000.txt").read_text() == "A" * 35 + ":7\n"
 
     @pytest.mark.parametrize("existing", [True, False])
     def test_external_index_does_not_supply_the_directory_mode(
@@ -1834,6 +1942,17 @@ class TestDirectoryMode:
 
 
 class TestRetriesErrorsAndConcurrency:
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX name guard")
+    def test_unlocked_marker_does_not_block_or_lose_preexisting_files(self, tmp_path: Path) -> None:
+        marker = tmp_path / ".ranges.pwned-download.lock"
+        marker.mkdir()
+        notes = marker / "notes"
+        notes.write_text("keep")
+        target = tmp_path / "ranges"
+        with offline_download_module._directory_writer(target):
+            assert target.is_dir()
+        assert notes.read_text() == "keep"
+
     @pytest.mark.skipif(os.name == "nt", reason="POSIX directory locks follow the inode")
     def test_writer_rejects_a_directory_replaced_while_locking(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1901,13 +2020,14 @@ class TestRetriesErrorsAndConcurrency:
         target = tmp_path / "ranges"
         target.mkdir()
         (target / "00000.txt").write_text("A" * 35 + ":7\n")
-        staged = tmp_path / "new"
-        staged.mkdir()
-        (staged / "00000.txt").write_text("B" * 27 + ":2\n")
-        with patch.object(offline_download_module, "sys", platform="win32"):
-            offline_download_module._publish_conversion(
-                staged, target, range(1), target / DEFAULT_INDEX_FILENAME, {}, "ntlm"
-            )
+        with (
+            patch.object(offline_download_module, "sys", platform="win32"),
+            offline_download_module._stage_conversion(
+                target, range(1), target / DEFAULT_INDEX_FILENAME, {}, "ntlm"
+            ) as staged,
+        ):
+            staged.mkdir()
+            (staged / "00000.txt").write_text("B" * 27 + ":2\n")
         assert (target / "00000.txt").read_text() == "B" * 27 + ":2\n"
         assert _load_index(target / DEFAULT_INDEX_FILENAME) == ({}, "ntlm")
 
@@ -1918,7 +2038,6 @@ class TestRetriesErrorsAndConcurrency:
         target.mkdir()
         (target / "00000.txt").write_text("A" * 35 + ":7\n")
         sibling = tmp_path / "sibling"
-        sibling.mkdir()
         original = os.replace
         observed = []
 
@@ -1926,6 +2045,7 @@ class TestRetriesErrorsAndConcurrency:
             original(src, dst)
             if target in (Path(src), Path(dst)):
                 observed.append(target.exists())
+                # Create the sibling during the gap and reopen it after publication.
                 with (
                     offline_download_module._directory_writer(sibling),
                     pytest.raises(OSError, match="download"),
@@ -1939,6 +2059,35 @@ class TestRetriesErrorsAndConcurrency:
             download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
         )
         assert observed == [False, True]
+
+    def test_sibling_conversions_can_publish_during_the_same_swap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first, second = tmp_path / "first", tmp_path / "second"
+        original = os.replace
+
+        def convert(target: Path) -> None:
+            target.mkdir()
+            (target / "00000.txt").write_text("A" * 35 + ":7\n")
+            with (
+                offline_download_module._directory_writer(target),
+                offline_download_module._stage_conversion(
+                    target, range(1), target / DEFAULT_INDEX_FILENAME, {}, "ntlm"
+                ) as staged,
+            ):
+                staged.mkdir()
+                (staged / "00000.txt").write_text("B" * 27 + ":2\n")
+
+        def replace(src: str | Path, dst: str | Path) -> None:
+            original(src, dst)
+            if Path(src) == first:
+                convert(second)
+
+        monkeypatch.setattr(os, "replace", replace)
+        convert(first)
+        for target in (first, second):
+            assert (target / "00000.txt").read_text() == "B" * 27 + ":2\n"
+            assert _load_index(target / DEFAULT_INDEX_FILENAME) == ({}, "ntlm")
 
     def test_directory_refresh_keeps_locked_path_after_chdir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

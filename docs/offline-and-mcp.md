@@ -46,12 +46,17 @@ How it works:
 - **Directory refreshes** check the first usable range record to determine the stored hash mode.
   This takes precedence over stale index metadata left by older conversions. A matching refresh
   drops ETags from an incompatible index and corrects stale default metadata even when you use
-  `--etag-cache`. Only one download can write to a dump at a time. If a second download reports
-  that the directory is busy, retry after the first finishes.
+  `--etag-cache`. Only one download can write to a dump at a time. Separate dumps in the same
+  parent directory can refresh or convert concurrently. If a second download reports that the
+  same dump is busy, retry after the first finishes.
 - **Changing hash modes** requires `--force-refresh` or `--no-resume` and enough space to stage
   the new directory alongside the old one. Run the conversion from the parent directory and
   pass the dump directory's name. The downloader rejects `.` before fetching any ranges.
-  During the switch, lookups may briefly be unavailable.
+  On case-sensitive filesystems, two names for one prefix, such as `0000A.txt` and `0000a.txt`,
+  stop conversion before downloading. Check both files and move the extra copy outside the dump
+  before retrying. During the switch, lookups may briefly be unavailable.
+  If cleanup reports a change to the old directory, inspect the reported backup path for files
+  added during the switch. The converted dump may already be in place.
   Reopen clients or restart `pwned serve` with the new mode after conversion. A server still
   using the old directory, or reading a range with the wrong hash width, returns HTTP 503.
 - **Single-file mode (`--single` / `-s`):** Atomically stages partial prefixes in 256 buckets under `.<output>.part/<00..FF>/<PREFIX>.txt` so filesystems (APFS/NTFS/ext4) never hold 1M staging files in a single directory, then merges shards in strict hexadecimal order (with zero-count entries stripped) into a temp file and atomically swaps it into `OUTPUT` via `os.replace()`. Pass `--overwrite` / `-o` when replacing an existing single file.

@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import time
+from array import array
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import IO
@@ -163,7 +164,7 @@ def _check_directory(directory: Path, opened: os.stat_result | None) -> None:
 
 
 @contextlib.contextmanager
-def _lock_directory(directory: Path, *, shared: bool = False) -> Iterator[None]:
+def _lock_directory(directory: Path) -> Iterator[None]:
     """Coordinate POSIX writers without creating files inside the dump."""
     if sys.platform == "win32":
         # The sibling marker held by _directory_writer also covers renames.
@@ -173,15 +174,36 @@ def _lock_directory(directory: Path, *, shared: bool = False) -> Iterator[None]:
 
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         try:
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise OSError(f"Another offline download is in progress: {directory}") from exc
         _check_directory(directory, os.fstat(fd))
         yield
     finally:
         os.close(fd)
+
+
+@contextlib.contextmanager
+def _lock_directory_name(output: Path) -> Iterator[None]:
+    """Guard the missing name during creation or a swap, independently of sibling dumps."""
+    if sys.platform == "win32":
+        # _directory_writer already holds the name through publication.
+        yield
+        return
+
+    marker = output.parent / f".{output.name}.pwned-download.lock"
+    created = False
+    with contextlib.suppress(FileExistsError):
+        marker.mkdir(mode=0o700)
+        created = True
+    # A crash may leave a marker. Its advisory lock is released by the OS.
+    with _lock_directory(marker):
+        try:
+            yield
+        finally:
+            if created:
+                marker.rmdir()
 
 
 @contextlib.contextmanager
@@ -209,28 +231,79 @@ def _directory_writer(output: Path) -> Iterator[Path]:
     else:
         if not output.exists():
             # The name may be temporarily absent during a directory swap.
-            with _lock_directory(location.parent, shared=True):
+            with _lock_directory_name(location):
                 output.mkdir(exist_ok=True)
         with _lock_directory(location):
             yield location
 
 
-def _discard_ranges(directory: Path, output: Path, index: Path) -> None:
+def _discard_ranges(
+    directory: Path, output: Path, index: Path, original: array[int] | None = None
+) -> None:
     """Remove only managed files. Never recursively delete a previously live tree."""
     with os.scandir(directory) as entries:
         for entry in entries:
-            if (
-                _PREFIX_FILE_RE.fullmatch(entry.name)
-                or entry.name == DEFAULT_INDEX_FILENAME
-                or output / entry.name == index
-            ) and entry.is_file(follow_symlinks=False):
+            if _PREFIX_FILE_RE.fullmatch(entry.name):
+                if original is not None:
+                    spelling = entry.name[:5].encode("ascii")
+                    if original[int(spelling, 16)] != int.from_bytes(spelling):
+                        continue  # A new file appeared in the parked directory.
+            elif entry.name != DEFAULT_INDEX_FILENAME and output / entry.name != index:
+                continue
+            if entry.is_file(follow_symlinks=False):
                 os.unlink(entry.path)
     # If an unexpected entry appeared, retain it and report its location.
     directory.rmdir()
 
 
+@contextlib.contextmanager
+def _stage_conversion(
+    output: Path, prefixes: range, index: Path, etags: dict[str, str], mode: str
+) -> Iterator[Path]:
+    """Validate the live dump before downloading, then publish only a complete replacement."""
+    inspected = output.stat()
+    other_entries = []
+    # Preserve the five ASCII bytes of each spelling for cleanup. Indexing by numeric
+    # prefix catches case aliases and uses 8 MiB even for a complete million-file dump.
+    original = array("Q", [0]) * MAX_PREFIX_EXCLUSIVE
+    with os.scandir(output) as entries:
+        for entry in entries:
+            if _PREFIX_FILE_RE.fullmatch(entry.name):
+                spelling = entry.name[:5].encode("ascii")
+                prefix = int(spelling, 16)
+                if prefix not in prefixes:
+                    raise ValueError("Mode conversion must replace all existing hash ranges")
+                if original[prefix]:
+                    raise ValueError(f"Duplicate offline range for prefix {prefix:05X}")
+                original[prefix] = int.from_bytes(spelling)
+            elif entry.name != DEFAULT_INDEX_FILENAME and Path(entry.path) != index:
+                other_entries.append(entry.name)
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise OSError(f"Offline destination must be a regular file: {entry.path}")
+
+    staging = Path(tempfile.mkdtemp(prefix=_CONVERSION_PREFIX, dir=output.parent))
+    staged = staging / "new"
+    try:
+        yield staged
+        _publish_conversion(staged, output, inspected, other_entries, index, etags, mode)
+        _discard_ranges(staging / "previous", output, index, original)
+    finally:
+        # Preserve both trees if the filesystem refused a rollback.
+        if not (staging / "previous").exists():
+            if staged.exists():
+                _discard_ranges(staged, output, index)
+            staging.rmdir()
+
+
 def _publish_conversion(
-    staged: Path, output: Path, prefixes: range, index: Path, etags: dict[str, str], mode: str
+    staged: Path,
+    output: Path,
+    inspected: os.stat_result,
+    other_entries: list[str],
+    index: Path,
+    etags: dict[str, str],
+    mode: str,
 ) -> None:
     """Switch complete directories so no live index can describe mixed shards."""
     local_index = index.parent == output
@@ -241,27 +314,16 @@ def _publish_conversion(
     ).exists():
         _save_etags(staged / DEFAULT_INDEX_FILENAME, {}, mode=mode)
 
-    inspected = output.stat()
-    other_entries = []
-    with os.scandir(output) as entries:
-        for entry in entries:
-            if _PREFIX_FILE_RE.fullmatch(entry.name):
-                if int(entry.name[:5], 16) not in prefixes:
-                    raise ValueError("Mode conversion must replace all existing hash ranges")
-            elif entry.name != DEFAULT_INDEX_FILENAME and Path(entry.path) != index:
-                if os.path.lexists(staged / entry.name):
-                    raise OSError(f"Name collides with an offline database file: {entry.path}")
-                other_entries.append(entry.name)
-                continue
-            if not entry.is_file(follow_symlinks=False):
-                raise OSError(f"Offline destination must be a regular file: {entry.path}")
+    for name in other_entries:
+        if os.path.lexists(staged / name):
+            raise OSError(f"Name collides with an offline database file: {output / name}")
 
     shutil.copymode(output, staged)
     backup = staged.parent / "previous"
     moved = []
     # The old lock follows its inode. Lock the replacement and guard the gap
     # between renames, including a possible rollback.
-    with _lock_directory(staged), _lock_directory(output.parent):
+    with _lock_directory(staged), _lock_directory_name(output):
         output.replace(backup)
         try:
             parked = backup.stat()
@@ -273,6 +335,7 @@ def _publish_conversion(
             for name in other_entries:
                 (backup / name).replace(staged / name)
                 moved.append(name)
+            before_switch = backup.stat()
             staged.replace(output)
             if not local_index:
                 _save_etags(index, etags, mode=mode)
@@ -285,7 +348,12 @@ def _publish_conversion(
                 (staged / name).replace(backup / name)
             backup.replace(output)
             raise
-    _discard_ranges(backup, output, index)
+    # Publication succeeded. Retain the old tree if any new files appeared in it.
+    remaining = backup.stat()
+    if not os.path.samestat(before_switch, remaining) or (
+        before_switch.st_mtime_ns != remaining.st_mtime_ns
+    ):
+        raise OSError(f"Offline backup changed during conversion, preserved at {backup}")
 
 
 async def download_offline_db(
@@ -559,25 +627,11 @@ async def _download_offline_db(
     shard_dir = output_path
     try:
         if converting and dir_index is not None:
-            staging = Path(tempfile.mkdtemp(prefix=_CONVERSION_PREFIX, dir=output_path.parent))
-            try:
-                shard_dir = staging / "new"
+            with _stage_conversion(
+                output_path, range(start_prefix, end_prefix), dir_index, etags, requested_mode
+            ) as shard_dir:
                 await _download()
                 _check_directory(output_path, opened)
-                _publish_conversion(
-                    shard_dir,
-                    output_path,
-                    range(start_prefix, end_prefix),
-                    dir_index,
-                    etags,
-                    requested_mode,
-                )
-            finally:
-                # Preserve both trees if the filesystem refused a rollback.
-                if not (staging / "previous").exists():
-                    if shard_dir.exists():
-                        _discard_ranges(shard_dir, output_path, dir_index)
-                    staging.rmdir()
         else:
             await _download()
     finally:
