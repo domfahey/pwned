@@ -1393,6 +1393,8 @@ def test_windows_publication_lock_waits_for_existing_marker(tmp_path: Path) -> N
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
 def test_publication_lock_waits_for_a_concurrent_publisher(tmp_path: Path) -> None:
+    if sys.platform == "win32":  # Narrows the platform for mypy; skipif already skips.
+        return
     import fcntl
     import threading
 
@@ -1411,6 +1413,8 @@ def test_publication_lock_waits_for_a_concurrent_publisher(tmp_path: Path) -> No
 def test_publication_lock_timeout_names_the_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if sys.platform == "win32":  # Narrows the platform for mypy; skipif already skips.
+        return
     import fcntl
 
     monkeypatch.setattr(monitor_module, "_BASELINE_LOCK_TIMEOUT", 0.1)
