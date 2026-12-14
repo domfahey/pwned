@@ -45,8 +45,36 @@ pwned monitor --config pwned.toml --save-baselines
 
 Key behaviors:
 - **Secret-safe TOML:** `${ENV_VAR}` placeholders in `notify.webhook_url`, `notify.pagerduty_routing_key`, `notify.email.username`, `notify.email.password`, and `notify.github_issue.token` are expanded from environment variables at runtime so secrets never enter git.
-- **Safe baseline filenames:** Per-target snapshots inside `baseline_dir` use deterministic SHA-256 filenames (`account_<hash16>.json`, `domain_<hash16>.json`) to prevent path traversal.
-- **Read-before-save diffing:** When `--save-baselines` is passed, existing baselines are read first to compute `new_exposures` before updating the stored snapshot.
+- **Account baselines** track breaches by email and breach filters. Changing `truncate` or
+  `include_stealer_logs` preserves the breach history. Targets with the same email share paste and
+  stealer log history, so a shared finding triggers one alert per run. Turning off log checks keeps
+  the last checked logs. A finding that disappears on a checked run and returns triggers a new alert.
+- **Returning breaches** trigger a new alert under an older filter if a saved, unfiltered check
+  found the breach absent. A complete check includes unverified breaches and sets no domain, date,
+  data class, verification or retirement filter. If any successful check for that email still sees
+  the breach in the same run, it stays active. Failed checks and runs without `--save-baselines`
+  leave the corresponding snapshots unchanged.
+- **Domain baselines** also keep the last checked stealer logs while log checks are off. Breach
+  checks continue to update the domain baseline. Re-enabling log checks only alerts on new logs.
+- **Baseline filenames** use the first 16 hexadecimal digits of SHA-256 hashes inside `baseline_dir`.
+  Account files use `account_<email_hash16>_<scope_hash16>.json` for breaches,
+  `account_<email_hash16>_pastes.json` for pastes and `account_<email_hash16>_stealer_logs.json` for
+  logs. Domain files use `domain_<hash16>.json`.
+- **Upgrading** uses the most recent eligible snapshot for each category. An old email-only file
+  can supply breaches when the email has one target and no newer-format files. If equally recent
+  files disagree, the monitor reports current findings again for that category. Unreadable snapshots
+  stop migration only when they could still supply a requested category. The next successful
+  `--save-baselines` run writes the new files and leaves older files in place.
+- **Saving baselines** with `--save-baselines` stages snapshots before delivery. If another
+  run changes a snapshot or is publishing in the same directory, the monitor stops without
+  overwriting that run's files. A failed publication restores earlier snapshots and rolls back
+  the SQLite run. With SQLite history enabled, the monitor also checks for baselines replaced
+  during a lookup when running without `--save-baselines`. Retry after the other run finishes.
+  A retry can repeat an alert already sent.
+- **Recovery** is manual if the monitor cannot restore a snapshot or remove a new one during
+  rollback. The error lists the affected paths and a private `.monitor-recovery-*` directory
+  inside `baseline_dir`. Pause other writers, check the affected files against the backups in
+  `previous/`, and reconcile them before retrying. Treat the recovery directory as sensitive.
 - **Smart `latestBreach` pre-check:** Enable `smart_precheck = true` in `[monitor]` (or pass `--smart-precheck`) with `baseline_dir` configured to poll unauthenticated `GET /latestBreach` first and skip `GET /breachedDomain/{domain}` queries for already-baselined domains when no new breach has been published (stealer log checks and newly added domains still run).
 - **Zero alert fatigue:** Webhooks, SMTP emails, and GitHub Issues fire **only** when `new_exposures > 0` (`MonitorReport.notifications_sent` records delivered channels).
 
@@ -68,6 +96,15 @@ pwned monitor --config pwned.toml --db history.sqlite3 --save-baselines
 ```
 
 How remediation tracking works:
+- If another run commits a check of the same account or domain while a lookup is in progress,
+  the monitor stops before sending alerts or saving stale results. Retry the interrupted run.
+  This also applies without `--save-baselines`. Runs checking different targets can share a database.
+  Upgrade every writer sharing the database so each one records the last run ID per target.
+- Older databases can have several runs with the same timestamp. Reports use the recorded counts
+  of account and domain checks to exclude targets the latest run could not have checked. If a
+  change remains ambiguous, scoped reports warn and omit it. The global totals stay intact.
+  Reports can calculate these counts directly from read-only history. For a standalone read-only
+  copy, checkpoint the database before copying so it includes all committed changes.
 - **Lifecycle timestamps:** Each observed exposure (`breach`, `paste`, `stealer_log`, `alias_breach`, `alias_stealer_log`) records UTC `first_seen_at`, `last_seen_at`, `times_seen`, and `resolved_at`.
 - **Remediation rate:** When a previously active exposure is absent on a subsequent check of the same target, `resolved_at` is stamped and counted toward `resolved_exposures` and `remediation_rate` (`total_resolved / (active_exposures + total_resolved) * 100`). If the exposure reappears in a later run, `resolved_at` is cleared and it is tracked as active again.
 - **No false resolutions:** Targets that fail with an API/network error (`status == "error"`) and domains skipped by `--smart-precheck` are excluded from `checked_targets`, so transient failures or pre-check skips never falsely resolve active exposures.

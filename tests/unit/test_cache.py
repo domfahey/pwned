@@ -46,6 +46,110 @@ def test_cache_separates_service_origins_and_paths(httpx_mock: HTTPXMock, ranges
     asyncio.run(check())
 
 
+def test_cache_separates_distinct_encoded_range_base_paths(tmp_path: Path) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if b"%2F" in request.url.raw_path:
+            if b"//range/" in request.url.raw_path:
+                return httpx.Response(200, text="A" * 35 + ":9\n")
+            return httpx.Response(200, text="")
+        return httpx.Response(200, text="A" * 35 + ":7\n")
+
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    for path, expected in [("one%2Ftwo", 0), ("one/two", 7), ("a%2Fb/", 0), ("a%2Fb//", 9)]:
+        transport = httpx.MockTransport(respond)
+        with httpx.Client(base_url=f"https://example.test/{path}", transport=transport) as raw:
+            assert PwnedPasswordsClient(client=raw).check_hash("A" * 40) == expected
+            assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == expected
+
+
+@pytest.mark.parametrize("ranges", [True, False])
+def test_cache_separates_query_bearing_base_urls(tmp_path: Path, ranges: bool) -> None:
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.raw_path)
+        if ranges:
+            return httpx.Response(200, text="" if request.url.path == "/a" else "A" * 35 + ":3\n")
+        return httpx.Response(200, json=[{"Name": request.url.path}])
+
+    transport = httpx.MockTransport(respond)
+    with httpx.Client(base_url="https://example.test/a?foo=1", transport=transport) as raw:
+        if ranges:
+            assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 0
+        else:
+            assert HIBPClient(client=raw, cache=cache).get_breaches()[0].name == "/a"
+
+    async def check_plain_base() -> None:
+        async with httpx.AsyncClient(base_url="https://example.test/a", transport=transport) as raw:
+            for _ in range(2):
+                if ranges:
+                    pw = AsyncPwnedPasswordsClient(client=raw, cache=cache)
+                    assert await pw.check_hash("A" * 40) == 3
+                else:
+                    api = AsyncHIBPClient(client=raw, cache=cache)
+                    assert (await api.get_breaches())[0].name == "/a/breaches"
+
+    asyncio.run(check_plain_base())
+    assert requests == [b"/a", b"/a/range/AAAAA" if ranges else b"/a/breaches"]
+
+
+def test_cache_upgrade_does_not_reuse_legacy_decoded_custom_path_key(tmp_path: Path) -> None:
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    old_base = httpx.URL("https://range.test/one%252Ftwo/")
+    legacy_service = (
+        f"{old_base.scheme}://{old_base.netloc.decode('ascii')}{old_base.path.rstrip('/')}"
+    )
+    cache.set(
+        legacy_service + "|pwnedpasswords:/range/AAAAA?mode=sha1",
+        b"A" * 35 + b":2\n",
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.raw_path == b"/one%2Ftwo/range/AAAAA"
+        return httpx.Response(200, text="A" * 35 + ":7\n")
+
+    with httpx.Client(
+        base_url="https://range.test/one%2Ftwo", transport=httpx.MockTransport(respond)
+    ) as raw:
+        assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 7
+
+
+@pytest.mark.parametrize(
+    "legacy_base_url",
+    [
+        "https://api.pwnedpasswords.com/%2F",
+        "https://api.pwnedpasswords.com//",
+        "https://api.pwnedpasswords.com/?foo=1",
+    ],
+)
+def test_cache_upgrade_ignores_legacy_envelope_in_default_slot(
+    tmp_path: Path, legacy_base_url: str
+) -> None:
+    cache = ResponseCache(cache_dir=tmp_path / "cache")
+    legacy_base = httpx.URL(legacy_base_url)
+    legacy_service = (
+        f"{legacy_base.scheme}://{legacy_base.netloc.decode('ascii')}{legacy_base.path.rstrip('/')}"
+    )
+    assert legacy_service == "https://api.pwnedpasswords.com"
+    old_default_key = "pwnedpasswords:/range/AAAAA?mode=sha1"
+    legacy_path = cache._key_path(old_default_key)
+    legacy_path.parent.mkdir(parents=True)
+    envelope: dict[str, object] = {"expires_at": 9999999999.0, "payload": "A" * 35 + ":2\n"}
+    if legacy_base.query:
+        envelope["cache_version"] = "v2"
+    legacy_path.write_text(json.dumps(envelope), encoding="utf-8")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.raw_path == b"/range/AAAAA"
+        return httpx.Response(200, text="A" * 35 + ":7\n")
+
+    with httpx.Client(
+        base_url="https://api.pwnedpasswords.com", transport=httpx.MockTransport(respond)
+    ) as raw:
+        assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 7
+
+
 def test_default_ttl_seconds() -> None:
     assert DEFAULT_TTL_SECONDS == 3600
 
@@ -107,6 +211,7 @@ def test_set_and_get_roundtrip(tmp_path: Path) -> None:
     cached_file = cache._key_path("breaches")
     assert cached_file.is_file()
     raw = json.loads(cached_file.read_text(encoding="utf-8"))
+    assert raw["cache_version"] == "v3"
     assert raw["payload"] == payload.decode("utf-8")
     assert isinstance(raw["expires_at"], float)
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -13,6 +15,7 @@ from pwned.history import (
     ExposureRecord,
     HistorySyncResult,
     HistoryTrendSummary,
+    _checkpointed_read_only_path,
 )
 
 
@@ -134,6 +137,311 @@ def test_store_creates_parent_dirs_wal_mode_and_empty_summary(tmp_path: Path) ->
         conn.close()
 
 
+def test_existing_history_is_readable_before_first_versioned_write(tmp_path: Path) -> None:
+    path = tmp_path / "history.db"
+    with ExposureHistoryStore(path) as store:
+        store.record_snapshot(
+            checked_targets=[("account", "alice@example.com")],
+            observed_exposures=[("account", "alice@example.com", "breach", "Demo")],
+        )
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("DROP TABLE IF EXISTS target_versions")
+
+    # A domain report can open an older database from a read-only volume.
+    readonly = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    with (
+        patch.object(sqlite3, "connect", return_value=readonly),
+        ExposureHistoryStore(path) as store,
+    ):
+        assert store.get_trend_summary().active_exposures == 1
+        version = store.latest_run_id()
+    with ExposureHistoryStore(path) as store:
+        update = store.record_snapshot(
+            checked_targets=[("account", "alice@example.com")],
+            observed_exposures=[],
+            started_after_run_id=version,
+        )
+        assert update.resolved_exposures == 1
+
+
+def _make_history_with_separate_target_types(path: Path) -> None:
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(path) as store:
+        store.record_snapshot(
+            checked_targets=[("account", "alice@example.test"), ("domain", "example.test")],
+            observed_exposures=[
+                ("account", "alice@example.test", "breach", "Old"),
+                ("domain", "example.test", "alias_breach", "alice:Old"),
+            ],
+            accounts_checked=1,
+            domains_checked=1,
+            timestamp=stamp - timedelta(days=1),
+        )
+        store.record_snapshot(
+            checked_targets=[("account", "alice@example.test")],
+            observed_exposures=[("account", "alice@example.test", "breach", "New")],
+            accounts_checked=1,
+            timestamp=stamp,
+        )
+        store.record_snapshot(
+            checked_targets=[("domain", "example.test")],
+            observed_exposures=[("domain", "example.test", "alias_breach", "alice:New")],
+            domains_checked=1,
+            timestamp=stamp,
+        )
+
+
+@pytest.mark.parametrize("migration_state", ["inflated", "absent", "ambiguous"])
+@pytest.mark.parametrize("read_only", [True, False])
+def test_legacy_tied_runs_attribute_changes_to_checked_target_type(
+    tmp_path: Path, migration_state: str, read_only: bool
+) -> None:
+    path = tmp_path / "history.db"
+    _make_history_with_separate_target_types(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        if migration_state == "inflated":
+            db.execute(
+                "INSERT INTO latest_target_changes "
+                "SELECT MAX(id), 'account', 'alice@example.test', 1, 1 FROM monitor_runs"
+            )
+        elif migration_state == "absent":
+            db.execute("DROP TABLE latest_target_changes")
+        else:
+            db.execute("UPDATE latest_target_changes SET new_count = NULL, resolved_count = NULL")
+            db.execute(
+                "INSERT INTO latest_target_changes "
+                "SELECT MAX(id), 'account', 'alice@example.test', NULL, NULL FROM monitor_runs"
+            )
+
+    connection = (
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        if read_only
+        else sqlite3.connect(path)
+    )
+    with (
+        patch.object(sqlite3, "connect", return_value=connection),
+        ExposureHistoryStore(path) as store,
+    ):
+        overall = store.get_trend_summary()
+        assert (overall.new_in_latest_run, overall.resolved_in_latest_run) == (1, 1)
+        domain = store.get_trend_summary(target_type="domain", target="EXAMPLE.test")
+        assert (domain.new_in_latest_run, domain.resolved_in_latest_run) == (1, 1)
+        account = store.get_trend_summary(target_type="account")
+        assert (account.new_in_latest_run, account.resolved_in_latest_run) == (0, 0)
+
+    with closing(sqlite3.connect(path)) as db:
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'latest_target_changes'"
+        ).fetchone()
+        if migration_state != "absent" or not read_only:
+            rows = db.execute(
+                "SELECT target_type, new_count, resolved_count FROM latest_target_changes "
+                "ORDER BY target_type"
+            ).fetchall()
+            if not read_only:
+                assert rows == [("domain", 1, 1)]
+            elif migration_state == "inflated":
+                assert rows == [("account", 1, 1), ("domain", 1, 1)]
+            else:
+                assert rows == [("account", None, None), ("domain", None, None)]
+        else:
+            assert exists is None
+
+
+def test_read_only_history_without_wal_preserves_exact_target_counts(tmp_path: Path) -> None:
+    path = tmp_path / "history.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(path) as store:
+        for target in ("old.test", "new.test"):
+            store.record_snapshot(
+                checked_targets=[("domain", target)],
+                observed_exposures=[("domain", target, "alias_breach", "alice:Demo")],
+                timestamp=stamp,
+            )
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+
+    readonly = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    with (
+        patch.object(sqlite3, "connect", return_value=readonly),
+        ExposureHistoryStore(path) as store,
+    ):
+        assert store.get_trend_summary(target="old.test").new_in_latest_run == 0
+        assert store.get_trend_summary(target="new.test").new_in_latest_run == 1
+
+
+def test_read_only_history_reads_uncheckpointed_wal_changes(tmp_path: Path) -> None:
+    path = tmp_path / "history.db"
+    _make_history_with_separate_target_types(path)
+    checkpointed = path.read_bytes()
+    with ExposureHistoryStore(path) as writer:
+        writer._conn.execute("PRAGMA wal_autocheckpoint=0")
+        writer.record_snapshot(
+            checked_targets=[("domain", "example.test")],
+            observed_exposures=[],
+            domains_checked=1,
+            timestamp=datetime(2026, 1, 2, tzinfo=UTC),
+        )
+        writer._conn.execute("DROP TABLE latest_target_changes")
+        assert path.read_bytes() == checkpointed
+        assert all(path.with_name(path.name + suffix).stat().st_size for suffix in ("-wal", "-shm"))
+        readonly = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        with (
+            patch.object(sqlite3, "connect", return_value=readonly) as connect,
+            ExposureHistoryStore(path) as store,
+        ):
+            summary = store.get_trend_summary(target_type="domain", target="example.test")
+            assert (summary.total_runs, summary.total_resolved, summary.resolved_in_latest_run) == (
+                4,
+                2,
+                1,
+            )
+        connect.assert_called_once_with(str(path))
+
+
+@pytest.mark.parametrize("pending_sidecar", [None, "wal", "journal"])
+def test_wal_history_on_read_only_directory(tmp_path: Path, pending_sidecar: str | None) -> None:
+    directory = tmp_path / "read-only"
+    path = directory / "history #.db"
+    _make_history_with_separate_target_types(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TABLE latest_target_changes")
+    wal = directory / f"{path.name}-wal"
+    shm = directory / f"{path.name}-shm"
+    if pending_sidecar == "wal":
+        if not hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+            pytest.skip("SQLite cannot leave committed frames in the WAL on connection close")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            db.execute("UPDATE monitor_runs SET recorded_at = 'different' WHERE id = 3")
+        assert wal.stat().st_size > 0
+        shm.unlink()
+    else:
+        assert not wal.exists() and not shm.exists()
+        if pending_sidecar == "journal":
+            journal = directory / f"{path.name}-journal"
+            journal.write_bytes(b"unrecognized journal content")
+            journal.chmod(0o000)
+
+    path.chmod(0o444)
+    directory.chmod(0o555)
+    try:
+        if os.access(path, os.W_OK) or os.access(directory, os.W_OK):
+            pytest.skip("File permissions do not prevent writes for this user")
+        if pending_sidecar is not None:
+            with pytest.raises(sqlite3.OperationalError) as raised:
+                ExposureHistoryStore(path)
+            assert raised.value.sqlite_errorcode & 0xFF in (
+                sqlite3.SQLITE_READONLY,
+                sqlite3.SQLITE_CANTOPEN,
+            )
+        else:
+            with ExposureHistoryStore(path) as store:
+                domain = store.get_trend_summary(target_type="domain", target="example.test")
+                assert (domain.active_exposures, domain.total_resolved) == (1, 1)
+                assert (domain.new_in_latest_run, domain.resolved_in_latest_run) == (1, 1)
+        assert not shm.exists()
+    finally:
+        directory.chmod(0o755)
+        path.chmod(0o644)
+
+
+def test_immutable_open_requires_a_read_only_location(tmp_path: Path) -> None:
+    path = tmp_path / "history.db"
+    _make_history_with_separate_target_types(path)
+
+    # Read-only access for this process can coexist with other users writing.
+    with patch.object(os, "access", return_value=False):
+        assert _checkpointed_read_only_path(path) is None
+
+
+@pytest.mark.parametrize("scenario", ["writable", "missing", "stale_sidecar", "inspection_denied"])
+def test_immutable_open_preserves_probe_error_when_unsafe(
+    tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path.resolve() / "history.db"
+    sidecar = path.with_name(path.name + "-shm")
+    if scenario != "missing":
+        path.touch()
+    if scenario == "stale_sidecar":
+        sidecar.touch()
+    if scenario == "inspection_denied":
+        # Some Python versions implement lstat independently of Path.stat.
+        monkeypatch.setattr(Path, "lstat", Mock(side_effect=PermissionError("cannot inspect WAL")))
+
+    original_stat = Path.stat
+
+    def read_only_stat(entry: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        info = original_stat(entry, follow_symlinks=follow_symlinks)
+        return os.stat_result((info.st_mode & ~0o222, *info[1:]))
+
+    write_error = sqlite3.OperationalError("read-only database")
+    write_error.sqlite_errorcode = sqlite3.SQLITE_READONLY
+    probe_error = sqlite3.OperationalError("read-only directory")
+    probe_error.sqlite_errorcode = sqlite3.SQLITE_READONLY_DIRECTORY
+    connection = Mock(spec=sqlite3.Connection)
+    connection.execute.side_effect = (write_error, probe_error)
+    with (
+        patch.object(os, "access", return_value=scenario == "writable"),
+        patch.object(Path, "stat", autospec=True, side_effect=read_only_stat),
+        patch.object(sqlite3, "connect", return_value=connection) as connect,
+        pytest.raises(sqlite3.OperationalError) as raised,
+    ):
+        ExposureHistoryStore(path)
+    assert raised.value is probe_error
+    connect.assert_called_once_with(str(path))
+    connection.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("checked_count", [0, 1])
+@pytest.mark.parametrize("already_migrated", [False, True])
+def test_read_only_legacy_history_preserves_ambiguity(
+    tmp_path: Path, checked_count: int, already_migrated: bool
+) -> None:
+    path = tmp_path / "history.db"
+    _make_history_with_separate_target_types(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        if already_migrated:
+            db.execute("UPDATE latest_target_changes SET new_count = NULL, resolved_count = NULL")
+            db.execute(
+                "INSERT INTO latest_target_changes "
+                "SELECT MAX(id), 'account', 'alice@example.test', NULL, NULL FROM monitor_runs"
+            )
+        else:
+            db.execute("DROP TABLE latest_target_changes")
+        db.execute(
+            "UPDATE monitor_runs SET accounts_checked = ?, domains_checked = ?",
+            (checked_count, checked_count),
+        )
+
+    readonly = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    with (
+        patch.object(sqlite3, "connect", return_value=readonly),
+        ExposureHistoryStore(path) as store,
+    ):
+        overall = store.get_trend_summary()
+        assert (overall.new_in_latest_run, overall.resolved_in_latest_run) == (1, 1)
+        with pytest.warns(UserWarning, match="ambiguous"):
+            domain = store.get_trend_summary(target_type="domain", target="example.test")
+        assert (domain.new_in_latest_run, domain.resolved_in_latest_run) == (0, 0)
+
+
+def test_history_propagates_unrelated_sql_error(tmp_path: Path) -> None:
+    path = tmp_path / "history.db"
+    _make_history_with_separate_target_types(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE latest_target_changes RENAME COLUMN new_count TO wrong_count")
+
+    readonly = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    with (
+        patch.object(sqlite3, "connect", return_value=readonly),
+        pytest.raises(sqlite3.OperationalError, match="no such column: c.new_count"),
+    ):
+        ExposureHistoryStore(path)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readonly.execute("SELECT 1")
+
+
 @pytest.mark.parametrize(("scoped", "legacy"), [(False, False), (True, False), (True, True)])
 def test_same_timestamp_distinguishes_changes_by_run(
     tmp_path: Path, scoped: bool, legacy: bool
@@ -164,6 +472,131 @@ def test_same_timestamp_distinguishes_changes_by_run(
         with ExposureHistoryStore(db_path) as store:
             trend = store.get_trend_summary(target_type="domain", target="EXAMPLE.test")
             assert (trend.new_in_latest_run, trend.resolved_in_latest_run) == (new, resolved)
+
+
+@pytest.mark.parametrize("repeat_first", [True, False])
+@pytest.mark.parametrize("already_migrated", [False, True])
+def test_legacy_same_timestamp_changes_are_not_double_counted(
+    tmp_path: Path, repeat_first: bool, already_migrated: bool
+) -> None:
+    db_path = tmp_path / "legacy.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(db_path) as store:
+        for domains in (["a.test"], ["a.test", "b.test"] if repeat_first else ["b.test"]):
+            store.record_snapshot(
+                checked_targets=[("domain", domain) for domain in domains],
+                observed_exposures=[
+                    ("domain", domain, "alias_breach", "a:Demo") for domain in domains
+                ],
+                timestamp=stamp,
+            )
+    with closing(sqlite3.connect(db_path)) as db:
+        if already_migrated:
+            # The previous migration counted A again alongside the actual new B.
+            db.execute(
+                "INSERT INTO latest_target_changes "
+                "SELECT MAX(id), 'domain', 'a.test', 1, 0 FROM monitor_runs"
+            )
+            db.commit()
+        else:
+            db.execute("DROP TABLE latest_target_changes")
+
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().new_in_latest_run == 1
+        if repeat_first:
+            assert store.get_trend_summary(target="a.test").new_in_latest_run == 0
+            assert store.get_trend_summary(target="b.test").new_in_latest_run == 1
+        else:
+            # Neither target was checked twice. Only the global count is known.
+            for domain in ("a.test", "b.test"):
+                with pytest.warns(UserWarning, match="ambiguous"):
+                    assert store.get_trend_summary(target=domain).new_in_latest_run == 0
+
+
+def test_legacy_repair_preserves_a_concurrent_snapshot(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    with ExposureHistoryStore(db_path) as writer:
+        writer.record_snapshot(
+            checked_targets=[("domain", "a.test")],
+            observed_exposures=[("domain", "a.test", "alias_breach", "a:Demo")],
+        )
+        with writer._conn:
+            writer._conn.execute("UPDATE latest_target_changes SET new_count = 2")
+
+        def before_write(sql: str) -> None:
+            if sql == "BEGIN IMMEDIATE":
+                writer.record_snapshot(
+                    checked_targets=[("domain", "a.test")], observed_exposures=[]
+                )
+
+        class Reader(ExposureHistoryStore):
+            def _initialize(self) -> None:
+                self._conn.set_trace_callback(before_write)
+                super()._initialize()
+
+        with Reader(db_path) as reader:
+            trend = reader.get_trend_summary(target="a.test")
+            assert (trend.total_runs, trend.new_in_latest_run, trend.resolved_in_latest_run) == (
+                2,
+                0,
+                1,
+            )
+
+
+def test_legacy_reactivation_at_older_timestamp_is_ambiguous(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(db_path) as store:
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test"), ("domain", "b.test")],
+            observed_exposures=[
+                ("domain", "a.test", "alias_breach", "a:Demo"),
+                ("domain", "b.test", "alias_breach", "b:Demo"),
+            ],
+            timestamp=stamp,
+        )
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test")],
+            observed_exposures=[],
+            timestamp=stamp + timedelta(days=1),
+        )
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test")],
+            observed_exposures=[("domain", "a.test", "alias_breach", "a:Demo")],
+            timestamp=stamp,
+        )
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("DROP TABLE latest_target_changes")
+
+    with ExposureHistoryStore(db_path) as store:
+        for domain in ("a.test", "b.test"):
+            with pytest.warns(UserWarning, match="ambiguous"):
+                assert store.get_trend_summary(target=domain).new_in_latest_run == 0
+
+
+def test_legacy_same_timestamp_resolutions_are_not_double_counted(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    with ExposureHistoryStore(db_path) as store:
+        store.record_snapshot(
+            checked_targets=[("domain", "a.test"), ("domain", "b.test")],
+            observed_exposures=[
+                ("domain", "a.test", "alias_breach", "a:Demo"),
+                ("domain", "b.test", "alias_breach", "b:Demo"),
+            ],
+            timestamp=stamp - timedelta(days=1),
+        )
+        for domain in ("a.test", "b.test"):
+            store.record_snapshot(
+                checked_targets=[("domain", domain)], observed_exposures=[], timestamp=stamp
+            )
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("DROP TABLE latest_target_changes")
+
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().resolved_in_latest_run == 1
+        with pytest.warns(UserWarning, match="ambiguous"):
+            assert store.get_trend_summary(target="a.test").resolved_in_latest_run == 0
 
 
 def test_record_snapshot_lifecycle_new_active_resolved_reappeared(tmp_path: Path) -> None:

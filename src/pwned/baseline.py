@@ -55,15 +55,19 @@ def apply_baseline[T](
     return result
 
 
-def diff_breaches(current: Sequence[Breach], previous: Any) -> list[Breach]:
-    """Return breaches in current whose Name was not present in previous."""
+def _breach_names(previous: Any) -> set[str]:
     if not isinstance(previous, list):
         raise BaselineError("Baseline breaches must be a JSON array.")
-    seen = {
+    return {
         item["Name"]
         for item in previous
         if isinstance(item, dict) and isinstance(item.get("Name"), str)
     }
+
+
+def diff_breaches(current: Sequence[Breach], previous: Any) -> list[Breach]:
+    """Return breaches in current whose Name was not present in previous."""
+    seen = _breach_names(previous)
     return [breach for breach in current if breach.name not in seen]
 
 

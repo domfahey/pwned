@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 from pathlib import Path
 from typing import BinaryIO
 
@@ -21,10 +22,12 @@ _SHA1_HEX_LEN = 40
 _NTLM_HEX_LEN = 32
 _BACKWARD_CHUNK_SIZE = 256
 _HEX_BYTES = re.compile(rb"[0-9A-Fa-f]+")
+_DIRECTORY_UNAVAILABLE = "Offline directory unavailable; reopen it to verify its hash mode"
+_CONVERSION_PREFIX = ".pwned-convert-"
 
 
 def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
-    """Infer the mode from the first usable record when no index is available."""
+    """Infer the mode from the first usable record."""
     with path.open("rb") as handle:
         for line in handle:
             key, sep, count = line.strip().partition(b":")
@@ -35,16 +38,79 @@ def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
     return None
 
 
+def _is_range_file(path: Path, suffix_length: int) -> bool:
+    """Require at least one record and validate every row of a noncanonical shard."""
+    found = False
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    _parse_range_response(line, suffix_length=suffix_length)
+                    found = True
+    except ValueError:
+        return False
+    return found
+
+
 def _detect_directory_mode(directory: Path) -> str | None:
-    mode = _read_directory_mode(directory)
-    if mode is None:
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if _PREFIX_FILE_RE.fullmatch(entry.name) and entry.is_file():
-                    mode = _sample_mode(Path(entry.path), suffixes=True)
-                    if mode is not None:
-                        break
-    return mode
+    # Old conversions with a custom ETag file could leave the default index stale.
+    # Trust canonical shards first. A noncanonical filename may contain unrelated data.
+    legacy_mode = None
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not _PREFIX_FILE_RE.fullmatch(entry.name) or not entry.is_file():
+                continue
+            path = Path(entry.path)
+            if entry.name[:5] == entry.name[:5].upper():
+                mode = _sample_mode(path, suffixes=True)
+                if mode is not None:
+                    return mode
+            elif legacy_mode is None and not entry.is_symlink():
+                mode = _sample_mode(path, suffixes=True)
+                if mode is not None and _is_range_file(path, 27 if mode == "ntlm" else 35):
+                    legacy_mode = mode
+    return legacy_mode or _read_directory_mode(directory)
+
+
+def _require_directory_identity(directory: Path, opened: os.stat_result) -> None:
+    if not os.path.samestat(opened, directory.stat()):
+        raise OSError(_DIRECTORY_UNAVAILABLE)
+
+
+def _is_range_shard(shard: Path) -> bool:
+    try:
+        return stat.S_ISREG(shard.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _read_directory_range(
+    directory: Path, opened: os.stat_result, prefix: str, *, ntlm: bool
+) -> dict[str, int]:
+    """Never turn a missing or replaced database into a clean lookup."""
+    shard = directory / f"{prefix}.txt"
+    try:
+        if not _is_range_shard(shard):
+            _require_directory_identity(directory, opened)
+            if _is_range_shard(shard):
+                raise OSError(_DIRECTORY_UNAVAILABLE)
+            _require_directory_identity(directory, opened)
+            return {}
+
+        with shard.open(encoding="utf-8") as handle:
+            # A rollback may restore the directory after opening the replacement shard.
+            _require_directory_identity(directory, opened)
+            if not os.path.samestat(os.fstat(handle.fileno()), shard.stat()):
+                raise OSError(_DIRECTORY_UNAVAILABLE)
+            _require_directory_identity(directory, opened)
+            counts = _parse_range_response(handle.read())
+            # A partially converted dump may contain both widths in different shards.
+            other_width = (_SHA1_HEX_LEN if ntlm else _NTLM_HEX_LEN) - len(prefix)
+            if any(len(key) == other_width and _HEX_CHARS.issuperset(key) for key in counts):
+                raise OSError(_DIRECTORY_UNAVAILABLE)
+            return counts
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as exc:
+        raise OSError(_DIRECTORY_UNAVAILABLE) from exc
 
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
@@ -113,11 +179,25 @@ class OfflinePasswordsClient:
         elif self._format == "bloom":
             self._bloom = BloomFilterReader(self._path, ntlm=ntlm)
         else:
-            mode = (
-                _detect_directory_mode(self._path)
-                if self.is_directory
-                else _sample_mode(self._path, suffixes=False)
-            )
+            if self.is_directory:
+                # Keep the public spelling, but bind reads to the directory's name.
+                # Relative paths (especially '.') can follow a renamed cwd inode.
+                self._directory_path = self._path.absolute()
+                _require_directory_identity(self._directory_path, self._path.stat())
+                # A process inside a renamed directory can still open "." during cleanup.
+                location = self._directory_path.resolve(strict=True)
+                if location.name.casefold() in {"previous", "new"} and (
+                    location.parent.name.casefold().startswith(_CONVERSION_PREFIX)
+                ):
+                    raise OSError(_DIRECTORY_UNAVAILABLE)
+                # A rollback can restore the same directory during a mode probe.
+                # Confirm the mode on both sides of the identity lookup.
+                mode = _detect_directory_mode(self._directory_path)
+                self._directory_stat = self._directory_path.stat()
+                if _detect_directory_mode(self._directory_path) != mode:
+                    raise OSError(_DIRECTORY_UNAVAILABLE)
+            else:
+                mode = _sample_mode(self._path, suffixes=False)
             expected_mode = "ntlm" if ntlm else "sha1"
             if mode is not None and mode != expected_mode:
                 kind = "directory" if self.is_directory else "file"
@@ -177,13 +257,10 @@ class OfflinePasswordsClient:
         if self._bloom is not None:
             return self._bloom.lookup_hash(normalized_hash)
         if self._file is None:
-            prefix_file = self._path / f"{normalized_hash[:5]}.txt"
-            if not prefix_file.is_file():
-                return 0
-            return _parse_range_response(prefix_file.read_text(encoding="utf-8")).get(
-                normalized_hash[5:],
-                0,
+            counts = _read_directory_range(
+                self._directory_path, self._directory_stat, normalized_hash[:5], ntlm=self._ntlm
             )
+            return counts.get(normalized_hash[5:], 0)
 
         file_handle = self._file
         target = normalized_hash.encode("ascii")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 
 from pwned._parsers import _md4
 from pwned.models import PasswordChecker
-from pwned.offline import OfflinePasswordsClient
+from pwned.offline import OfflinePasswordsClient, _detect_directory_mode
 from pwned.offline_index import build_bloom_filter, build_compact_index
 
 
@@ -211,6 +212,116 @@ class TestDirectoryMode:
         with OfflinePasswordsClient(dump_dir) as client:
             assert client.check_hash(h) == 0
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove the active cwd")
+    def test_dot_reader_rejects_directory_replacement(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        directory = _write_range_dir(tmp_path / "ranges", [("A" * 40, 7)])
+        monkeypatch.chdir(directory)
+        with OfflinePasswordsClient(".") as client:
+            assert client.path == Path(".")
+            assert client.check_hash("A" * 40) == 7
+            previous = tmp_path / "previous"
+            directory.rename(previous)
+            _write_range_dir(directory, [("A" * 32, 2)])
+            (previous / "AAAAA.txt").unlink()
+            previous.rmdir()
+
+            with pytest.raises(OSError):
+                client.check_hash("A" * 40)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove the active cwd")
+    def test_new_dot_reader_rejects_detached_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        directory = _write_range_dir(tmp_path / "ranges", [("A" * 40, 7)])
+        monkeypatch.chdir(directory)
+        previous = tmp_path / "previous"
+        directory.rename(previous)
+        _write_range_dir(directory, [("A" * 32, 2)])
+        (previous / "AAAAA.txt").unlink()
+        previous.rmdir()
+
+        with OfflinePasswordsClient(directory, ntlm=True) as reference:
+            assert reference.check_hash("A" * 32) == 2
+        with pytest.raises(OSError):
+            OfflinePasswordsClient(".", ntlm=True)
+
+    def test_relative_directory_stays_bound_after_chdir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_range_dir(tmp_path / "ranges", [("A" * 40, 7)])
+        monkeypatch.chdir(tmp_path)
+        with OfflinePasswordsClient("ranges") as client:
+            assert client.path == Path("ranges")
+            elsewhere = tmp_path / "elsewhere"
+            elsewhere.mkdir()
+            _write_range_dir(elsewhere / "ranges", [("A" * 40, 2)])
+            monkeypatch.chdir(elsewhere)
+            assert client.check_hash("A" * 40) == 7
+
+    def test_open_rejects_a_mode_observed_only_during_rollback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        original = _write_range_dir(tmp_path / "ranges", [("A" * 40, 7)])
+        replacement = _write_range_dir(tmp_path / "replacement", [("B" * 32, 2)])
+        modes = iter([replacement, original])
+
+        def transient_mode(path: Path) -> str | None:
+            # The replacement is visible during the first probe only.
+            return _detect_directory_mode(next(modes, path))
+
+        monkeypatch.setattr("pwned.offline._detect_directory_mode", transient_mode)
+        with pytest.raises(OSError, match="reopen"):
+            OfflinePasswordsClient(original, ntlm=True)
+
+    @pytest.mark.parametrize("replacement_has_prefix", [True, False])
+    def test_lookup_rejects_replacement_shard_during_rollback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement_has_prefix: bool
+    ) -> None:
+        digest = "A" * 40
+        directory = _write_range_dir(tmp_path / "ranges", [(digest, 7)])
+        replacement = _write_range_dir(
+            tmp_path / "replacement", [("A" * 32 if replacement_has_prefix else "B" * 32, 2)]
+        )
+        shard = directory / "AAAAA.txt"
+        original_open = Path.open
+
+        def open_during_rollback(path: Path, *args: Any, **kwargs: Any) -> Any:
+            # The open observes the replacement, then the path resolves to the restored dump.
+            return original_open(
+                replacement / path.name if path == shard else path, *args, **kwargs
+            )
+
+        with OfflinePasswordsClient(directory) as client:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "open", open_during_rollback)
+                with pytest.raises(OSError, match="reopen"):
+                    client.check_hash(digest)
+            assert client.check_hash(digest) == 7
+
+    def test_lookup_rejects_temporary_shard_disappearance(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        digest = "A" * 40
+        directory = _write_range_dir(tmp_path / "ranges", [(digest, 7)])
+        shard = directory / "AAAAA.txt"
+        original_stat = Path.stat
+        disappeared = False
+
+        def stat_during_rollback(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            nonlocal disappeared
+            if path == shard and not disappeared:
+                disappeared = True
+                raise FileNotFoundError
+            return original_stat(path, follow_symlinks=follow_symlinks)
+
+        with OfflinePasswordsClient(directory) as client:
+            monkeypatch.setattr(Path, "stat", stat_during_rollback)
+            with pytest.raises(OSError, match="reopen"):
+                client.check_hash(digest)
+            assert client.check_hash(digest) == 7
+
     def test_padded_zero_count_entries_ignored(self, tmp_path: Path) -> None:
         h_padded = _sha1_hex("padded-only")
         h_real = f"{h_padded[:5]}{'B' * 35}"
@@ -258,6 +369,21 @@ class TestDirectoryMode:
             assert client.check_password("password") == 20
         with pytest.raises(ValueError, match="NTLM hashes.*SHA1 mode"):
             OfflinePasswordsClient(ntlm_dir, ntlm=False)
+
+    def test_legacy_default_index_cannot_hide_the_actual_hash_mode(self, tmp_path: Path) -> None:
+        db = _write_range_dir(tmp_path / "legacy", [("A" * 32, 7)])
+        (db / ".pwned-index.json").write_text('{"mode":"sha1","etags":{}}')
+        with pytest.raises(ValueError, match="NTLM hashes.*SHA1 mode"):
+            OfflinePasswordsClient(db)
+        with OfflinePasswordsClient(db, ntlm=True) as reader:
+            assert reader.check_hash("A" * 32) == 7
+
+    def test_replaced_shard_with_another_mode_is_not_a_clean_result(self, tmp_path: Path) -> None:
+        db = _write_range_dir(tmp_path / "ranges", [("A" * 40, 7)])
+        with OfflinePasswordsClient(db) as reader:
+            (db / "AAAAA.txt").write_text("B" * 27 + ":2\n")
+            with pytest.raises(OSError, match="hash mode"):
+                reader.check_hash("A" * 40)
 
     def test_directory_mode_check_reads_bounded_bytes_for_large_index(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

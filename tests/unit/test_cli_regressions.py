@@ -89,6 +89,95 @@ def test_monitor_keeps_account_scopes_separate(cli_runner: CliRunner, api: HTTPX
         assert json.loads(result.stdout)["new_exposures"] == expected
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "verified_only = true",
+        'domain = "one.test"',
+        "include_unverified = false",
+        'data_class = "Passwords"',
+        'since = "2025-01-01"',
+        "exclude_retired = true",
+    ],
+)
+def test_monitor_alerts_when_a_resolved_breach_returns_under_a_filter(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, setting: str
+) -> None:
+    httpx_mock.add_response(method="POST", status_code=200, is_reusable=True)
+    args = [
+        "monitor",
+        "--save-baselines",
+        "--json",
+        "--fail-if-pwned",
+        "--notify-webhook",
+        "https://hooks.example.test/events",
+    ]
+    breach = {
+        "Name": "Demo",
+        "Domain": "one.test",
+        "IsVerified": True,
+        "DataClasses": ["Passwords"],
+        "BreachDate": "2026-01-01",
+    }
+    for scope, present, alert in [
+        (setting, True, True),
+        ("", False, False),
+        (setting, True, True),
+        (setting, True, False),
+    ]:
+        Path("pwned.toml").write_text(
+            '[monitor]\nbaseline_dir = "snapshots"\ndb = "history.db"\n'
+            f'[[accounts]]\nemail = "{EMAIL}"\n{scope}\n'
+        )
+        httpx_mock.add_response(method="GET", json=[breach] if present else [])
+        httpx_mock.add_response(method="GET", json=[])
+        result = cli_runner.invoke(cli, args)
+        report = json.loads(result.stdout)
+        assert report["history_summary"]["new_in_latest_run"] == int(alert)
+        assert report["resolved_exposures"] == int(not present)
+        assert report["accounts"][0]["new_breaches"] == (["Demo"] if alert else [])
+        assert result.exit_code == (8 if alert else 0)
+        assert report["webhook_sent"] is alert
+    assert len(httpx_mock.get_requests(method="POST")) == 2
+
+
+@pytest.mark.parametrize("category", ["breach", "paste"])
+@pytest.mark.parametrize("resolved", [True, False], ids=["returning", "unchanged"])
+def test_monitor_toggling_logs_keeps_breach_and_paste_history(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, category: str, resolved: bool
+) -> None:
+    httpx_mock.add_response(method="POST", status_code=200, is_reusable=True)
+    args = [
+        "monitor",
+        "--save-baselines",
+        "--json",
+        "--fail-if-pwned",
+        "--notify-webhook",
+        "https://hooks.example.test/events",
+    ]
+    for run, include_logs in enumerate((False, True, False)):
+        Path("pwned.toml").write_text(
+            '[monitor]\nbaseline_dir = "snapshots"\ndb = "history.db"\n'
+            f'[[accounts]]\nemail = "{EMAIL}"\ninclude_stealer_logs = {str(include_logs).lower()}\n'
+        )
+        found = not (include_logs and resolved)
+        breaches = [{"Name": "Demo"}] if found and category == "breach" else []
+        pastes = [{"Source": "Example", "Id": "1"}] if found and category == "paste" else []
+        httpx_mock.add_response(method="GET", json=breaches)
+        httpx_mock.add_response(method="GET", json=pastes)
+        if include_logs:
+            httpx_mock.add_response(method="GET", json=[])
+        result = cli_runner.invoke(cli, args)
+        report = json.loads(result.stdout)
+        alert = run == 0 or (run == 2 and resolved)
+        assert result.exit_code == (8 if alert else 0), result.output
+        assert (
+            report["new_exposures"] == report["history_summary"]["new_in_latest_run"] == int(alert)
+        )
+        assert report["webhook_sent"] is alert
+    assert len(httpx_mock.get_requests(method="POST")) == (2 if resolved else 1)
+
+
 @pytest.mark.parametrize("args", [ACCOUNT, BATCH, DOMAIN])
 def test_pagerduty_routing_key(
     cli_runner: CliRunner, api: HTTPXMock, args: list[str], monkeypatch: pytest.MonkeyPatch
@@ -171,6 +260,42 @@ def test_positive_sarif(
         assert "stealer logs" not in findings[0]["message"]["text"]
 
 
+def test_single_password_sarif_respects_threshold(cli_runner: CliRunner, tmp_path: Path) -> None:
+    digest = "A" * 40
+    dump = tmp_path / "dump.txt"
+    dump.write_text(digest + ":1\n")
+    result = cli_runner.invoke(
+        cli,
+        [
+            "password",
+            "--offline-db",
+            str(dump),
+            "--hashed",
+            "--threshold",
+            "2",
+            "--fail-if-pwned",
+            "--format",
+            "sarif",
+            digest,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["runs"][0]["results"] == []
+
+
+def test_legacy_password_batch_429_is_rate_limited(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(status_code=429, headers={"Retry-After": "0"}, is_reusable=True)
+    result = cli_runner.invoke(
+        cli,
+        ["password", "--stdin", "--hashed", "--json"],
+        input="A" * 40 + "\n" + "B" * 40 + "\n",
+    )
+    assert [item["error"] for item in json.loads(result.stdout)] == ["HTTP 429", "HTTP 429"]
+    assert result.exit_code == 5
+
+
 @pytest.mark.parametrize("alias", ["findings", "breaches", "pastes", "new_exposures"])
 def test_domain_aliases_are_data(cli_runner: CliRunner, httpx_mock: HTTPXMock, alias: str) -> None:
     httpx_mock.add_response(json={alias: ["Demo"]})
@@ -210,12 +335,17 @@ def test_invalid_csv_is_file_error(cli_runner: CliRunner) -> None:
     "args", [["monitor", "--db"], ["domain-report", "example.test", "--history-db"]]
 )
 def test_invalid_history_is_file_error(
-    cli_runner: CliRunner, api: HTTPXMock, args: list[str]
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, args: list[str]
 ) -> None:
     Path("pwned.toml").write_text(MONITOR)
     Path("bad.db").write_text("not a database")
+    if args[0] == "domain-report":
+        httpx_mock.add_response(json={"ops": ["Demo"]})
+        httpx_mock.add_response(json=[{"Name": "Demo"}])
     result = cli_runner.invoke(cli, [*args, "bad.db"])
     assert result.exit_code == 7, result.exception
+    if args[0] == "monitor":
+        assert httpx_mock.get_requests() == []
 
 
 @pytest.mark.parametrize(("status", "code"), [(400, 2), (401, 3), (403, 4), (429, 5), (503, 6)])

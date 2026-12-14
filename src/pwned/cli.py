@@ -856,7 +856,9 @@ def _check_single_password(
             )
         except ValueError as exc:
             raise click.UsageError(str(exc)) from exc
-    if get_output_format(ctx) == "text":
+    fmt = get_output_format(ctx)
+    meets_threshold = count >= threshold
+    if fmt == "text":
         if count > 0:
             emit_text(
                 ctx,
@@ -871,9 +873,11 @@ def _check_single_password(
                 fg="green",
                 is_tty=_is_stdout_tty(),
             )
+    elif fmt == "sarif" and not meets_threshold:
+        render_output(ctx, [])
     else:
         render_output(ctx, {"count": count})
-    if fail_if_pwned and count >= threshold:
+    if fail_if_pwned and meets_threshold:
         sys.exit(int(ExitCode.FINDINGS))
 
 
