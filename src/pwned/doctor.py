@@ -17,7 +17,7 @@ from pwned.config import (
     mask_api_key,
 )
 from pwned.models import NonNegativeInt, _HIBPBase
-from pwned.offline import OfflinePasswordsClient, _find_line_start, _read_directory_mode
+from pwned.offline import OfflinePasswordsClient, _detect_directory_mode, _find_line_start
 from pwned.offline_index import BloomFilterReader, CompactIndexReader, detect_offline_format
 from pwned.passwords import PwnedPasswordsClient
 
@@ -115,7 +115,7 @@ def _inspect_offline_db(
         fmt = detect_offline_format(offline_db)
         if fmt == "directory":
             kind = "directory"
-            raw_mode = _read_directory_mode(offline_db)
+            raw_mode = _detect_directory_mode(offline_db)
             detected_mode = cast(Literal["sha1", "ntlm"] | None, raw_mode)
             effective_ntlm = ntlm if ntlm is not None else (detected_mode == "ntlm")
             try:

@@ -2,22 +2,49 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 from typing import BinaryIO
 
 from pwned._parsers import _md4, _parse_range_response
 from pwned.offline_index import (
+    _PREFIX_FILE_RE,
     BloomFilterReader,
     CompactIndexReader,
     OfflineFormat,
+    _read_directory_mode,
     detect_offline_format,
 )
-from pwned.offline_index import _read_directory_mode as _read_directory_mode
 
 _HEX_CHARS = frozenset("0123456789ABCDEF")
 _SHA1_HEX_LEN = 40
 _NTLM_HEX_LEN = 32
 _BACKWARD_CHUNK_SIZE = 256
+_HEX_BYTES = re.compile(rb"[0-9A-Fa-f]+")
+
+
+def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
+    """Infer the mode from the first usable record when no index is available."""
+    with path.open("rb") as handle:
+        for line in handle:
+            key, sep, count = line.strip().partition(b":")
+            if sep and count.isdigit() and _HEX_BYTES.fullmatch(key):
+                width = len(key) + (5 if suffixes else 0)
+                if width in (_NTLM_HEX_LEN, _SHA1_HEX_LEN):
+                    return "ntlm" if width == _NTLM_HEX_LEN else "sha1"
+    return None
+
+
+def _detect_directory_mode(directory: Path) -> str | None:
+    mode = _read_directory_mode(directory)
+    if mode is None:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if _PREFIX_FILE_RE.fullmatch(entry.name) and entry.is_file():
+                    mode = _sample_mode(Path(entry.path), suffixes=True)
+                    if mode is not None:
+                        break
+    return mode
 
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
@@ -81,20 +108,25 @@ class OfflinePasswordsClient:
         self._bloom: BloomFilterReader | None = None
         self._format: OfflineFormat = detect_offline_format(self._path)
 
-        if self._format == "directory":
-            index_mode = _read_directory_mode(self._path)
-            expected_mode = "ntlm" if ntlm else "sha1"
-            if index_mode is not None and index_mode != expected_mode:
-                raise ValueError(
-                    f"Offline directory {self._path} contains {index_mode.upper()} hashes, "
-                    f"but client was opened in {expected_mode.upper()} mode"
-                )
-        elif self._format == "compact":
+        if self._format == "compact":
             self._compact = CompactIndexReader(self._path, ntlm=ntlm)
         elif self._format == "bloom":
             self._bloom = BloomFilterReader(self._path, ntlm=ntlm)
         else:
-            self._file = self._path.open("rb")
+            mode = (
+                _detect_directory_mode(self._path)
+                if self.is_directory
+                else _sample_mode(self._path, suffixes=False)
+            )
+            expected_mode = "ntlm" if ntlm else "sha1"
+            if mode is not None and mode != expected_mode:
+                kind = "directory" if self.is_directory else "file"
+                raise ValueError(
+                    f"Offline {kind} {self._path} contains {mode.upper()} hashes, "
+                    f"but client was opened in {expected_mode.upper()} mode"
+                )
+            if not self.is_directory:
+                self._file = self._path.open("rb")
 
     @property
     def path(self) -> Path:
@@ -163,18 +195,24 @@ class OfflinePasswordsClient:
             mid = (low + high) // 2
             line_start = _find_line_start(file_handle, mid)
             file_handle.seek(line_start)
-            raw_line = file_handle.readline()
-            line_end = file_handle.tell()
-
-            entry_hash, sep, raw_count = raw_line.rstrip(b"\r\n").partition(b":")
-            if not sep:
-                return 0
-
-            normalized_entry = entry_hash.strip().upper()
+            # A malformed probe gives no ordering information. Scan to the next
+            # usable row, keeping the original probe as the upper bound if needed.
+            while file_handle.tell() < high and (raw_line := file_handle.readline()):
+                entry_hash, sep, raw_count = raw_line.rstrip(b"\r\n").partition(b":")
+                normalized_entry = entry_hash.strip().upper()
+                if (
+                    sep
+                    and len(normalized_entry) == len(target)
+                    and _HEX_BYTES.fullmatch(normalized_entry)
+                ):
+                    break
+            else:
+                high = line_start
+                continue
             if normalized_entry == target:
                 return _parse_count(raw_count)
             if normalized_entry < target:
-                low = line_end
+                low = file_handle.tell()
             else:
                 high = line_start
 

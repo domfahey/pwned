@@ -18,7 +18,8 @@ from pwned._parsers import _parse_range_response
 from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
-from pwned.passwords import BASE_URL
+from pwned.offline import _detect_directory_mode
+from pwned.passwords import BASE_URL, _validated_range
 
 MAX_PREFIX_EXCLUSIVE = 0x100000
 DEFAULT_INDEX_FILENAME = ".pwned-index.json"
@@ -118,6 +119,8 @@ def _merge_shards(
     work_dir: Path,
     start_prefix: int,
     end_prefix: int,
+    *,
+    ntlm: bool,
 ) -> int:
     """Merge sorted shards into `output_path` atomically and return total hashes written."""
     hashes_written = 0
@@ -125,11 +128,38 @@ def _merge_shards(
         for prefix_int in range(start_prefix, end_prefix):
             prefix = f"{prefix_int:05X}"
             shard_path = work_dir / prefix[:2] / f"{prefix}.txt"
-            counts = _parse_range_response(shard_path.read_text(encoding="utf-8"))
+            counts = _parse_range_response(
+                shard_path.read_text(encoding="utf-8"), suffix_length=27 if ntlm else 35
+            )
             for suffix, count in sorted(counts.items()):
                 handle.write(f"{prefix}{suffix}:{count}\r\n")
                 hashes_written += 1
     return hashes_written
+
+
+def _publish_conversion(
+    staged: Path, output: Path, prefixes: range, index: Path, etags: dict[str, str], mode: str
+) -> None:
+    """Publish only complete conversions. Keep the previous shards until the index commits."""
+    backup = staged / "previous"
+    backup.mkdir()
+    try:
+        for prefix in prefixes:
+            name = f"{prefix:05X}.txt"
+            if (output / name).exists():
+                (output / name).replace(backup / name)
+            (staged / name).replace(output / name)
+        _save_etags(index, etags, mode=mode)
+    except BaseException:
+        for prefix in prefixes:
+            name = f"{prefix:05X}.txt"
+            if (backup / name).exists():
+                (backup / name).replace(output / name)
+            elif not (staged / name).exists():
+                (output / name).unlink(missing_ok=True)
+            else:
+                break
+        raise
 
 
 async def download_offline_db(
@@ -206,13 +236,8 @@ async def download_offline_db(
     existing_etags, existing_mode = (
         _load_index(index_path) if index_path is not None else ({}, None)
     )
-    if (
-        directory
-        and existing_mode is not None
-        and existing_mode != requested_mode
-        and resume
-        and not force
-    ):
+    converting = directory and existing_mode is not None and existing_mode != requested_mode
+    if converting and existing_mode is not None and resume and not force:
         raise ValueError(
             f"Offline directory {output_path} contains {existing_mode.upper()} hashes; "
             f"requested {requested_mode.upper()} mode "
@@ -221,11 +246,25 @@ async def download_offline_db(
 
     started = time.monotonic()
     work_dir = output_path.parent / f".{output_path.name}.part"
-    if not directory and (not resume or force) and work_dir.exists():
-        shutil.rmtree(work_dir)
+    if not directory and work_dir.exists():
+        if not resume or force:
+            shutil.rmtree(work_dir)
+        else:
+            # Legacy single-file staging directories carry no mode metadata.
+            for bucket in work_dir.glob("??"):
+                if bucket.is_dir() and (mode := _detect_directory_mode(bucket)):
+                    if mode != requested_mode:
+                        raise ValueError(
+                            f"Staged {mode.upper()} hashes do not match {requested_mode.upper()} "
+                            "mode (use --no-resume to rebuild)"
+                        )
+                    break
 
     etags: dict[str, str] = {} if (force or not resume) else existing_etags
-    if dir_index is not None and (not dir_index.exists() or force or not resume):
+    if converting:
+        # Do not checkpoint the new mode or its ETags into the live directory.
+        index_path = None
+    elif dir_index is not None and (not dir_index.exists() or force or not resume):
         _save_etags(dir_index, etags, mode=index_mode)
     params: dict[str, str] = {"mode": "ntlm"} if ntlm else {}
     total_prefixes = end_prefix - start_prefix
@@ -252,7 +291,7 @@ async def download_offline_db(
         nonlocal prefixes_downloaded, prefixes_cached, hashes_written, dirty_etags, completed
         prefix = f"{prefix_int:05X}"
         shard_path = (
-            output_path / f"{prefix}.txt" if directory else work_dir / prefix[:2] / f"{prefix}.txt"
+            shard_dir / f"{prefix}.txt" if directory else work_dir / prefix[:2] / f"{prefix}.txt"
         )
 
         if resume and not force and shard_path.exists() and index_path is None:
@@ -291,13 +330,17 @@ async def download_offline_db(
                 if resp.status_code != 200:
                     raise HIBPError(f"HTTP {resp.status_code} for prefix {prefix}")
 
+                counts = _validated_range(resp.text, ntlm=ntlm)
                 with _atomic_open(shard_path) as handle:
                     handle.write(resp.text)
                 if directory:
-                    hashes_written += len(_parse_range_response(resp.text))
+                    hashes_written += len(counts)
                 new_etag = resp.headers.get("etag")
-                if new_etag:
-                    etags[prefix] = new_etag
+                if new_etag or prefix in etags:
+                    if new_etag:
+                        etags[prefix] = new_etag
+                    else:
+                        del etags[prefix]
                     dirty_etags += 1
                     if index_path is not None and dirty_etags >= ETAG_CHECKPOINT_INTERVAL:
                         _save_etags(index_path, etags, mode=index_mode)
@@ -315,7 +358,7 @@ async def download_offline_db(
         for prefix_int in prefix_iter:
             await _process_prefix(prefix_int)
 
-    try:
+    async def _download() -> None:
         worker_count = min(concurrency, total_prefixes)
         workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
         try:
@@ -325,6 +368,23 @@ async def download_offline_db(
                 worker.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
             raise
+
+    shard_dir = output_path
+    try:
+        if converting and dir_index is not None:
+            with tempfile.TemporaryDirectory(dir=output_path.parent) as staging:
+                shard_dir = Path(staging)
+                await _download()
+                _publish_conversion(
+                    shard_dir,
+                    output_path,
+                    range(start_prefix, end_prefix),
+                    dir_index,
+                    etags,
+                    requested_mode,
+                )
+        else:
+            await _download()
     finally:
         if owns_client:
             await active_client.aclose()
@@ -332,11 +392,10 @@ async def download_offline_db(
             _save_etags(index_path, etags, mode=index_mode)
 
     if not directory:
-        hashes_written = _merge_shards(output_path, work_dir, start_prefix, end_prefix)
-
-    if index_path is None:
-        # Without ETag revalidation, shards are no longer needed once merged.
-        shutil.rmtree(work_dir)
+        hashes_written = _merge_shards(output_path, work_dir, start_prefix, end_prefix, ntlm=ntlm)
+        if index_path is None:
+            # Without ETag revalidation, shards are no longer needed once merged.
+            shutil.rmtree(work_dir)
 
     elapsed = max(0.0, time.monotonic() - started)
     ranges_per_second = round(total_prefixes / elapsed, 2) if elapsed > 0.0 else 0.0

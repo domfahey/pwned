@@ -6,7 +6,7 @@ import httpx
 
 from pwned._parsers import _md4 as _md4
 from pwned._parsers import _parse_range_response as _parse_range_response
-from pwned.cache import ResponseCache
+from pwned.cache import ResponseCache, _service_cache_key
 from pwned.client import REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 
@@ -54,9 +54,37 @@ def _build_range_request_args(*, ntlm: bool, pad: bool) -> tuple[dict[str, str],
     return headers, params
 
 
-def _range_cache_key(normalized_prefix: str, *, ntlm: bool) -> str:
+def _range_cache_key(base: httpx.URL, normalized_prefix: str, *, ntlm: bool) -> str:
     mode = "ntlm" if ntlm else "sha1"
-    return f"pwnedpasswords:/range/{normalized_prefix}?mode={mode}"
+    return _service_cache_key(
+        f"pwnedpasswords:/range/{normalized_prefix}?mode={mode}", base, BASE_URL
+    )
+
+
+class _MalformedRangeError(HIBPError):
+    """A partial response can establish a positive match, never absence."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__("Malformed password range response")
+        self.matches = _parse_range_response(text)
+
+
+def _validated_range(text: str, *, ntlm: bool) -> dict[str, int]:
+    try:
+        return _parse_range_response(text, suffix_length=27 if ntlm else 35)
+    except ValueError as exc:
+        raise _MalformedRangeError(text) from exc
+
+
+def _cached_range(cache: ResponseCache, key: str, *, ntlm: bool) -> dict[str, int] | None:
+    cached = cache.get(key)
+    if cached is None:
+        return None
+    try:
+        return _validated_range(cached.decode("utf-8"), ntlm=ntlm)
+    except HIBPError:
+        # Earlier versions cached unvalidated responses. Refetch to repair the entry.
+        return None
 
 
 class PwnedPasswordsClient:
@@ -102,11 +130,11 @@ class PwnedPasswordsClient:
     ) -> dict[str, int]:
         """Fetch all compromised hash suffixes and counts matching a 5-char hex prefix."""
         normalized_prefix = _validate_prefix(prefix)
-        cache_key = _range_cache_key(normalized_prefix, ntlm=ntlm)
         if self._cache is not None:
-            cached = self._cache.get(cache_key)
+            cache_key = _range_cache_key(self._client.base_url, normalized_prefix, ntlm=ntlm)
+            cached = _cached_range(self._cache, cache_key, ntlm=ntlm)
             if cached is not None:
-                return _parse_range_response(cached.decode("utf-8"))
+                return cached
         headers, params = _build_range_request_args(ntlm=ntlm, pad=pad)
         try:
             resp = self._client.get(
@@ -119,9 +147,10 @@ class PwnedPasswordsClient:
             raise HIBPError(f"HTTP {exc.response.status_code}") from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
+        counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
             self._cache.set(cache_key, resp.content)
-        return _parse_range_response(resp.text)
+        return counts
 
     def check_hash(
         self,
@@ -132,7 +161,12 @@ class PwnedPasswordsClient:
     ) -> int:
         """Return the breach prevalence count for a pre-hashed SHA-1 or NTLM hex digest."""
         normalized = _validate_full_hash(hash_hex, ntlm=ntlm)
-        counts = self.get_password_range(normalized[:5], ntlm=ntlm, pad=pad)
+        try:
+            counts = self.get_password_range(normalized[:5], ntlm=ntlm, pad=pad)
+        except _MalformedRangeError as exc:
+            if normalized[5:] not in exc.matches:
+                raise
+            return exc.matches[normalized[5:]]
         return counts.get(normalized[5:], 0)
 
     def is_hash_pwned(
@@ -213,11 +247,11 @@ class AsyncPwnedPasswordsClient:
     ) -> dict[str, int]:
         """Fetch all compromised hash suffixes and counts matching a 5-char hex prefix."""
         normalized_prefix = _validate_prefix(prefix)
-        cache_key = _range_cache_key(normalized_prefix, ntlm=ntlm)
         if self._cache is not None:
-            cached = self._cache.get(cache_key)
+            cache_key = _range_cache_key(self._client.base_url, normalized_prefix, ntlm=ntlm)
+            cached = _cached_range(self._cache, cache_key, ntlm=ntlm)
             if cached is not None:
-                return _parse_range_response(cached.decode("utf-8"))
+                return cached
         headers, params = _build_range_request_args(ntlm=ntlm, pad=pad)
         try:
             resp = await self._client.get(
@@ -230,9 +264,10 @@ class AsyncPwnedPasswordsClient:
             raise HIBPError(f"HTTP {exc.response.status_code}") from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
+        counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
             self._cache.set(cache_key, resp.content)
-        return _parse_range_response(resp.text)
+        return counts
 
     async def check_hash(
         self,
@@ -243,7 +278,12 @@ class AsyncPwnedPasswordsClient:
     ) -> int:
         """Return the breach prevalence count for a pre-hashed SHA-1 or NTLM hex digest."""
         normalized = _validate_full_hash(hash_hex, ntlm=ntlm)
-        counts = await self.get_password_range(normalized[:5], ntlm=ntlm, pad=pad)
+        try:
+            counts = await self.get_password_range(normalized[:5], ntlm=ntlm, pad=pad)
+        except _MalformedRangeError as exc:
+            if normalized[5:] not in exc.matches:
+                raise
+            return exc.matches[normalized[5:]]
         return counts.get(normalized[5:], 0)
 
     async def is_hash_pwned(

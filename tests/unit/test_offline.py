@@ -572,6 +572,29 @@ class TestValidation:
 
 
 class TestMalformedLines:
+    @pytest.mark.parametrize("bad", ["", "no colon", "not-a-hash:7", "\n\n" + "!" * 500])
+    @pytest.mark.parametrize("ntlm", [False, True])
+    def test_bad_probe_does_not_hide_neighbors(self, tmp_path: Path, bad: str, ntlm: bool) -> None:
+        width = 32 if ntlm else 40
+        a, b = "A" * width, "B" * width
+        path = tmp_path / "data.txt"
+        path.write_text(f"{a}:7\n{bad}\n{b}:8\n")
+        with OfflinePasswordsClient(path, ntlm=ntlm) as client:
+            assert client.check_hash(a) == 7
+            assert client.check_hash(b) == 8
+            assert client.check_hash("C" * width) == 0
+
+    @pytest.mark.parametrize("directory", [True, False])
+    @pytest.mark.parametrize("ntlm", [True, False])
+    def test_unindexed_mode_mismatch(self, tmp_path: Path, directory: bool, ntlm: bool) -> None:
+        digest = "A" * (32 if ntlm else 40)
+        write = _write_range_dir if directory else _write_dump
+        path = write(tmp_path / "dump", [(digest, 7)])
+        source = path / "AAAAA.txt" if directory else path
+        source.write_text("AB:1\n" + source.read_text())
+        with pytest.raises(ValueError, match="mode"):
+            OfflinePasswordsClient(path, ntlm=not ntlm)
+
     def test_missing_colon_returns_zero(self, tmp_path: Path) -> None:
         h = "A" * 40
         dump = tmp_path / "malformed.txt"
@@ -607,6 +630,27 @@ class TestMalformedLines:
 
 
 class TestLargeSortedFixture:
+    @pytest.mark.parametrize("ntlm", [True, False])
+    def test_all_backends_preserve_reference_membership(self, tmp_path: Path, ntlm: bool) -> None:
+        width = 32 if ntlm else 40
+        entries = [
+            (prefix + f"{i:0{width - 5}X}", 10 ** (i % 7) + i)
+            for prefix in ("00000", "00001", "ABCDE", "FFFFF")
+            for i in range(0, 97, 2)
+        ]
+        text = _write_dump(tmp_path / "dump", entries, newline="\r\n\r\n", trailing_newline=False)
+        directory = _write_range_dir(tmp_path / "ranges", entries)
+        compact = tmp_path / "index.pwnb"
+        bloom = tmp_path / "filter.pwnl"
+        build_compact_index(directory, compact)
+        build_bloom_filter(compact, bloom)
+        for source in (text, directory, compact, bloom):
+            with OfflinePasswordsClient(source, ntlm=ntlm) as reader:
+                for digest, count in entries:
+                    assert reader.check_hash(digest) == (1 if source == bloom else count)
+                    if source != bloom:
+                        assert reader.check_hash(f"{int(digest, 16) + 1:0{width}X}") == 0
+
     def test_500_sorted_sha1_entries(self, tmp_path: Path) -> None:
         entries = [(_sha1_hex(f"pw-{i:04d}"), (i + 1) * (10 ** (i % 6))) for i in range(500)]
         dump = _write_dump(tmp_path / "large_sha1.txt", entries, newline="\r\n")

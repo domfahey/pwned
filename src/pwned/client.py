@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import TypeAdapter
 
-from pwned.cache import ResponseCache
+from pwned.cache import ResponseCache, _service_cache_key
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import (
     Breach,
@@ -250,6 +250,7 @@ class HIBPClient:
         self._max_retries = max_retries
         self._retry_jitter = _validate_retry_jitter(retry_jitter)
         self._cache = cache
+        self._injected_api_key = api_key if client is not None else None
         if client is not None:
             self._client = client
             self._owns_client = False
@@ -273,6 +274,8 @@ class HIBPClient:
         self.close()
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if self._injected_api_key:
+            kwargs["headers"] = {"hibp-api-key": self._injected_api_key}
         for attempt in range(self._max_retries + 1):
             try:
                 resp = self._client.request(method, path, **kwargs)
@@ -292,8 +295,8 @@ class HIBPClient:
         raise RateLimitError("Rate limit exceeded after retries")  # pragma: no cover
 
     def _get_cached_or_fetch(self, path: str, params: dict[str, str] | None = None) -> bytes:
-        key = _cache_key(path, params)
         if self._cache is not None:
+            key = _service_cache_key(_cache_key(path, params), self._client.base_url, BASE_URL)
             cached = self._cache.get(key)
             if cached is not None:
                 return cached

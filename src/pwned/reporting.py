@@ -39,6 +39,7 @@ class DomainReport(_HIBPBase):
     top_breaches: list[BreachExposureSummary] = Field(default_factory=list)
     data_classes: list[DataClassExposure] = Field(default_factory=list)
     history_summary: HistoryTrendSummary | None = None
+    catalog_warning: str | None = None
 
 
 def build_domain_report(
@@ -180,12 +181,12 @@ def generate_domain_report(
     except NotFoundError:
         domain_breaches = {}
 
-    catalog: list[Breach] = []
+    catalog: list[Breach] | None = []
     if domain_breaches:
         try:
             catalog = client.get_breaches()
         except HIBPError:
-            catalog = []
+            catalog = None
 
     stealer_logs: Mapping[str, Sequence[str]] | None = None
     if include_stealer_logs:
@@ -199,10 +200,14 @@ def generate_domain_report(
         with ExposureHistoryStore(history_db) as store:
             history_summary = store.get_trend_summary(target_type="domain", target=domain)
 
-    return build_domain_report(
+    report = build_domain_report(
         domain,
         domain_breaches,
-        catalog,
+        catalog or [],
         stealer_logs=stealer_logs,
         history_summary=history_summary,
     )
+    if catalog is None:
+        warning = "Breach catalog unavailable. Breach metadata is incomplete."
+        return report.model_copy(update={"catalog_warning": warning})
+    return report

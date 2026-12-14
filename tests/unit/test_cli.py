@@ -19,7 +19,7 @@ from pwned.batch import (
     batch_check_accounts,
 )
 from pwned.cli import cli, handle_errors
-from pwned.client import HIBPClient
+from pwned.client import HIBPClient, HIBPError
 from pwned.passwords import AsyncPwnedPasswordsClient, _ntlm_hash
 
 BASE = "https://haveibeenpwned.com/api/v3"
@@ -1083,6 +1083,7 @@ class TestAccountExtended:
             domain: str | None = None,
             include_unverified: bool = True,
             on_progress: Callable[[int, int, AccountBatchItem], None] | None = None,
+            on_error: Callable[[HIBPError], None] | None = None,
         ) -> list[AccountBatchItem]:
             return batch_check_accounts(
                 accounts,
@@ -1093,6 +1094,7 @@ class TestAccountExtended:
                 include_unverified=include_unverified,
                 sleep=sleeps.append,
                 on_progress=on_progress,
+                on_error=on_error,
             )
 
         monkeypatch.setattr("pwned.cli.batch_check_accounts", spy_batch_check)
@@ -1662,7 +1664,7 @@ class TestBreachFilteringAndSorting:
         self, httpx_mock: HTTPXMock, cli_runner: CliRunner
     ) -> None:
         httpx_mock.add_response(
-            url=f"{BASE}/breachedaccount/test%40example.com",
+            url=f"{BASE}/breachedaccount/test%40example.com?truncateResponse=false",
             json=[{"Name": "Adobe"}],
         )
         result = cli_runner.invoke(
@@ -2181,6 +2183,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
             hashed: bool = False,
             concurrency: int = 10,
             on_progress: Callable[[int, int, PasswordBatchItem], None] | None = None,
+            on_error: Callable[[HIBPError | ValueError], None] | None = None,
         ) -> list[PasswordBatchItem]:
             seen_concurrency.append(concurrency)
             return await async_batch_check_passwords(
@@ -2192,6 +2195,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
                 hashed=hashed,
                 concurrency=concurrency,
                 on_progress=on_progress,
+                on_error=on_error,
             )
 
         monkeypatch.setattr("pwned.cli.async_batch_check_passwords", spy_async_batch)

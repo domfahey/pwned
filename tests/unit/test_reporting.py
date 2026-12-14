@@ -184,6 +184,7 @@ def test_generate_domain_report_catalog_error(
     assert report.total_exposed_aliases == 1
     assert report.unique_breaches == 1
     assert report.top_breaches[0].title == "Adobe"
+    assert report.catalog_warning
 
 
 def test_generate_domain_report_stealer_not_found(

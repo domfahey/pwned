@@ -1104,17 +1104,18 @@ class TestPasswordRangeCommand:
     def test_password_range_with_cache(
         self, isolated_env: Path, httpx_mock: HTTPXMock, cli_runner: CliRunner
     ) -> None:
+        suffix = "12345" * 7
         httpx_mock.add_response(
             url=f"{PASSWORDS_BASE}/range/ABCDE",
-            text="12345:7\n",
+            text=f"{suffix}:7\n",
         )
         app = _make_cli()
         res1 = cli_runner.invoke(app, ["--cache", "--json", "password-range", "ABCDE"])
         res2 = cli_runner.invoke(app, ["--cache", "--json", "password-range", "ABCDE"])
         assert res1.exit_code == 0
         assert res2.exit_code == 0
-        assert json.loads(res1.output) == {"12345": 7}
-        assert json.loads(res2.output) == {"12345": 7}
+        assert json.loads(res1.output) == {suffix: 7}
+        assert json.loads(res2.output) == {suffix: 7}
         assert len(httpx_mock.get_requests()) == 1
 
     @pytest.mark.parametrize("flag", ["--fail-if-pwned", "--fail-if-found"])

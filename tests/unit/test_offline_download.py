@@ -393,6 +393,112 @@ class TestBasicDownloadAndOfflineIntegration:
 
 
 class TestResumeAndETags:
+    @pytest.mark.parametrize("directory", [False, True])
+    def test_bad_refresh_keeps_existing_data(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, directory: bool
+    ) -> None:
+        target = tmp_path / "dump"
+        httpx_mock.add_response(text="A" * 35 + ":7\n")
+        httpx_mock.add_response(html="<html>Maintenance</html>")
+        asyncio.run(download_offline_db(target, directory=directory, end_prefix=1))
+        with pytest.raises(HIBPError):
+            asyncio.run(download_offline_db(target, directory=directory, end_prefix=1))
+        with OfflinePasswordsClient(target) as reader:
+            assert reader.check_hash("00000" + "A" * 35) == 7
+
+    @pytest.mark.parametrize("directory", [False, True])
+    def test_untagged_replacement_drops_previous_etag(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, directory: bool
+    ) -> None:
+        target = tmp_path / "dump"
+        tags = tmp_path / "tags.json"
+        httpx_mock.add_response(text="A" * 35 + ":7\n", headers={"ETag": '"v1"'})
+        httpx_mock.add_response(text="A" * 35 + ":1\n")
+        httpx_mock.add_response(text="A" * 35 + ":7\n")
+        for _ in range(3):
+            asyncio.run(
+                download_offline_db(target, directory=directory, end_prefix=1, etag_cache_path=tags)
+            )
+        _, second, third = httpx_mock.get_requests()
+        assert second.headers["If-None-Match"] == '"v1"'
+        assert "If-None-Match" not in third.headers
+
+    def test_interrupted_mode_change_keeps_original_directory(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        httpx_mock.add_response(text="A" * 35 + ":7\n", headers={"ETag": '"v1"'}, is_reusable=True)
+        asyncio.run(download_offline_db(target, directory=True, end_prefix=2))
+        before = {p.name: p.read_bytes() for p in target.iterdir()}
+        httpx_mock.add_response(text="B" * 27 + ":1\n")
+        httpx_mock.add_response(status_code=503)
+        with pytest.raises(HIBPError):
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    force=True,
+                    ntlm=True,
+                    end_prefix=2,
+                    concurrency=1,
+                    max_retries=0,
+                )
+            )
+        assert {p.name: p.read_bytes() for p in target.iterdir()} == before
+
+    @pytest.mark.parametrize("failure", ["00002.txt", DEFAULT_INDEX_FILENAME])
+    def test_mode_change_rolls_back_if_publication_fails(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
+        target = tmp_path / "ranges"
+        httpx_mock.add_response(text="A" * 35 + ":7\n", is_reusable=True)
+        asyncio.run(download_offline_db(target, directory=True, end_prefix=4))
+        (target / "00001.txt").unlink()  # A new shard must be removed on rollback.
+        before = {p.name: p.read_bytes() for p in target.iterdir()}
+        httpx_mock.add_response(text="B" * 27 + ":1\n", is_reusable=True)
+        original = os.replace
+        failed = False
+
+        def replace(src: str | Path, dst: str | Path) -> None:
+            nonlocal failed
+            if not failed and Path(dst) == target / failure and (target / "00001.txt").exists():
+                failed = True
+                raise OSError("publication failed")
+            original(src, dst)
+
+        monkeypatch.setattr(os, "replace", replace)
+        with pytest.raises(OSError, match="publication failed"):
+            asyncio.run(
+                download_offline_db(
+                    target, directory=True, ntlm=True, force=True, concurrency=1, end_prefix=4
+                )
+            )
+        assert {p.name: p.read_bytes() for p in target.iterdir()} == before
+
+    def test_resume_empty_shard_is_mode_neutral(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        bucket = tmp_path / ".dump.part" / "00"
+        bucket.mkdir(parents=True)
+        (bucket / "00000.txt").write_text("")
+        httpx_mock.add_response(text="B" * 27 + ":1\n")
+        target = tmp_path / "dump"
+        asyncio.run(download_offline_db(target, ntlm=True, end_prefix=2))
+        assert target.read_text().strip() == "00001" + "B" * 27 + ":1"
+
+    def test_single_file_resume_rejects_mismatched_mode(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "dump"
+        httpx_mock.add_response(text="A" * 35 + ":7\n")
+        httpx_mock.add_response(status_code=503)
+        with pytest.raises(HIBPError):
+            asyncio.run(download_offline_db(target, end_prefix=2, concurrency=1, max_retries=0))
+        httpx_mock.add_response(text="B" * 27 + ":1\n", is_optional=True)
+        with pytest.raises(ValueError, match="mode"):
+            asyncio.run(download_offline_db(target, ntlm=True, end_prefix=2))
+        assert not target.exists()
+
     def test_resume_without_etag_skips_existing_shards(
         self, tmp_path: Path, httpx_mock: HTTPXMock
     ) -> None:

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -64,6 +66,13 @@ class ExposureHistoryStore:
         self._db_path = db_path
         self._conn = sqlite3.connect(str(db_path))
         self._conn.row_factory = sqlite3.Row
+        try:
+            self._initialize()
+        except sqlite3.Error:
+            self.close()
+            raise
+
+    def _initialize(self) -> None:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         with self._conn:
             self._conn.execute(
@@ -95,6 +104,24 @@ class ExposureHistoryStore:
                 )
                 """
             )
+            # Seed older databases from the only information they recorded. New
+            # snapshots replace these counts using the actual changes in that run.
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS latest_target_changes AS
+                SELECT id AS run_id, target_type, target,
+                       COUNT(*) - COUNT(resolved_at) AS new_count,
+                       COUNT(resolved_at) AS resolved_count
+                FROM exposures
+                JOIN (
+                    SELECT id, recorded_at, new_exposures, resolved_exposures
+                    FROM monitor_runs ORDER BY id DESC LIMIT 1
+                ) ON COALESCE(resolved_at, activated_at) = recorded_at
+                WHERE (resolved_at IS NULL AND new_exposures > 0)
+                   OR (resolved_at IS NOT NULL AND resolved_exposures > 0)
+                GROUP BY id, target_type, target
+                """
+            )
 
     def __enter__(self) -> ExposureHistoryStore:
         return self
@@ -105,6 +132,16 @@ class ExposureHistoryStore:
     def close(self) -> None:
         """Close the underlying SQLite connection."""
         self._conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Keep snapshot changes provisional until the outer operation succeeds."""
+        if self._conn.in_transaction:
+            yield
+            return
+        with self._conn:
+            self._conn.execute("BEGIN")
+            yield
 
     def record_snapshot(
         self,
@@ -139,10 +176,10 @@ class ExposureHistoryStore:
             for target_type, target, category, identifier in observed_exposures
         }
 
-        new_count = 0
-        resolved_count = 0
+        new: Counter[tuple[ExposureTargetType, str]] = Counter()
+        resolved: Counter[tuple[ExposureTargetType, str]] = Counter()
 
-        with self._conn:
+        with self.transaction():
             for target_type, target_norm, category, identifier in sorted(normalized_exposures):
                 existing = self._conn.execute(
                     """
@@ -169,7 +206,7 @@ class ExposureHistoryStore:
                         """,
                         (target_type, target_norm, category, identifier, ts, ts, ts),
                     )
-                    new_count += 1
+                    new[target_type, target_norm] += 1
                 elif existing["resolved_at"] is not None:
                     self._conn.execute(
                         """
@@ -180,7 +217,7 @@ class ExposureHistoryStore:
                         """,
                         (ts, ts, target_type, target_norm, category, identifier),
                     )
-                    new_count += 1
+                    new[target_type, target_norm] += 1
                 else:
                     self._conn.execute(
                         """
@@ -214,7 +251,7 @@ class ExposureHistoryStore:
                                 """,
                                 (ts, target_type, target_norm, category, key[3]),
                             )
-                            resolved_count += 1
+                            resolved[target_type, target_norm] += 1
             else:
                 for target_type, target_norm in sorted(normalized_targets):
                     active_rows = self._conn.execute(
@@ -242,12 +279,14 @@ class ExposureHistoryStore:
                                 """,
                                 (ts, target_type, target_norm, key[2], key[3]),
                             )
-                            resolved_count += 1
+                            resolved[target_type, target_norm] += 1
 
             active_row = self._conn.execute(
                 "SELECT COUNT(*) AS active_count FROM exposures WHERE resolved_at IS NULL"
             ).fetchone()
             active_count = int(active_row["active_count"])
+            new_count = new.total()
+            resolved_count = resolved.total()
 
             self._conn.execute(
                 """
@@ -271,6 +310,15 @@ class ExposureHistoryStore:
             )
             run_id_row = self._conn.execute("SELECT last_insert_rowid()").fetchone()
             run_id = int(run_id_row[0])
+            self._conn.execute("DELETE FROM latest_target_changes")
+            self._conn.executemany(
+                """
+                INSERT INTO latest_target_changes
+                    (run_id, target_type, target, new_count, resolved_count)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                ((run_id, *key, new[key], resolved[key]) for key in new.keys() | resolved.keys()),
+            )
 
         summary = self.get_trend_summary()
         return HistorySyncResult(
@@ -352,7 +400,7 @@ class ExposureHistoryStore:
 
         latest_row = self._conn.execute(
             """
-            SELECT recorded_at, new_exposures, resolved_exposures
+            SELECT id, new_exposures, resolved_exposures
             FROM monitor_runs
             ORDER BY id DESC
             LIMIT 1
@@ -366,28 +414,16 @@ class ExposureHistoryStore:
             new_in_latest_run = int(latest_row["new_exposures"])
             resolved_in_latest_run = int(latest_row["resolved_exposures"])
         else:
-            latest_ts = str(latest_row["recorded_at"])
             latest_filtered_row = self._conn.execute(
                 """
-                SELECT
-                    COALESCE(
-                        SUM(
-                            CASE
-                                WHEN activated_at = ? AND resolved_at IS NULL THEN 1
-                                ELSE 0
-                            END
-                        ),
-                        0
-                    ) AS new_count,
-                    COALESCE(
-                        SUM(CASE WHEN resolved_at = ? THEN 1 ELSE 0 END),
-                        0
-                    ) AS resolved_count
-                FROM exposures
-                WHERE (? IS NULL OR target_type = ?)
+                SELECT COALESCE(SUM(new_count), 0) AS new_count,
+                       COALESCE(SUM(resolved_count), 0) AS resolved_count
+                FROM latest_target_changes
+                WHERE run_id = ?
+                  AND (? IS NULL OR target_type = ?)
                   AND (? IS NULL OR target = ?)
                 """,
-                (latest_ts, latest_ts, target_type, target_type, target_norm, target_norm),
+                (latest_row["id"], target_type, target_type, target_norm, target_norm),
             ).fetchone()
             new_in_latest_run = int(latest_filtered_row["new_count"])
             resolved_in_latest_run = int(latest_filtered_row["resolved_count"])

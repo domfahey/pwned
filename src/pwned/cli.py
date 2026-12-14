@@ -11,11 +11,10 @@ import click
 
 from pwned import __version__
 from pwned.baseline import (
+    apply_baseline,
     diff_account_batch,
     diff_breaches,
     diff_domain_breaches,
-    load_baseline,
-    save_baseline,
 )
 from pwned.batch import (
     AccountBatchItem,
@@ -29,10 +28,10 @@ from pwned.batch import (
     parse_input_lines,
 )
 from pwned.cache import ResponseCache
-from pwned.cli_commands import register_extra_commands
+from pwned.cli_commands import _maybe_notify, register_extra_commands
 from pwned.cli_helpers import (
+    CheckFailures,
     ExitCode,
-    FileOrStoreError,
     emit_text,
     get_cache,
     get_output_format,
@@ -46,8 +45,8 @@ from pwned.client import HIBPClient, NotFoundError
 from pwned.config import load_settings
 from pwned.filtering import BREACH_SORT_KEYS, BreachSortKey, filter_breaches
 from pwned.formatting import OUTPUT_FORMATS, OutputFormat
-from pwned.models import Breach, DataClassDescription
-from pwned.notify import WEBHOOK_FORMATS, WebhookFormat, send_webhook_notification
+from pwned.models import Breach, DataClassDescription, SearchResult
+from pwned.notify import WEBHOOK_FORMATS, WebhookFormat
 from pwned.offline import OfflinePasswordsClient
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 
@@ -202,35 +201,6 @@ def _apply_breach_filters(
         raise click.UsageError(str(exc)) from exc
 
 
-def _apply_baseline_diff[T](
-    current: T,
-    baseline_path: Path | None,
-    diff_fn: Callable[[T, Any], T],
-) -> T:
-    if baseline_path is None:
-        return current
-    try:
-        previous = load_baseline(baseline_path)
-        return diff_fn(current, previous)
-    except ValueError as exc:
-        raise FileOrStoreError(str(exc)) from exc
-
-
-def _maybe_notify(
-    webhook_url: str | None,
-    webhook_format: WebhookFormat,
-    data: Any,
-    *,
-    title: str,
-) -> None:
-    if webhook_url is None:
-        return
-    try:
-        send_webhook_notification(webhook_url, data, fmt=webhook_format, title=title)
-    except ValueError as exc:
-        raise click.UsageError(str(exc)) from exc
-
-
 # --- Breach commands ---
 
 
@@ -380,11 +350,18 @@ def _run_account_single(
     s = ctx.obj["settings"]
     api_key = require_api_key(ctx)
     was_not_found = False
+    needs_details = (
+        since is not None
+        or data_class is not None
+        or verified_only
+        or exclude_retired
+        or sort_by in ("date", "pwn-count")
+    )
     with HIBPClient(api_key=api_key, user_agent=s.user_agent) as client:
         try:
             data = client.get_account_breaches(
                 account,
-                truncate=not no_truncate,
+                truncate=not (no_truncate or needs_details),
                 domain=domain,
                 include_unverified=not no_include_unverified,
             )
@@ -400,9 +377,9 @@ def _run_account_single(
         exclude_retired=exclude_retired,
         sort_by=sort_by,
     )
-    if save_baseline_path is not None:
-        save_baseline(save_baseline_path, data)
-    data = _apply_baseline_diff(data, baseline, diff_breaches)
+    if needs_details and not no_truncate:
+        data = [Breach(Name=breach.name) for breach in data]
+    data = apply_baseline(data, baseline, save_baseline_path, diff_breaches)
 
     _render_search_result(
         ctx,
@@ -568,6 +545,7 @@ def account(
     s = ctx.obj["settings"]
     api_key = require_api_key(ctx)
     start = time.monotonic()
+    failures = CheckFailures()
     with HIBPClient(api_key=api_key, user_agent=s.user_agent) as client:
         results = batch_check_accounts(
             accounts,
@@ -577,10 +555,9 @@ def account(
             domain=domain,
             include_unverified=not no_include_unverified,
             on_progress=_account_progress if _is_stderr_tty() else None,
+            on_error=failures,
         )
-    if save_baseline_path is not None:
-        save_baseline(save_baseline_path, results)
-    results = _apply_baseline_diff(results, baseline, diff_account_batch)
+    results = apply_baseline(results, baseline, save_baseline_path, diff_account_batch)
     if stats:
         elapsed = time.monotonic() - start
         click.echo(
@@ -594,8 +571,7 @@ def account(
         results,
         title="pwned Batch Account Alert",
     )
-    if fail_if_pwned and any(r.status == "pwned" for r in results):
-        sys.exit(int(ExitCode.FINDINGS))
+    failures.finish(findings=fail_if_pwned and any(r.status == "pwned" for r in results))
 
 
 @cli.command("domain")
@@ -652,9 +628,7 @@ def domain_cmd(
         except NotFoundError:
             data = {}
             was_not_found = True
-    if save_baseline_path is not None:
-        save_baseline(save_baseline_path, data)
-    data = _apply_baseline_diff(data, baseline, diff_domain_breaches)
+    data = apply_baseline(data, baseline, save_baseline_path, diff_domain_breaches)
     _render_search_result(
         ctx,
         data,
@@ -774,7 +748,7 @@ def stealer_email(ctx: click.Context, email: str, fail_if_pwned: bool) -> None:
             was_not_found = True
     _render_search_result(
         ctx,
-        data,
+        SearchResult(stealer_logs=data) if get_output_format(ctx) == "sarif" else data,
         was_not_found=was_not_found,
         clean_message="Clean (no stealer log records found).",
     )
@@ -913,6 +887,7 @@ async def _run_async_password_batch(
     hashed: bool,
     concurrency: int,
     on_progress: Callable[[int, int, PasswordBatchItem], None] | None,
+    on_error: CheckFailures,
     cache: ResponseCache | None = None,
 ) -> list[PasswordBatchItem]:
     async with AsyncPwnedPasswordsClient(user_agent=user_agent, cache=cache) as client:
@@ -925,6 +900,7 @@ async def _run_async_password_batch(
             hashed=hashed,
             concurrency=concurrency,
             on_progress=on_progress,
+            on_error=on_error,
         )
 
 
@@ -944,6 +920,7 @@ def _check_batch_passwords(
 ) -> None:
     s = ctx.obj["settings"]
     on_progress = _password_progress if _is_stderr_tty() else None
+    failures = CheckFailures()
     start = time.monotonic()
     if offline_db is not None:
         with _open_offline_client(offline_db, ntlm=ntlm) as client:
@@ -955,6 +932,7 @@ def _check_batch_passwords(
                 pad=pad,
                 hashed=hashed,
                 on_progress=on_progress,
+                on_error=failures,
             )
     else:
         results = asyncio.run(
@@ -967,6 +945,7 @@ def _check_batch_passwords(
                 hashed=hashed,
                 concurrency=concurrency,
                 on_progress=on_progress,
+                on_error=failures,
                 cache=cache,
             )
         )
@@ -977,8 +956,7 @@ def _check_batch_passwords(
             err=True,
         )
     render_output(ctx, results)
-    if fail_if_pwned and any(r.status == "pwned" for r in results):
-        sys.exit(int(ExitCode.FINDINGS))
+    failures.finish(findings=fail_if_pwned and any(r.status == "pwned" for r in results))
 
 
 @cli.command()

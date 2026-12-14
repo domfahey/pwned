@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import click
 import click.shell_completion
+from pydantic import ValidationError
 
 from pwned.async_client import AsyncHIBPClient
 from pwned.audit import (
@@ -19,11 +20,13 @@ from pwned.audit import (
     load_custom_wordlist,
     load_export,
 )
-from pwned.baseline import diff_search_result, load_baseline, save_baseline
+from pwned.baseline import BaselineError, apply_baseline, diff_search_result
 from pwned.cache import ResponseCache
 from pwned.cli_helpers import (
+    CheckFailures,
     ExitCode,
     FileOrStoreError,
+    emit_text,
     get_cache,
     get_output_format,
     handle_errors,
@@ -44,7 +47,7 @@ from pwned.config import (
 from pwned.doctor import run_doctor
 from pwned.formatting import format_output
 from pwned.mcp_server import MCPServer, serve_stdio
-from pwned.models import BreachedAccountRangeResult, EmailAlias
+from pwned.models import Breach, BreachedAccountRangeResult, EmailAlias, SearchResult
 from pwned.monitor import load_monitor_config, run_monitor
 from pwned.notify import WEBHOOK_FORMATS, WebhookFormat, send_webhook_notification
 from pwned.offline import OfflinePasswordsClient
@@ -317,14 +320,7 @@ def search(
             include_unverified=not no_include_unverified,
             include_stealer_logs=include_stealer_logs,
         )
-    if save_baseline_path is not None:
-        save_baseline(save_baseline_path, result)
-    if baseline_path is not None:
-        try:
-            prev = load_baseline(baseline_path)
-            result = diff_search_result(result, prev)
-        except ValueError as exc:
-            raise FileOrStoreError(str(exc)) from exc
+    result = apply_baseline(result, baseline_path, save_baseline_path, diff_search_result)
     render_output(ctx, result)
     _maybe_notify(
         notify_webhook,
@@ -353,14 +349,20 @@ def account_range(ctx: click.Context, target: str, fail_if_pwned: bool) -> None:
     with _authed_client(ctx) as client:
         if "@" in target:
             results = client.check_account_range(target)
+            if get_output_format(ctx) == "sarif":
+                render_output(ctx, SearchResult(breaches=[Breach(Name=name) for name in results]))
+            else:
+                render_output(ctx, results)
         else:
             try:
                 results = client.get_account_range(target)
+            except ValidationError:
+                raise
             except ValueError as exc:
                 raise click.UsageError(str(exc)) from exc
             except NotFoundError:
                 results = []
-    render_output(ctx, results)
+            render_output(ctx, results)
     if fail_if_pwned and results:
         sys.exit(int(ExitCode.FINDINGS))
 
@@ -723,6 +725,8 @@ def audit(
                 )
 
         summary = asyncio.run(_run_online_audit())
+    if summary.catalog_warning:
+        click.echo(f"Warning: {summary.catalog_warning}", err=True)
     render_output(ctx, summary)
     _maybe_notify(
         notify_webhook,
@@ -1026,6 +1030,8 @@ def domain_report(
             include_stealer_logs=include_stealer_logs,
             history_db=history_db,
         )
+    if report.catalog_warning:
+        click.echo(f"Warning: {report.catalog_warning}", err=True)
     render_output(ctx, report)
     _maybe_notify(
         notify_webhook,
@@ -1108,6 +1114,9 @@ def monitor(
 
     settings = ctx.obj["settings"]
     api_key = require_api_key(ctx)
+    if config.format is not None and ctx.obj.get("fmt") == "text" and not ctx.obj.get("use_json"):
+        ctx.obj["fmt"] = config.format
+    failures = CheckFailures()
     cache_backend = ResponseCache() if (config.cache or ctx.obj.get("use_cache")) else None
     with HIBPClient(
         api_key=api_key,
@@ -1127,17 +1136,15 @@ def monitor(
                     cast(WebhookFormat, webhook_format) if webhook_format is not None else None
                 ),
                 pagerduty_routing_key_override=pagerduty_routing_key,
+                on_error=failures,
+                on_report=lambda data: render_output(ctx, data),
             )
+        except (ValidationError, BaselineError):
+            raise
         except ValueError as exc:
             raise click.UsageError(str(exc)) from exc
 
-    if config.format is not None and ctx.obj.get("fmt") == "text" and not ctx.obj.get("use_json"):
-        click.echo(format_output(report, fmt=config.format))
-    else:
-        render_output(ctx, report)
-
-    if (fail_if_pwned or config.fail_if_pwned) and report.new_exposures > 0:
-        sys.exit(int(ExitCode.FINDINGS))
+    failures.finish(findings=(fail_if_pwned or config.fail_if_pwned) and report.new_exposures > 0)
 
 
 @click.command("mcp")
@@ -1190,12 +1197,13 @@ def cache_clear(ctx: click.Context) -> None:
     if get_output_format(ctx) != "text":
         render_output(ctx, {"cleared": count})
         return
-    click.echo(f"Cleared {count} cached entries.")
+    emit_text(ctx, f"Cleared {count} cached entries.")
 
 
 @click.command()
 @click.argument("shell", type=click.Choice(_COMPLETION_SHELLS))
 @click.pass_context
+@handle_errors
 def completion(ctx: click.Context, shell: str) -> None:
     """Output shell completion script for bash, zsh, or fish."""
     comp_cls = cast(
@@ -1204,7 +1212,7 @@ def completion(ctx: click.Context, shell: str) -> None:
     )
     root = ctx.find_root()
     comp = comp_cls(root.command, {}, "pwned", "_PWNED_COMPLETE")
-    click.echo(comp.source())
+    emit_text(ctx, comp.source())
 
 
 @click.command("doctor")

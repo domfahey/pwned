@@ -114,7 +114,6 @@ class TestCheckPassword:
         [
             ("", 0),
             (f"\n   \nNO_COLON_LINE\n{SUFFIX}:5\n", 5),
-            (f"{SUFFIX}:5:extra\n", 0),
             (f"{SUFFIX.lower()}:123\n", 123),
             (f"  {SUFFIX}:7  \r\n", 7),
             (f"{SUFFIX}:0\n{SUFFIX}:15\n", 15),
@@ -307,12 +306,13 @@ class TestGetPasswordRange:
         }
 
     def test_ntlm_and_pad_flags(self, client: PwnedPasswordsClient, httpx_mock: HTTPXMock) -> None:
+        suffix = _ntlm_hash("password")[5:]
         httpx_mock.add_response(
             url=httpx.URL(f"{BASE_URL}/range/{PREFIX}", params={"mode": "ntlm"}),
-            text=f"{SUFFIX}:7\n",
+            text=f"{suffix}:7\n",
         )
         result = client.get_password_range(PREFIX, ntlm=True, pad=True)
-        assert result == {SUFFIX: 7}
+        assert result == {suffix: 7}
         req = httpx_mock.get_request()
         assert req is not None
         assert req.headers["Add-Padding"] == "true"
@@ -455,13 +455,14 @@ class TestAsyncPwnedPasswordsClient:
 
     def test_async_get_password_range(self, httpx_mock: HTTPXMock) -> None:
         async def run() -> None:
+            suffix = _ntlm_hash("password")[5:]
             httpx_mock.add_response(
                 url=httpx.URL(f"{BASE_URL}/range/{PREFIX}", params={"mode": "ntlm"}),
-                text=f"{SUFFIX}:12\nABCDE00000000000000000000000000000F:0\n",
+                text=f"{suffix}:12\n{'0' * 27}:0\n",
             )
             async with AsyncPwnedPasswordsClient(user_agent="test-agent") as ac:
                 result = await ac.get_password_range(f" {PREFIX.lower()} ", ntlm=True, pad=True)
-                assert result == {SUFFIX: 12}
+                assert result == {suffix: 12}
             req = httpx_mock.get_request()
             assert req is not None
             assert req.headers["Add-Padding"] == "true"
@@ -724,6 +725,57 @@ class TestAsyncHashMethods:
 
 
 class TestPasswordsCache:
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<html>Maintenance</html>",
+            f"{SUFFIX}:oops",
+            f"{SUFFIX}:5:extra\n",
+            "A" * 35 + ":7\nbroken",
+            "Z" * 35 + ":1",
+            "A" * 27 + ":7",
+        ],
+    )
+    def test_malformed_response_is_not_cached(
+        self, httpx_mock: HTTPXMock, body: str, is_async: bool
+    ) -> None:
+        cache = ResponseCache()
+        httpx_mock.add_response(text=body)
+        httpx_mock.add_response(text=f"{SUFFIX}:7\n", is_optional=True)
+
+        async def check() -> None:
+            async with AsyncPwnedPasswordsClient(cache=cache) as client:
+                with pytest.raises(HIBPError):
+                    await client.check_hash(SHA1_PASSWORD)
+                assert await client.check_hash(SHA1_PASSWORD) == 7
+
+        if is_async:
+            asyncio.run(check())
+        else:
+            with PwnedPasswordsClient(cache=cache) as client:
+                with pytest.raises(HIBPError):
+                    client.check_hash(SHA1_PASSWORD)
+                assert client.check_hash(SHA1_PASSWORD) == 7
+
+    def test_invalid_cached_range_is_refetched(self, httpx_mock: HTTPXMock) -> None:
+        cache = ResponseCache()
+        cache.set(f"pwnedpasswords:/range/{PREFIX}?mode=sha1", b"<html>Maintenance</html>")
+        httpx_mock.add_response(text=f"{SUFFIX}:7\n", is_optional=True)
+        with PwnedPasswordsClient(cache=cache) as client:
+            assert client.check_hash(SHA1_PASSWORD) == 7
+
+    def test_async_partial_match_is_usable_but_not_cached(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(text=f"bad row\n{SUFFIX}:5\n")
+        httpx_mock.add_response(text=f"{SUFFIX}:7\n", is_optional=True)
+
+        async def check() -> None:
+            async with AsyncPwnedPasswordsClient(cache=ResponseCache()) as client:
+                assert await client.check_hash(SHA1_PASSWORD) == 5
+                assert await client.check_hash(SHA1_PASSWORD) == 7
+
+        asyncio.run(check())
+
     def test_sync_cache_hit_skips_http_and_uses_expected_key(
         self, httpx_mock: HTTPXMock, tmp_path: Path
     ) -> None:
