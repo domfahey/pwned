@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -691,6 +692,7 @@ class TestResumeAndETags:
         if phase == "restore":
             notes.write_text("unrelated")
         original = os.replace
+        restore = offline_download_module._rename_without_replacement
         failed = False
         parked: Path
 
@@ -707,11 +709,15 @@ class TestResumeAndETags:
                     raise OSError("cannot publish")
                 if phase == "cleanup":
                     (parked / "notes").write_text("unrelated")
-            if failed and Path(src).name == "notes":
-                raise OSError("cannot restore notes")
             original(src, dst)
 
+        def recover(src: Path, dst: Path) -> None:
+            if failed and src.name == "notes":
+                raise OSError("cannot restore notes")
+            restore(src, dst)
+
         monkeypatch.setattr(os, "replace", replace)
+        monkeypatch.setattr(offline_download_module, "_rename_without_replacement", recover)
         httpx_mock.add_response(text="B" * 27 + ":2\n")
         with pytest.raises(OSError):
             asyncio.run(
@@ -791,6 +797,284 @@ class TestResumeAndETags:
         assert notes.read_text() == contents
         assert _load_index(index) == ({}, "sha1")
         assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.parametrize("ntlm", [False, True])
+    @pytest.mark.parametrize("filename", ["0000a.txt", "0000A.TXT"])
+    def test_in_place_refresh_cannot_overwrite_noncanonical_file(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, ntlm: bool, filename: str
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        index = target / DEFAULT_INDEX_FILENAME
+        index.write_text('{"mode":"sha1","etags":{}}')
+        other = target / filename
+        other.write_text("A" * (27 if ntlm else 35) + ":7\nnotes\n")
+        canonical = target / "0000A.txt"
+        if not canonical.exists() and filename.endswith(".TXT") and not ntlm:
+            # On a case-sensitive volume the unrelated uppercase extension is distinct.
+            httpx_mock.add_response(text="B" * 35 + ":2\n")
+            asyncio.run(download_offline_db(target, directory=True, start_prefix=10, end_prefix=11))
+            assert canonical.read_text() == "B" * 35 + ":2\n"
+            assert other.read_text() == "A" * 35 + ":7\nnotes\n"
+            return
+        before = {p.name: p.read_bytes() for p in target.iterdir()}
+        httpx_mock.add_response(text="B" * (27 if ntlm else 35) + ":2\n", is_optional=True)
+
+        with pytest.raises(ValueError):
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    ntlm=ntlm,
+                    overwrite=False,
+                    start_prefix=10,
+                    end_prefix=11,
+                )
+            )
+        assert {p.name: p.read_bytes() for p in target.iterdir()} == before
+        assert httpx_mock.get_requests() == []
+
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_in_place_refresh_of_valid_lowercase_alias(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, edit: bool
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        alias = target / "0000a.txt"
+        alias.write_text("A" * 35 + ":7\n")
+        canonical = target / "0000A.txt"
+        if not canonical.exists():
+            pytest.skip("Case-insensitive filesystem required")
+        # An unrelated noncanonical path outside the refresh must be left alone.
+        untouched = target / "0000b.txt"
+        untouched.write_text("other notes")
+
+        def get_range(_: httpx.Request) -> httpx.Response:
+            if edit:
+                alias.write_text("notes added during refresh")
+            return httpx.Response(200, text="B" * 35 + ":2\n")
+
+        httpx_mock.add_callback(get_range)
+        download = download_offline_db(target, directory=True, start_prefix=10, end_prefix=11)
+        if edit:
+            with pytest.raises(OSError, match="range changed during refresh"):
+                asyncio.run(download)
+            assert alias.read_text() == "notes added during refresh"
+        else:
+            asyncio.run(download)
+            assert canonical.read_text() == "B" * 35 + ":2\n"
+        assert untouched.read_text() == "other notes"
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_refresh_preserves_alias_created_during_the_request(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, existing: bool
+    ) -> None:
+        probe = tmp_path / "probe"
+        probe.mkdir()
+        if not (tmp_path / "PROBE").exists():
+            pytest.skip("Case-insensitive filesystem required")
+        target = tmp_path.resolve() / "ranges"
+        target.mkdir()
+        canonical = target / "0000A.txt"
+        if existing:
+            canonical.write_text("A" * 35 + ":7\n")
+        (target / DEFAULT_INDEX_FILENAME).write_text('{"mode":"sha1","etags":{}}')
+        alias = target / "0000a.txt"
+
+        def get_range(_: httpx.Request) -> httpx.Response:
+            canonical.unlink(missing_ok=True)
+            alias.write_text("notes created during the request")
+            return httpx.Response(200, text="B" * 35 + ":2\n")
+
+        httpx_mock.add_callback(get_range)
+        with pytest.raises(OSError):
+            asyncio.run(download_offline_db(target, directory=True, start_prefix=10, end_prefix=11))
+        assert alias.read_text() == "notes created during the request"
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_refresh_preserves_file_arriving_before_its_request(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, existing: bool
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        (target / DEFAULT_INDEX_FILENAME).write_text('{"mode":"sha1","etags":{}}')
+        canonical = target / "0000A.txt"
+        alias = target / "0000a.txt"
+        if existing:
+            canonical.write_text("A" * 35 + ":7\n")
+        arriving = alias if alias.exists() else canonical
+
+        def get_first_range(_: httpx.Request) -> httpx.Response:
+            canonical.unlink(missing_ok=True)
+            arriving.write_text("notes created by another writer")
+            return httpx.Response(200, text="B" * 35 + ":2\n")
+
+        httpx_mock.add_callback(get_first_range, url=f"{BASE_URL}/range/00009")
+        httpx_mock.add_response(
+            text="C" * 35 + ":3\n", url=f"{BASE_URL}/range/0000A", is_optional=True
+        )
+
+        with pytest.raises(OSError, match="Offline range changed during refresh"):
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    overwrite=False,
+                    concurrency=1,
+                    start_prefix=9,
+                    end_prefix=11,
+                )
+            )
+        assert arriving.read_text() == "notes created by another writer"
+        assert len(httpx_mock.get_requests()) == 1
+
+    @pytest.mark.parametrize("queued", [False, True])
+    def test_refresh_respects_removal_before_or_during_a_request(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, queued: bool
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        shard = target / "00001.txt"
+        shard.write_text("A" * 35 + ":7\n")
+        (target / DEFAULT_INDEX_FILENAME).write_text('{"mode":"sha1","etags":{"00001":"v1"}}')
+
+        def remove_shard(request: httpx.Request) -> httpx.Response:
+            shard.unlink()
+            if queued:
+                assert request.url.path.endswith("00000")
+                return httpx.Response(200, text="B" * 35 + ":2\n")
+            assert request.headers["If-None-Match"] == "v1"
+            return httpx.Response(304)
+
+        httpx_mock.add_callback(remove_shard)
+        with pytest.raises(OSError, match="during refresh"):
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    concurrency=1,
+                    start_prefix=0 if queued else 1,
+                    end_prefix=2,
+                )
+            )
+        assert not shard.exists()
+        assert len(httpx_mock.get_requests()) == 1
+
+    def test_refresh_refuses_a_directory_in_place_of_a_range(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        other = target / "00000.txt"
+        other.mkdir(parents=True)
+        with pytest.raises(OSError, match="regular file"):
+            asyncio.run(download_offline_db(target, directory=True, end_prefix=1))
+        assert other.is_dir()
+        assert httpx_mock.get_requests() == []
+
+    def test_refresh_publishes_new_shard_when_hard_links_are_unavailable(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if os.name == "nt":
+            pytest.skip("Windows uses exclusive rename directly")
+        target = tmp_path / "ranges"
+        attempts = 0
+
+        def unsupported_link(src: Path, dst: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise OSError(errno.ENOTSUP, "Hard links unsupported", dst)
+
+        monkeypatch.setattr(os, "link", unsupported_link)
+        httpx_mock.add_response(text="B" * 35 + ":2\n")
+        asyncio.run(download_offline_db(target, directory=True, end_prefix=1))
+        assert attempts == 1
+        assert (target / "00000.txt").read_text() == "B" * 35 + ":2\n"
+        assert list(target.glob("*.tmp")) == []
+
+    def test_new_shard_publication_uses_windows_exclusive_rename(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = tmp_path / "pending"
+        destination = tmp_path / "00000.txt"
+        source.write_text("B" * 35 + ":2\n")
+        monkeypatch.setattr(
+            offline_download_module, "os", SimpleNamespace(name="nt", rename=os.rename)
+        )
+        offline_download_module._publish_new_shard(source, destination)
+        assert destination.read_text() == "B" * 35 + ":2\n"
+        assert not source.exists()
+
+    def test_refresh_of_hardlinked_lowercase_aliases_avoids_per_file_directory_scans(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = tmp_path.resolve() / "ranges"
+        target.mkdir()
+        for filename in ("0000a.txt", "0000b.txt"):
+            source = target / filename
+            source.write_text("A" * 35 + ":7\n")
+            try:
+                os.link(source, tmp_path / filename)
+            except OSError:
+                pytest.skip("Hard links unavailable")
+        if not (target / "0000A.txt").exists():
+            pytest.skip("Case-insensitive filesystem required")
+        scans = 0
+        iterdir = Path.iterdir
+
+        def count_scans(path: Path) -> Iterator[Path]:
+            nonlocal scans
+            if path == target:
+                scans += 1
+            return iterdir(path)
+
+        monkeypatch.setattr(Path, "iterdir", count_scans)
+        httpx_mock.add_response(text="B" * 35 + ":2\n", is_reusable=True)
+        stats = asyncio.run(
+            download_offline_db(target, directory=True, start_prefix=10, end_prefix=12)
+        )
+        assert stats.prefixes_downloaded == 2
+        assert scans <= 1
+        assert (tmp_path / "0000a.txt").read_text() == "A" * 35 + ":7\n"
+
+    def test_refresh_rechecks_a_hardlinked_sibling_before_its_request(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        first = target / "00000.txt"
+        second = target / "00001.txt"
+        first.write_text("A" * 35 + ":7\n")
+        try:
+            os.link(first, second)
+        except OSError:
+            pytest.skip("Hard links unavailable")
+        httpx_mock.add_response(text="B" * 35 + ":2\n")
+
+        with pytest.raises(OSError, match="Offline range changed during refresh"):
+            asyncio.run(download_offline_db(target, directory=True, concurrency=1, end_prefix=2))
+        assert first.read_text() == "B" * 35 + ":2\n"
+        assert second.read_text() == "A" * 35 + ":7\n"
+        assert len(httpx_mock.get_requests()) == 1
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_in_place_refresh_rejects_case_distinct_legacy_spelling(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, existing: bool
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        alias = target / "0000a.txt"
+        alias.write_text("A" * 35 + ":7\n")
+        canonical = target / "0000A.txt"
+        if canonical.exists():
+            pytest.skip("Case-sensitive filesystem required")
+        if existing:
+            canonical.write_text("B" * 35 + ":2\n")
+        before = {p.name: p.read_bytes() for p in target.iterdir()}
+
+        with pytest.raises(ValueError, match="single canonical filename, 0000A.txt"):
+            asyncio.run(download_offline_db(target, directory=True, start_prefix=10, end_prefix=11))
+        assert {p.name: p.read_bytes() for p in target.iterdir()} == before
+        assert httpx_mock.get_requests() == []
 
     @pytest.mark.parametrize("ntlm", [True, False])
     def test_conversion_accepts_a_single_lowercase_range(
@@ -904,9 +1188,11 @@ class TestResumeAndETags:
         assert (target / "00000.txt").read_text() == "B" * 27 + ":2\n"
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX directory conversion")
-    @pytest.mark.parametrize("platform", ["darwin", "linux"])
+    @pytest.mark.parametrize(
+        ("platform", "fail_listing"), [("darwin", False), ("linux", False), ("linux", True)]
+    )
     def test_conversion_aborts_if_directory_attributes_cannot_be_copied(
-        self, tmp_path: Path, httpx_mock: HTTPXMock, platform: str
+        self, tmp_path: Path, httpx_mock: HTTPXMock, platform: str, fail_listing: bool
     ) -> None:
         target = tmp_path / "ranges"
         target.mkdir()
@@ -917,12 +1203,16 @@ class TestResumeAndETags:
             patch.object(offline_download_module, "sys", platform=platform),
             patch("ctypes.CDLL") as native,
             patch("ctypes.get_errno", return_value=errno.EPERM),
-            patch.object(os, "listxattr", create=True, return_value=["security.test", "user.tag"]),
+            patch.object(
+                os, "listxattr", create=True, return_value=["security.test", "user.tag"]
+            ) as listxattr,
             patch.object(os, "getxattr", create=True, return_value=b"keep"),
             patch.object(os, "setxattr", create=True, side_effect=PermissionError),
             pytest.raises(PermissionError),
         ):
             native.return_value.copyfile.return_value = -1
+            if fail_listing:
+                listxattr.side_effect = PermissionError
             asyncio.run(
                 download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
             )
@@ -1143,7 +1433,7 @@ class TestResumeAndETags:
             original(src, dst)
 
         monkeypatch.setattr(os, "replace", replace)
-        with pytest.raises(OSError, match="publication failed"):
+        with pytest.raises(OSError, match="publication failed") as caught:
             asyncio.run(
                 download_offline_db(
                     target,
@@ -1156,7 +1446,167 @@ class TestResumeAndETags:
                 )
             )
         assert {p.name: p.read_bytes() for p in target.iterdir()} == before
-        assert list(tmp_path.iterdir()) == [target]
+        if failure == "external-index":
+            (staging,) = tmp_path.glob(".pwned-convert-*")
+            assert (staging / "new").is_dir()
+            assert str(staging / "new") in str(caught.value)
+        else:
+            assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.parametrize("filename", ["00000.txt", "0000a.txt"], ids=["edit", "create"])
+    def test_external_index_failure_preserves_late_range_changes(
+        self,
+        tmp_path: Path,
+        httpx_mock: HTTPXMock,
+        monkeypatch: pytest.MonkeyPatch,
+        filename: str,
+    ) -> None:
+        target = tmp_path / "ranges"
+        httpx_mock.add_response(text="A" * 35 + ":7\n", is_reusable=True)
+        asyncio.run(download_offline_db(target, directory=True, end_prefix=2))
+        before = {path.name: path.read_bytes() for path in target.iterdir()}
+        external = tmp_path / "etags.json"
+        httpx_mock.add_response(text="B" * 27 + ":1\n", is_reusable=True)
+        replace = os.replace
+
+        def fail_index_after_late_write(source: str | Path, destination: str | Path) -> None:
+            if Path(destination) == external:
+                (target / filename).write_bytes(b"concurrent change")
+                raise OSError("external index publication failed")
+            replace(source, destination)
+
+        monkeypatch.setattr(os, "replace", fail_index_after_late_write)
+        with pytest.raises(OSError, match="external index publication failed") as caught:
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    ntlm=True,
+                    force=True,
+                    end_prefix=2,
+                    etag_cache_path=external,
+                )
+            )
+
+        assert {path.name: path.read_bytes() for path in target.iterdir()} == before
+        (staging,) = tmp_path.glob(".pwned-convert-*")
+        exposed = staging / "new"
+        assert (exposed / filename).read_bytes() == b"concurrent change"
+        assert str(exposed) in str(caught.value)
+        assert isinstance(caught.value.__cause__, OSError)
+        assert "external index publication failed" in str(caught.value.__cause__)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Needs a POSIX directory descriptor")
+    def test_rollback_preserves_a_concurrent_file_in_the_old_directory(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = tmp_path.resolve() / "ranges"
+        target.mkdir()
+        old_shard = "A" * 35 + ":7\n"
+        (target / "00000.txt").write_text(old_shard)
+        (target / "notes").write_text("original")
+        index = target.parent / "external.json"
+        index.write_text('{"mode":"sha1","etags":{}}')
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+        replace = os.replace
+        directory_fd = os.open(target, os.O_RDONLY)
+
+        def fail_index(src: str | Path, dst: str | Path) -> None:
+            if Path(dst) == index:
+                # An editor's cwd can still point at the parked directory.
+                fd = os.open("notes", os.O_CREAT | os.O_WRONLY | os.O_EXCL, dir_fd=directory_fd)
+                with os.fdopen(fd, "w") as handle:
+                    handle.write("concurrent edit")
+                raise OSError("cannot publish external index")
+            replace(src, dst)
+
+        try:
+            monkeypatch.setattr(os, "replace", fail_index)
+            with pytest.raises(OSError) as exc:
+                asyncio.run(
+                    download_offline_db(
+                        target,
+                        directory=True,
+                        ntlm=True,
+                        force=True,
+                        end_prefix=1,
+                        etag_cache_path=index,
+                    )
+                )
+        finally:
+            os.close(directory_fd)
+
+        assert {p.read_text() for p in tmp_path.rglob("notes")} == {"original", "concurrent edit"}
+        (recovery,) = tmp_path.glob(".pwned-convert-*")
+        assert str(recovery) in str(exc.value)
+        assert (recovery / "previous" / "00000.txt").read_text() == old_shard
+        assert _load_index(index) == ({}, "sha1")
+
+    @pytest.mark.parametrize("kind", ["directory", "dangling-symlink"])
+    def test_rollback_rename_does_not_replace_existing_entries(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        source = tmp_path / "source"
+        destination = tmp_path / "destination"
+        if kind == "directory":
+            source.mkdir()
+            (source / "notes").write_text("original")
+            destination.mkdir()
+        else:
+            try:
+                source.symlink_to("missing-source")
+                destination.symlink_to("missing-destination")
+            except OSError:
+                pytest.skip("Symbolic links unavailable")
+        original = destination.lstat()
+
+        with pytest.raises(FileExistsError):
+            offline_download_module._rename_without_replacement(source, destination)
+
+        assert os.path.samestat(original, destination.lstat())
+        if kind == "directory":
+            assert (source / "notes").read_text() == "original"
+        else:
+            assert source.readlink() == Path("missing-source")
+            assert destination.readlink() == Path("missing-destination")
+
+    def test_windows_rollback_uses_exclusive_rename(self, tmp_path: Path) -> None:
+        source, destination = tmp_path / "source", tmp_path / "destination"
+        with (
+            patch.object(offline_download_module, "sys", platform="win32"),
+            patch.object(os, "rename") as rename,
+        ):
+            offline_download_module._rename_without_replacement(source, destination)
+        rename.assert_called_once_with(source, destination)
+
+    def test_linux_rollback_rename_uses_exclusive_native_flag(self, tmp_path: Path) -> None:
+        source, destination = tmp_path / "source", tmp_path / "destination"
+        with (
+            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("ctypes.CDLL") as native,
+        ):
+            rename = native.return_value.renameat2
+            rename.return_value = 0
+            offline_download_module._rename_without_replacement(source, destination)
+        rename.assert_called_once_with(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
+
+    def test_unsupported_native_rollback_rename_reports_enotsup(self, tmp_path: Path) -> None:
+        source = tmp_path / "source"
+        destination = tmp_path / "destination"
+        source.write_text("source")
+        native = SimpleNamespace()
+
+        with (
+            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("ctypes.CDLL", return_value=native),
+            pytest.raises(OSError) as caught,
+        ):
+            offline_download_module._rename_without_replacement(source, destination)
+
+        assert caught.value.errno == errno.ENOTSUP
+        assert caught.value.filename == destination
+        assert source.read_text() == "source"
+        assert not destination.exists()
 
     def test_resume_empty_shard_is_mode_neutral(
         self, tmp_path: Path, httpx_mock: HTTPXMock

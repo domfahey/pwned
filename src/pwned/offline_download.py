@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -23,13 +24,17 @@ from pwned._parsers import _parse_range_response
 from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
-from pwned.offline import _CONVERSION_PREFIX, _detect_directory_mode
+from pwned.offline import _CONVERSION_PREFIX, _detect_directory_mode, _is_range_file
 from pwned.offline_index import _PREFIX_FILE_RE, _read_directory_mode
 from pwned.passwords import BASE_URL, _validated_range
 
 MAX_PREFIX_EXCLUSIVE = 0x100000
 DEFAULT_INDEX_FILENAME = ".pwned-index.json"
 ETAG_CHECKPOINT_INTERVAL = 32_768
+
+
+class _ExposedConversionRollbackError(OSError):
+    """A published replacement was rolled back, but its exposed tree needs preserving."""
 
 
 class DownloadStats(_HIBPBase):
@@ -101,8 +106,10 @@ def _retry_delay(attempt: int) -> float:
 
 
 @contextlib.contextmanager
-def _atomic_open(target: Path) -> Iterator[IO[str]]:
-    """Open a sibling temp file for writing and atomically replace `target` on success."""
+def _atomic_open(
+    target: Path, *, refresh: bool = False, original: os.stat_result | None = None
+) -> Iterator[IO[str]]:
+    """Write a sibling temp file and atomically publish it on success."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent,
@@ -113,11 +120,31 @@ def _atomic_open(target: Path) -> Iterator[IO[str]]:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             yield handle
-        os.replace(tmp_path, target)
+        if refresh and original is None:
+            _publish_new_shard(tmp_path, target)
+        else:
+            if original is not None:
+                _check_refresh_file(target, original)
+            os.replace(tmp_path, target)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _publish_new_shard(source: Path, destination: Path) -> None:
+    """Publish a new range without clobbering a file that appeared during download."""
+    if os.name == "nt":
+        os.rename(source, destination)
+        return
+    try:
+        os.link(source, destination)
+    except OSError as exc:
+        if exc.errno not in {errno.EPERM, errno.ENOSYS, errno.ENOTSUP}:
+            raise
+        _rename_without_replacement(source, destination)
+    else:
+        source.unlink()
 
 
 def _merge_shards(
@@ -282,18 +309,88 @@ def _discard_ranges(
     directory.rmdir()
 
 
-def _is_range_file(path: Path, suffix_length: int) -> bool:
-    """Require at least one record and validate every row of a noncanonical shard."""
-    found = False
+def _inspect_refresh_ranges(output: Path, prefixes: range, *, ntlm: bool) -> array[int]:
+    """Check selected noncanonical names before a refresh can replace their contents."""
+    # Keep one 64-bit fingerprint per selected prefix so queued workers also
+    # detect changes. Zero marks a path that was absent before the refresh.
+    fingerprints = array("q", [0]) * len(prefixes)
+    has_noncanonical = False
+    with os.scandir(output) as entries:
+        for entry in entries:
+            name = entry.name
+            if not _PREFIX_FILE_RE.fullmatch(name.lower()):
+                continue
+            prefix = int(name[:5], 16)
+            if prefix not in prefixes:
+                continue
+            if name == f"{prefix:05X}.txt":
+                # Windows DirEntry.stat() does not supply the inode or device.
+                original = (
+                    os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
+                )
+                fingerprints[prefix - prefixes.start] = _range_file_fingerprint(original)
+            else:
+                has_noncanonical = True
+    if not has_noncanonical:
+        return fingerprints
+
+    # A second pass handles hard links without enumerating the dump per alias.
+    # Only directories with selected noncanonical names reach this pass.
+    with os.scandir(output) as entries:
+        for entry in entries:
+            if not _PREFIX_FILE_RE.fullmatch(entry.name.lower()):
+                continue
+            prefix = int(entry.name[:5], 16)
+            canonical = f"{prefix:05X}.txt"
+            if prefix not in prefixes or entry.name == canonical:
+                continue
+            offset = prefix - prefixes.start
+            original = os.lstat(entry.path)
+            same_file = False
+            if not fingerprints[offset]:
+                with contextlib.suppress(FileNotFoundError):
+                    same_file = os.path.samestat(original, (output / canonical).lstat())
+            if not entry.name.endswith(".txt"):
+                if same_file:
+                    raise ValueError(
+                        f"Cannot replace unrecognized offline range file: {entry.path}"
+                    )
+                continue
+            if not same_file:
+                raise ValueError(
+                    f"Conflicting offline range spelling: {entry.path}. "
+                    f"Use a single canonical filename, {canonical}, before refreshing."
+                )
+            if not stat.S_ISREG(original.st_mode) or not _is_range_file(
+                Path(entry.path), 27 if ntlm else 35
+            ):
+                raise ValueError(f"Cannot replace unrecognized offline range file: {entry.path}")
+            fingerprints[offset] = _range_file_fingerprint(original)
+    return fingerprints
+
+
+def _range_file_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _range_file_fingerprint(info: os.stat_result) -> int:
+    return hash(_range_file_identity(info)) or 1
+
+
+def _check_refresh_file(shard: Path, original: os.stat_result) -> None:
     try:
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                if line.strip():
-                    _parse_range_response(line, suffix_length=suffix_length)
-                    found = True
-    except ValueError:
-        return False
-    return found
+        current = shard.lstat()
+    except FileNotFoundError as exc:
+        raise OSError(f"Offline range changed during refresh: {shard}") from exc
+    if _range_file_identity(original) != _range_file_identity(current):
+        raise OSError(f"Offline range changed during refresh: {shard}")
 
 
 @contextlib.contextmanager
@@ -334,13 +431,17 @@ def _stage_conversion(
 
     staging = Path(tempfile.mkdtemp(prefix=_CONVERSION_PREFIX, dir=output.parent))
     staged = staging / "new"
+    keep_staged = False
     try:
         yield staged
         _publish_conversion(staged, output, inspected, other_entries, index, etags, mode)
         _discard_ranges(staging / "previous", output, index, (original, old_suffix_length))
+    except _ExposedConversionRollbackError:
+        keep_staged = True
+        raise
     finally:
         # Preserve both trees if the filesystem refused a rollback.
-        if not (staging / "previous").exists():
+        if not keep_staged and not (staging / "previous").exists():
             if staged.exists():
                 _discard_ranges(staged, output, index)
             staging.rmdir()
@@ -373,6 +474,35 @@ def _copy_directory_metadata(source: Path, staged: Path) -> None:
     shutil.copymode(source, staged)
 
 
+def _rename_without_replacement(source: Path, destination: Path) -> None:
+    """Move an entry only if its destination is still absent."""
+    if sys.platform == "win32":
+        os.rename(source, destination)
+        return
+
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin" and (renamex := getattr(libc, "renamex_np", None)) is not None:
+        renamex.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        result = renamex(os.fsencode(source), os.fsencode(destination), 4)  # RENAME_EXCL
+    elif sys.platform == "linux" and (renameat := getattr(libc, "renameat2", None)) is not None:
+        renameat.argtypes = (
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        )
+        # AT_FDCWD with absolute paths, using RENAME_NOREPLACE.
+        result = renameat(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
+    else:
+        raise OSError(errno.ENOTSUP, "Exclusive rename is unavailable", destination)
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
 def _publish_conversion(
     staged: Path,
     output: Path,
@@ -396,8 +526,10 @@ def _publish_conversion(
             raise OSError(f"Name collides with an offline database file: {output / name}")
 
     _copy_directory_metadata(output, staged)
+    replacement = staged.stat()
     backup = staged.parent / "previous"
     moved = []
+    exposed = False
     # The old lock follows its inode. Lock the replacement and guard the gap
     # between renames, including a possible rollback.
     with _lock_directory(staged), _lock_directory_name(output):
@@ -414,16 +546,28 @@ def _publish_conversion(
                 moved.append(name)
             before_switch = backup.stat()
             staged.replace(output)
+            exposed = True
             if not local_index:
                 _save_etags(index, etags, mode=mode)
-        except BaseException:
+        except BaseException as publication_error:
             # Only restore the directory name once all unrelated entries are back.
-            # If recovery fails, the caller keeps both trees for manual recovery.
-            if not staged.exists():
-                output.replace(staged)
-            for name in moved:
-                (staged / name).replace(backup / name)
-            backup.replace(output)
+            try:
+                if not staged.exists():
+                    _check_directory(output, replacement)
+                    _rename_without_replacement(output, staged)
+                _check_directory(staged, replacement)
+                for name in moved:
+                    _rename_without_replacement(staged / name, backup / name)
+                _rename_without_replacement(backup, output)
+            except OSError as rollback_error:
+                raise OSError(
+                    f"{publication_error}. Offline conversion rollback failed "
+                    f"({rollback_error}); recovery files are at {staged.parent}"
+                ) from rollback_error
+            if exposed:
+                raise _ExposedConversionRollbackError(
+                    f"{publication_error}. Exposed conversion tree retained at {staged}"
+                ) from publication_error
             raise
     # Publication succeeded. Retain the old tree if any new files appeared in it.
     remaining = backup.stat()
@@ -525,7 +669,7 @@ async def _download_offline_db(
             if etag_cache_path is not None
             else output_path / DEFAULT_INDEX_FILENAME
         )
-        if any(output_path.iterdir()) and not resolved_index.exists() and not overwrite:
+        if not overwrite and not resolved_index.exists() and any(output_path.iterdir()):
             raise FileExistsError(
                 f"Output directory is not empty and has no saved index: {output_path} "
                 "(use --overwrite to replace)"
@@ -571,6 +715,9 @@ async def _download_offline_db(
     if converting and provided_output.is_symlink():
         raise OSError(f"Cannot replace a symlinked offline directory: {provided_output}")
 
+    prefixes = range(start_prefix, end_prefix)
+    refresh = directory and not converting
+    fingerprints = _inspect_refresh_ranges(output_path, prefixes, ntlm=ntlm) if refresh else None
     started = time.monotonic()
     work_dir = output_path.parent / f".{output_path.name}.part"
     if not directory and work_dir.exists():
@@ -625,11 +772,29 @@ async def _download_offline_db(
             shard_dir / f"{prefix}.txt" if directory else work_dir / prefix[:2] / f"{prefix}.txt"
         )
 
-        if resume and not force and shard_path.exists() and index_path is None:
+        use_cache = resume and not force
+        original = None
+        if fingerprints is not None:
+            expected = fingerprints[prefix_int - start_prefix]
+            try:
+                original = shard_path.lstat()
+            except FileNotFoundError:
+                if expected:
+                    raise OSError(f"Offline range removed during refresh: {shard_path}") from None
+            else:
+                if expected != _range_file_fingerprint(original):
+                    raise OSError(f"Offline range changed during refresh: {shard_path}")
+                if not stat.S_ISREG(original.st_mode):
+                    raise OSError(f"Offline destination must be a regular file: {shard_path}")
+            shard_exists = original is not None
+        else:
+            shard_exists = use_cache and shard_path.exists()
+
+        if use_cache and shard_exists and index_path is None:
             prefixes_cached += 1
         else:
             headers: dict[str, str] = {}
-            if resume and not force and shard_path.exists():
+            if use_cache and shard_exists:
                 cached_etag = etags.get(prefix)
                 if cached_etag is not None:
                     headers["If-None-Match"] = cached_etag
@@ -650,6 +815,8 @@ async def _download_offline_db(
                     raise HIBPError(f"Request failed for prefix {prefix}: {exc}") from exc
 
                 if resp.status_code == 304 and "If-None-Match" in headers:
+                    if original is not None:
+                        _check_refresh_file(shard_path, original)
                     prefixes_cached += 1
                     break
                 if resp.status_code == 429 or resp.status_code >= 500:
@@ -663,7 +830,7 @@ async def _download_offline_db(
 
                 counts = _validated_range(resp.text, ntlm=ntlm)
                 _check_directory(output_path, opened)
-                with _atomic_open(shard_path) as handle:
+                with _atomic_open(shard_path, refresh=refresh, original=original) as handle:
                     handle.write(resp.text)
                 if directory:
                     hashes_written += len(counts)
@@ -684,7 +851,7 @@ async def _download_offline_db(
         if on_progress is not None:
             on_progress(completed, total_prefixes)
 
-    prefix_iter = iter(range(start_prefix, end_prefix))
+    prefix_iter = iter(prefixes)
 
     async def _worker() -> None:
         for prefix_int in prefix_iter:
@@ -705,7 +872,7 @@ async def _download_offline_db(
     try:
         if converting and dir_index is not None:
             with _stage_conversion(
-                output_path, range(start_prefix, end_prefix), dir_index, etags, requested_mode
+                output_path, prefixes, dir_index, etags, requested_mode
             ) as shard_dir:
                 await _download()
                 _check_directory(output_path, opened)

@@ -579,6 +579,101 @@ def test_account_baseline_follows_scope_when_siblings_change(tmp_path: Path) -> 
     assert counts == [1, 0, 0, 1]
 
 
+def test_complete_check_rearms_only_missing_breaches_for_that_email(tmp_path: Path) -> None:
+    full = MonitorAccountTarget(email="ALICE@example.com")
+    first = MonitorAccountTarget(email=full.email.lower(), verified_only=True)
+    second = first.model_copy(update={"verified_only": False, "include_unverified": False})
+    other = first.model_copy(update={"email": "bob@example.com"})
+    kept = Breach(Name="StillPresent", IsVerified=True)
+    returned = Breach(Name="Returning", IsVerified=True)
+    both = SearchResult(breaches=[kept, returned])
+    client = Mock(spec=HIBPClient)
+    filtered = MonitorConfig(baseline_dir=tmp_path, accounts=[first, second, other])
+    unfiltered = MonitorConfig(baseline_dir=tmp_path, accounts=[full])
+    client.search_account.return_value = both
+    assert run_monitor(filtered, client, save_baselines=True).new_exposures == 6
+
+    # A partial check, an unsaved run and a failed full lookup cannot retire other scopes.
+    client.search_account.return_value = SearchResult()
+    partial = full.model_copy(update={"domain": "elsewhere.test"})
+    run_monitor(
+        MonitorConfig(baseline_dir=tmp_path, accounts=[partial]), client, save_baselines=True
+    )
+    run_monitor(unfiltered, client)
+    client.search_account.side_effect = HIBPError("unavailable")
+    run_monitor(unfiltered, client, save_baselines=True)
+    client.search_account.side_effect = None
+    client.search_account.return_value = both
+    assert run_monitor(filtered, client).new_exposures == 0
+
+    client.search_account.return_value = SearchResult(breaches=[kept])
+    run_monitor(unfiltered, client, save_baselines=True)
+    client.search_account.return_value = both
+    for save in (False, True):
+        report = run_monitor(filtered, client, save_baselines=save)
+        assert [account.new_breaches for account in report.accounts] == [
+            ["Returning"],
+            ["Returning"],
+            [],
+        ]
+    assert run_monitor(filtered, client).new_exposures == 0
+
+
+@pytest.mark.parametrize("full_first", [True, False])
+def test_same_run_observation_survives_an_empty_full_check(
+    tmp_path: Path, full_first: bool
+) -> None:
+    full = MonitorAccountTarget(email="alice@example.com")
+    narrow = full.model_copy(update={"domain": "one.test"})
+    other = full.model_copy(update={"include_unverified": False})
+    saved = MonitorConfig(
+        baseline_dir=tmp_path, db_path=tmp_path / "history.db", accounts=[narrow, other]
+    )
+    found = SearchResult(breaches=[Breach(Name="Demo")])
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = found
+    assert run_monitor(saved, client, save_baselines=True).new_exposures == 2
+    targets = [full, narrow] if full_first else [narrow, full]
+    client.search_account.side_effect = [SearchResult() if t == full else found for t in targets]
+    mixed = saved.model_copy(update={"accounts": targets})
+    report = run_monitor(mixed, client, save_baselines=True)
+    assert report.new_exposures == report.resolved_exposures == 0
+    client.search_account.side_effect = None
+    # The inactive filter also stays current when any sibling still saw Demo.
+    report = run_monitor(saved, client)
+    assert report.history_summary is not None
+    assert report.new_exposures == report.history_summary.new_in_latest_run == 0
+
+
+def test_failed_filter_does_not_prevent_a_complete_check_from_resolving_a_breach(
+    tmp_path: Path,
+) -> None:
+    full = MonitorAccountTarget(email="alice@example.com")
+    narrow = full.model_copy(update={"domain": "one.test"})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[narrow])
+    mixed = config.model_copy(update={"accounts": [full, narrow]})
+    client = Mock(spec=HIBPClient)
+    found = SearchResult(breaches=[Breach(Name="Demo")])
+    client.search_account.side_effect = [found, SearchResult(), HIBPError("offline"), found]
+    run_monitor(config, client, save_baselines=True)
+    assert run_monitor(mixed, client, save_baselines=True).accounts[1].status == "error"
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 1
+
+
+def test_invalid_full_check_cannot_silently_hide_filtered_alerts(tmp_path: Path) -> None:
+    full = MonitorAccountTarget(email="alice@example.com")
+    narrow = full.model_copy(update={"domain": "one.test"})
+    scope = full.model_dump_json(exclude={"truncate", "include_stealer_logs"})
+    path = tmp_path / f"account_{_account_hash(full.email)}_{_account_hash(scope)}.json"
+    save_baseline(path, {"breaches": [], "full_check": "abc", "active_breaches": [1]})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[narrow])
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    with pytest.raises(BaselineError, match="Invalid active breaches"):
+        run_monitor(config, client, save_baselines=True)
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_only_breaches_follow_account_filters(tmp_path: Path) -> None:
     first = MonitorAccountTarget(
         email="alice@example.com", domain="one.example", include_stealer_logs=True
@@ -974,6 +1069,67 @@ def test_late_baseline_publication_failure_restores_files_and_history(
     assert list(baseline_dir.iterdir()) == paths[:1]
     assert paths[0].read_bytes() == original
     assert run_monitor(config, client, save_baselines=True).new_exposures == 5
+
+
+@pytest.mark.parametrize("failure", ["restore", "both", "interrupt"])
+def test_failed_baseline_restore_preserves_recovery_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    baseline_dir = tmp_path / "baselines"
+    db_path = tmp_path / "history.db"
+    domains = ["first.example", "second.example", "third.example"]
+    paths = [baseline_dir / f"domain_{_domain_hash(domain)}.json" for domain in domains]
+    save_baseline(paths[0], {"breaches": {"ops": ["Old"]}, "stealer_logs": {}})
+    original = paths[0].read_bytes()
+    config = MonitorConfig(
+        baseline_dir=baseline_dir,
+        db_path=db_path,
+        domains=[MonitorDomainTarget(domain=domain) for domain in domains],
+    )
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["New"]}
+    replace = os.replace
+    unlink = Path.unlink
+
+    def fail_publish_and_restore(source: Path, destination: Path) -> None:
+        if destination == paths[2]:
+            raise OSError("baseline publication failed")
+        if source.parent.name == "previous" and destination == paths[0]:
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+            raise PermissionError("baseline restore failed")
+        replace(source, destination)
+
+    def remove_new(path: Path, *, missing_ok: bool = False) -> None:
+        if failure == "both" and path == paths[1]:
+            raise PermissionError("new baseline removal failed")
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_publish_and_restore)
+        patch.setattr(Path, "unlink", remove_new)
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else OSError) as caught:
+            run_monitor(config, client, save_baselines=True)
+
+    recovery_paths = list(baseline_dir.glob(".monitor-recovery-*"))
+    assert len(recovery_paths) == 1
+    recovery_path = recovery_paths[0]
+    if failure != "interrupt":
+        assert str(recovery_path) in str(caught.value)
+        assert "baseline publication failed" in str(caught.value)
+        assert "baseline restore failed" in str(caught.value)
+        assert str(paths[0]) in str(caught.value)
+        assert isinstance(caught.value.__cause__, OSError)
+    assert (recovery_path / "previous" / paths[0].name).read_bytes() == original
+    if os.name != "nt":
+        assert recovery_path.stat().st_mode & 0o077 == 0
+    if failure == "both":
+        assert "new baseline removal failed" in str(caught.value)
+        assert str(paths[1]) in str(caught.value)
+    assert paths[1].exists() == (failure == "both")
+    assert not paths[2].exists()
+    with ExposureHistoryStore(db_path) as store:
+        assert store.get_trend_summary().total_runs == 0
 
 
 @pytest.mark.parametrize("previously_present", [True, False])

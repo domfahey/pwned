@@ -13,14 +13,16 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 from typing import Any, Literal
+from uuid import uuid4
 
 import httpx
 from pydantic import Field, field_validator
 
 from pwned.baseline import (
     BaselineError,
+    _breach_names,
     diff_domain_breaches,
     diff_search_result,
     load_baseline,
@@ -376,19 +378,44 @@ def _legacy_account_values(
     return previous
 
 
+def _account_breach_path(directory: Path, target: MonitorAccountTarget) -> Path:
+    scope = target.model_dump_json(exclude={"truncate", "include_stealer_logs"})
+    return directory / f"account_{_baseline_digest(target.email)}_{_baseline_digest(scope)}.json"
+
+
 def _account_baselines(
     directory: Path, target: MonitorAccountTarget
 ) -> dict[str, tuple[Path, _BaselineVersion]]:
     """Capture destination versions before a slow request can be overtaken."""
     prefix = f"account_{_baseline_digest(target.email)}_"
-    scope = target.model_dump_json(exclude={"truncate", "include_stealer_logs"})
     paths = {
-        "breaches": directory / f"{prefix}{_baseline_digest(scope)}.json",
+        "breaches": _account_breach_path(directory, target),
         "pastes": directory / f"{prefix}pastes.json",
     }
     if target.include_stealer_logs:
         paths["stealer_logs"] = directory / f"{prefix}stealer_logs.json"
     return {field: (path, _baseline_version(path)) for field, path in paths.items()}
+
+
+def _mark_full_checks(
+    directory: Path,
+    snapshots: _PendingBaselines,
+    targets_by_email: dict[str, list[MonitorAccountTarget]],
+) -> None:
+    """A complete check resolves only names absent from all successful checks of that email."""
+    for email, targets in targets_by_email.items():
+        full = snapshots.get(_account_breach_path(directory, MonitorAccountTarget(email=email)))
+        if full is None:
+            continue
+        # A run ID keeps file-only monitoring independent of timestamp precision and target order.
+        check_id = uuid4().hex
+        active: set[str] = set()
+        for target in targets:
+            snapshot = snapshots.get(_account_breach_path(directory, target))
+            if snapshot is not None:
+                snapshot[1]["full_check"] = check_id
+                active.update(_breach_names(snapshot[1]["breaches"]))
+        full[1]["active_breaches"] = sorted(active)
 
 
 def _diff_account(
@@ -401,6 +428,7 @@ def _diff_account(
 ) -> SearchResult:
     previous: dict[str, Any] = {}
     seen: dict[str, list[Any]] = {}
+    last_full_check = None
     for field, (path, initial) in baselines.items():
         if field == "stealer_logs" and result.stealer_logs is None:
             continue
@@ -408,11 +436,28 @@ def _diff_account(
         version, earlier = snapshots.setdefault(path, (initial, {field: []}))
         seen[field] = earlier[field]
         if version is not None:
-            previous[field] = _load_account_snapshot(path).get(field)
+            saved = _load_account_snapshot(path)
+            previous[field] = saved.get(field)
+            if field == "breaches":
+                last_full_check = saved.get("full_check")
 
     missing = seen.keys() - previous.keys()
     if missing:
         previous.update(_legacy_account_values(directory, target, missing, siblings))
+
+    # Consult the last committed full check, never a partial result from this run.
+    breach_path = baselines["breaches"][0]
+    full_path = _account_breach_path(directory, MonitorAccountTarget(email=target.email))
+    if breach_path != full_path and full_path.is_file():
+        full = _load_account_snapshot(full_path)
+        check_id = full.get("full_check")
+        snapshots[breach_path][1]["full_check"] = check_id
+        if check_id and check_id != last_full_check:
+            active = full.get("active_breaches")
+            if not isinstance(active, list) or not all(isinstance(name, str) for name in active):
+                raise BaselineError(f"Invalid active breaches in {full_path}")
+            known = _breach_names(previous.get("breaches") or [])
+            previous["breaches"] = [{"Name": name} for name in known.intersection(active)]
 
     # Keep the union seen by sibling targets, even if their responses differ.
     unseen = diff_search_result(result, seen)
@@ -460,12 +505,11 @@ def _lock_baseline_directory(directory: Path) -> Iterator[None]:
 def _stage_baselines(pending: _PendingBaselines) -> Iterator[Callable[[], None]]:
     baseline_dir = next(iter(pending)).parent
     baseline_dir.mkdir(parents=True, exist_ok=True)
-    with (
-        TemporaryDirectory(dir=baseline_dir, prefix=".monitor-") as directory,
-        ExitStack() as locks,
-    ):
-        staged = Path(directory)
-        backup_dir = staged / "previous"
+    staged = Path(mkdtemp(dir=baseline_dir, prefix=".monitor-recovery-"))
+    backup_dir = staged / "previous"
+    published: list[Path] = []
+    keep_staged = False
+    try:
         backup_dir.mkdir()
         _check_baseline_versions(pending)
         for path, (version, snapshot) in pending.items():
@@ -473,21 +517,43 @@ def _stage_baselines(pending: _PendingBaselines) -> Iterator[Callable[[], None]]
                 shutil.copy2(path, backup_dir / path.name, follow_symlinks=False)
             save_baseline(staged / path.name, snapshot)
 
-        with ExitStack() as rollback:
+        # Hold the lock through the SQLite commit and any rollback it triggers.
+        with ExitStack() as locks:
 
             def publish() -> None:
-                # Another run may have committed since staging, even with a shared history DB.
                 locks.enter_context(_lock_baseline_directory(baseline_dir))
                 _check_baseline_versions(pending)
-                for path, (version, _) in pending.items():
+                for path in pending:
                     os.replace(staged / path.name, path)
-                    if version is not None:
-                        rollback.callback(os.replace, backup_dir / path.name, path)
-                    else:
-                        rollback.callback(path.unlink, missing_ok=True)
+                    published.append(path)
 
-            yield publish
-            rollback.pop_all()
+            try:
+                yield publish
+            except BaseException as error:
+                # Even a second interruption during recovery must leave backups intact.
+                keep_staged = True
+                failures: list[str] = []
+                for path in reversed(published):
+                    remove = pending[path][0] is None
+                    try:
+                        if remove:
+                            path.unlink(missing_ok=True)
+                        else:
+                            os.replace(backup_dir / path.name, path)
+                    except OSError as failure:
+                        action = "remove" if remove else "restore"
+                        failures.append(f"{action} {path} ({failure})")
+                if failures:
+                    raise OSError(
+                        f"Monitor publication failed ({error}). "
+                        f"Rollback could not {', '.join(failures)}. "
+                        f"Recovery data retained at {staged}"
+                    ) from error
+                keep_staged = False
+                raise
+    finally:
+        if not keep_staged:
+            shutil.rmtree(staged)
 
 
 def _apply_account_filters(result: SearchResult, target: MonitorAccountTarget) -> SearchResult:
@@ -832,6 +898,9 @@ def run_monitor(
             checked_targets.append(("account", account_target.email))
             reconcile_scopes.extend(_account_reconcile_scopes(account_target))
             observed_exposures.extend(acc_observed)
+
+    if save_baselines and config.baseline_dir is not None:
+        _mark_full_checks(config.baseline_dir, account_snapshots, targets_by_email)
 
     effective_precheck = config.smart_precheck or smart_precheck_override
     current_marker: dict[str, str | None] | None = None

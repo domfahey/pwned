@@ -89,6 +89,58 @@ def test_monitor_keeps_account_scopes_separate(cli_runner: CliRunner, api: HTTPX
         assert json.loads(result.stdout)["new_exposures"] == expected
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "verified_only = true",
+        'domain = "one.test"',
+        "include_unverified = false",
+        'data_class = "Passwords"',
+        'since = "2025-01-01"',
+        "exclude_retired = true",
+    ],
+)
+def test_monitor_alerts_when_a_resolved_breach_returns_under_a_filter(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, setting: str
+) -> None:
+    httpx_mock.add_response(method="POST", status_code=200, is_reusable=True)
+    args = [
+        "monitor",
+        "--save-baselines",
+        "--json",
+        "--fail-if-pwned",
+        "--notify-webhook",
+        "https://hooks.example.test/events",
+    ]
+    breach = {
+        "Name": "Demo",
+        "Domain": "one.test",
+        "IsVerified": True,
+        "DataClasses": ["Passwords"],
+        "BreachDate": "2026-01-01",
+    }
+    for scope, present, alert in [
+        (setting, True, True),
+        ("", False, False),
+        (setting, True, True),
+        (setting, True, False),
+    ]:
+        Path("pwned.toml").write_text(
+            '[monitor]\nbaseline_dir = "snapshots"\ndb = "history.db"\n'
+            f'[[accounts]]\nemail = "{EMAIL}"\n{scope}\n'
+        )
+        httpx_mock.add_response(method="GET", json=[breach] if present else [])
+        httpx_mock.add_response(method="GET", json=[])
+        result = cli_runner.invoke(cli, args)
+        report = json.loads(result.stdout)
+        assert report["history_summary"]["new_in_latest_run"] == int(alert)
+        assert report["resolved_exposures"] == int(not present)
+        assert report["accounts"][0]["new_breaches"] == (["Demo"] if alert else [])
+        assert result.exit_code == (8 if alert else 0)
+        assert report["webhook_sent"] is alert
+    assert len(httpx_mock.get_requests(method="POST")) == 2
+
+
 @pytest.mark.parametrize("category", ["breach", "paste"])
 @pytest.mark.parametrize("resolved", [True, False], ids=["returning", "unchanged"])
 def test_monitor_toggling_logs_keeps_breach_and_paste_history(

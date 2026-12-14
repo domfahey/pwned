@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import warnings
 from collections import Counter
@@ -16,6 +17,86 @@ from pwned.models import NonNegativeInt, _HIBPBase
 
 ExposureTargetType = Literal["account", "domain"]
 ExposureCategory = Literal["breach", "paste", "stealer_log", "alias_breach", "alias_stealer_log"]
+
+_NEEDS_TARGET_CHANGE_REPAIR = """
+    SELECT r.id FROM monitor_runs AS r
+    LEFT JOIN latest_target_changes AS c ON c.run_id = r.id
+    WHERE r.id = COALESCE(?, (SELECT MAX(id) FROM monitor_runs))
+    GROUP BY r.id
+    HAVING (COUNT(c.run_id) = 0 AND r.new_exposures + r.resolved_exposures > 0)
+        OR SUM(c.new_count) > r.new_exposures
+        OR SUM(c.resolved_count) > r.resolved_exposures
+        OR MAX(
+            (c.new_count IS NULL OR c.resolved_count IS NULL) AND (
+                (c.target_type = 'account' AND r.accounts_checked = 0 AND r.domains_checked > 0)
+                OR (c.target_type = 'domain' AND r.domains_checked = 0 AND r.accounts_checked > 0)
+            )
+        )
+"""
+
+# Older databases have no run IDs on exposures. A repeat sighting cannot be a
+# new activation unless the exposure was resolved first. Keep ambiguous counts
+# NULL when several runs share the latest timestamp. Both checked counts may
+# be zero for callers that did not supply them.
+_LEGACY_TARGET_CHANGES = """
+    WITH latest AS (
+        SELECT r.*,
+               EXISTS (
+                   SELECT 1
+                   FROM monitor_runs AS prior
+                   WHERE prior.id < r.id
+                     AND prior.resolved_exposures > 0
+                     AND prior.id > (
+                         SELECT MIN(first_run.id)
+                         FROM monitor_runs AS first_run
+                         WHERE first_run.recorded_at = r.recorded_at
+                     )
+               ) AS can_reactivate
+        FROM monitor_runs AS r
+        WHERE r.id = ?
+    ), candidates AS (
+        SELECT e.target_type, e.target,
+               COUNT(*) - COUNT(e.resolved_at) AS opened,
+               COUNT(e.resolved_at) AS closed
+        FROM exposures AS e JOIN latest AS l
+          ON COALESCE(e.resolved_at, e.activated_at) = l.recorded_at
+        WHERE NOT (
+            (e.target_type = 'account' AND l.accounts_checked = 0 AND l.domains_checked > 0)
+            OR (e.target_type = 'domain' AND l.domains_checked = 0 AND l.accounts_checked > 0)
+        )
+          AND ((e.resolved_at IS NOT NULL AND l.resolved_exposures > 0)
+               OR (e.resolved_at IS NULL AND e.last_seen_at = l.recorded_at
+                   AND l.new_exposures > 0 AND (
+                       e.times_seen = 1 OR e.first_seen_at != e.activated_at
+                       OR l.can_reactivate
+                   )))
+        GROUP BY e.target_type, e.target
+    )
+    SELECT l.id AS run_id, c.target_type, c.target,
+           CASE WHEN c.opened = 0 OR SUM(c.opened) OVER ()
+                     IN (c.opened, l.new_exposures)
+                THEN MIN(c.opened, l.new_exposures) END AS new_count,
+           CASE WHEN c.closed = 0 OR SUM(c.closed) OVER ()
+                     IN (c.closed, l.resolved_exposures)
+                THEN MIN(c.closed, l.resolved_exposures) END AS resolved_count
+    FROM candidates AS c CROSS JOIN latest AS l
+"""
+
+_SCOPED_COUNTS = """
+    SELECT COALESCE(SUM(new_count), 0) AS new_count,
+           COALESCE(SUM(resolved_count), 0) AS resolved_count,
+           COUNT(*) != COUNT(new_count) OR COUNT(*) != COUNT(resolved_count) AS ambiguous
+    FROM target_changes
+    WHERE (? IS NULL OR target_type = ?)
+      AND (? IS NULL OR target = ?)
+"""
+_STORED_TARGET_CHANGES = """
+    SELECT target_type, target, new_count, resolved_count
+    FROM latest_target_changes
+    WHERE run_id = ?
+"""
+_STORED_SCOPED_COUNTS = "WITH target_changes AS (" + _STORED_TARGET_CHANGES + ")" + _SCOPED_COUNTS
+_LEGACY_SCOPED_COUNTS = "WITH target_changes AS (" + _LEGACY_TARGET_CHANGES + ")" + _SCOPED_COUNTS
 
 
 class ExposureRecord(_HIBPBase):
@@ -60,6 +141,30 @@ def _format_timestamp(timestamp: datetime | None) -> str:
     return timestamp.astimezone(UTC).isoformat()
 
 
+def _checkpointed_read_only_path(db_path: Path) -> Path | None:
+    """Check whether a read-only database can be opened without WAL locking."""
+    try:
+        path = db_path.resolve(strict=True)
+        if os.access(path, os.W_OK) or os.access(path.parent, os.W_OK):
+            return None
+        # Another process may have write access when mode bits allow it.
+        if (path.stat().st_mode | path.parent.stat().st_mode) & 0o222 and (
+            not hasattr(os, "statvfs") or not os.statvfs(path).f_flag & os.ST_RDONLY
+        ):
+            return None
+        # Immutable SQLite opens skip recovery. Refuse to bypass any existing
+        # sidecar, including symlinks and files we cannot inspect.
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                path.with_name(path.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            return None
+    except OSError:
+        return None
+    return path
+
+
 class ExposureHistoryStore:
     """SQLite-backed store tracking exposure discovery, persistence, and remediation."""
 
@@ -68,6 +173,7 @@ class ExposureHistoryStore:
         self._db_path = db_path
         self._conn = sqlite3.connect(str(db_path))
         self._conn.row_factory = sqlite3.Row
+        self._read_only = False
         try:
             self._initialize()
         except sqlite3.Error:
@@ -75,6 +181,34 @@ class ExposureHistoryStore:
             raise
 
     def _initialize(self) -> None:
+        try:
+            self._initialize_writable()
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_READONLY:
+                raise
+            self._initialize_read_only()
+
+    def _initialize_read_only(self) -> None:
+        # A read-only store must already have the original history tables.
+        probe = "SELECT 1 FROM monitor_runs CROSS JOIN exposures LIMIT 0"
+        try:
+            self._conn.execute(probe)
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", 0) not in (
+                sqlite3.SQLITE_READONLY_DIRECTORY,
+                sqlite3.SQLITE_READONLY_CANTLOCK,
+            ):
+                raise
+            path = _checkpointed_read_only_path(self._db_path)
+            if path is None:
+                raise
+            self._conn.close()
+            self._conn = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute(probe)
+        self._read_only = True
+
+    def _initialize_writable(self) -> None:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         with self._conn:
             self._conn.execute(
@@ -114,75 +248,26 @@ class ExposureHistoryStore:
                 )
                 """
             )
-            # Seed legacy databases and repair only counts inflated by an
-            # earlier migration. Preserve exact changes recorded by newer runs.
-            needs_repair = """
-                SELECT r.id FROM monitor_runs AS r
-                LEFT JOIN latest_target_changes AS c ON c.run_id = r.id
-                WHERE r.id = (SELECT MAX(id) FROM monitor_runs)
-                GROUP BY r.id
-                HAVING (COUNT(c.run_id) = 0 AND r.new_exposures + r.resolved_exposures > 0)
-                    OR SUM(c.new_count) > r.new_exposures
-                    OR SUM(c.resolved_count) > r.resolved_exposures
-                """
-            if self._conn.execute(needs_repair).fetchone() is None:
+            # Repair missing, inflated, or newly attributable legacy counts.
+            # Preserve exact changes recorded by newer runs.
+            if self._conn.execute(_NEEDS_TARGET_CHANGE_REPAIR, (None,)).fetchone() is None:
                 return
             # Leave normal opens read-only. Another monitor may have committed
             # an exact snapshot while we were waiting for the write lock.
             self._conn.execute("BEGIN IMMEDIATE")
-            legacy_run = self._conn.execute(needs_repair).fetchone()
+            legacy_run = self._conn.execute(_NEEDS_TARGET_CHANGE_REPAIR, (None,)).fetchone()
             if legacy_run is None:
                 return
             self._conn.execute(
                 "DELETE FROM latest_target_changes WHERE run_id = ?", (legacy_run[0],)
             )
-            # Older databases have no run IDs on exposures. A repeat sighting
-            # cannot be a new activation unless the exposure was resolved first.
-            # Keep ambiguous target counts NULL rather than duplicating changes
-            # across targets when several runs share the latest timestamp.
             self._conn.execute(
                 """
                 INSERT INTO latest_target_changes
                     (run_id, target_type, target, new_count, resolved_count)
-                WITH latest AS (
-                    SELECT r.*,
-                           EXISTS (
-                               SELECT 1
-                               FROM monitor_runs AS prior
-                               WHERE prior.id < r.id
-                                 AND prior.resolved_exposures > 0
-                                 AND prior.id > (
-                                     SELECT MIN(first_run.id)
-                                     FROM monitor_runs AS first_run
-                                     WHERE first_run.recorded_at = r.recorded_at
-                                 )
-                           ) AS can_reactivate
-                    FROM monitor_runs AS r
-                    ORDER BY r.id DESC
-                    LIMIT 1
-                ), candidates AS (
-                    SELECT e.target_type, e.target,
-                           COUNT(*) - COUNT(e.resolved_at) AS opened,
-                           COUNT(e.resolved_at) AS closed
-                    FROM exposures AS e JOIN latest AS l
-                      ON COALESCE(e.resolved_at, e.activated_at) = l.recorded_at
-                    WHERE (e.resolved_at IS NOT NULL AND l.resolved_exposures > 0)
-                       OR (e.resolved_at IS NULL AND e.last_seen_at = l.recorded_at
-                           AND l.new_exposures > 0 AND (
-                               e.times_seen = 1 OR e.first_seen_at != e.activated_at
-                               OR l.can_reactivate
-                       ))
-                    GROUP BY e.target_type, e.target
-                )
-                SELECT l.id AS run_id, c.target_type, c.target,
-                       CASE WHEN c.opened = 0 OR SUM(c.opened) OVER ()
-                                 IN (c.opened, l.new_exposures)
-                            THEN MIN(c.opened, l.new_exposures) END AS new_count,
-                       CASE WHEN c.closed = 0 OR SUM(c.closed) OVER ()
-                                 IN (c.closed, l.resolved_exposures)
-                            THEN MIN(c.closed, l.resolved_exposures) END AS resolved_count
-                FROM candidates AS c CROSS JOIN latest AS l
                 """
+                + _LEGACY_TARGET_CHANGES,
+                (legacy_run[0],),
             )
 
     def __enter__(self) -> ExposureHistoryStore:
@@ -512,17 +597,22 @@ class ExposureHistoryStore:
             new_in_latest_run = int(latest_row["new_exposures"])
             resolved_in_latest_run = int(latest_row["resolved_exposures"])
         else:
+            query = _STORED_SCOPED_COUNTS
+            if self._read_only:
+                changes_table = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'latest_target_changes'"
+                ).fetchone()
+                if (
+                    changes_table is None
+                    or self._conn.execute(
+                        _NEEDS_TARGET_CHANGE_REPAIR, (latest_row["id"],)
+                    ).fetchone()
+                    is not None
+                ):
+                    query = _LEGACY_SCOPED_COUNTS
             latest_filtered_row = self._conn.execute(
-                """
-                SELECT COALESCE(SUM(new_count), 0) AS new_count,
-                       COALESCE(SUM(resolved_count), 0) AS resolved_count,
-                       COUNT(*) != COUNT(new_count) OR COUNT(*) != COUNT(resolved_count)
-                           AS ambiguous
-                FROM latest_target_changes
-                WHERE run_id = ?
-                  AND (? IS NULL OR target_type = ?)
-                  AND (? IS NULL OR target = ?)
-                """,
+                query,
                 (latest_row["id"], target_type, target_type, target_norm, target_norm),
             ).fetchone()
             if latest_filtered_row["ambiguous"]:

@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
 ### Fixed
-- Monitor baselines now track breaches by filter and share pastes and stealer logs by email. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
-- Failed writes preserve other runs' saved baselines and roll back SQLite history. Overlapping checks cannot overwrite newer findings for the same target. Legacy history reports warn when changes cannot be attributed to a target.
-- Offline directory refreshes support long names, reject overlapping writers and check stored hash widths before trusting older indexes. Mode conversions validate lowercase range files, preserve user extended attributes on macOS and Linux, and prevent false clean lookups during the switch. Reopen clients and restart `pwned serve` after conversion.
+- Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
+- Failed writes preserve other runs' saved baselines and roll back SQLite history. If restoration fails, the monitor retains backups and reports their location. Overlapping checks cannot overwrite newer findings for the same target.
+- Read-only history reports can calculate legacy changes without migrating the database. For runs with identical timestamps, reports use the recorded target types to narrow the candidates and warn about any remaining ambiguity.
+- Offline directory refreshes support long names, reject overlapping writers and validate lowercase range files before replacing them. Mode conversions preserve user extended attributes on macOS and Linux, retain recovery files if rollback encounters concurrent changes, and prevent false clean lookups during the switch. Reopen clients and restart `pwned serve` after conversion.
 - Single-password SARIF respects `--threshold`, rate-limited password batches return exit code 5, and distinct encoded service paths and base URL queries use separate cache entries. Older cache entries refresh on first use.
 - Saving and clearing an API key now handles quoted dotenv assignments without changing unrelated settings.
 

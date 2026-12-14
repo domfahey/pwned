@@ -38,16 +38,38 @@ def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
     return None
 
 
+def _is_range_file(path: Path, suffix_length: int) -> bool:
+    """Require at least one record and validate every row of a noncanonical shard."""
+    found = False
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    _parse_range_response(line, suffix_length=suffix_length)
+                    found = True
+    except ValueError:
+        return False
+    return found
+
+
 def _detect_directory_mode(directory: Path) -> str | None:
     # Old conversions with a custom ETag file could leave the default index stale.
-    # Use the index only when no range contains a usable record.
+    # Trust canonical shards first. A noncanonical filename may contain unrelated data.
+    legacy_mode = None
     with os.scandir(directory) as entries:
         for entry in entries:
-            if _PREFIX_FILE_RE.fullmatch(entry.name) and entry.is_file():
-                mode = _sample_mode(Path(entry.path), suffixes=True)
+            if not _PREFIX_FILE_RE.fullmatch(entry.name) or not entry.is_file():
+                continue
+            path = Path(entry.path)
+            if entry.name[:5] == entry.name[:5].upper():
+                mode = _sample_mode(path, suffixes=True)
                 if mode is not None:
                     return mode
-    return _read_directory_mode(directory)
+            elif legacy_mode is None and not entry.is_symlink():
+                mode = _sample_mode(path, suffixes=True)
+                if mode is not None and _is_range_file(path, 27 if mode == "ntlm" else 35):
+                    legacy_mode = mode
+    return legacy_mode or _read_directory_mode(directory)
 
 
 def _require_directory_identity(directory: Path, opened: os.stat_result) -> None:
