@@ -11,12 +11,13 @@ from pathlib import Path
 import httpx
 
 DEFAULT_TTL_SECONDS = 3600
-_CACHE_VERSION = "v2"
+_CACHE_VERSION = "v3"
 
 
 def _service_cache_key(key: str, base: httpx.URL, default: str) -> str:
-    """Keep the standard service keys and isolate custom origins and base paths."""
-    wire_path = base.raw_path.partition(b"?")[0].decode("ascii")
+    """Keep standard keys and isolate the complete base used by HTTPX for URL merging."""
+    # A query changes where HTTPX appends a relative path, even with empty request params.
+    wire_path = base.raw_path.decode("ascii")
     service = f"{base.scheme}://{base.netloc.decode('ascii')}{wire_path.removesuffix('/')}"
     return key if service == default else f"{_CACHE_VERSION}|{service}|{key}"
 
@@ -70,7 +71,7 @@ class ResponseCache:
             isinstance(expires_at, bool)
             or not isinstance(expires_at, (int, float))
             or not isinstance(payload, str)
-            # Decoded custom URLs could previously populate even a default service key.
+            # Older custom URL keys could collide with the default service.
             or data.get("cache_version") != _CACHE_VERSION
         ):
             return None

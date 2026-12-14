@@ -784,6 +784,42 @@ def test_account_migration_reads_only_required_snapshots(
     assert corrupt.read_text() == "{"
 
 
+@pytest.mark.parametrize("old_style", [False, True])
+def test_account_migration_skips_damaged_log_disabled_scope(
+    tmp_path: Path, old_style: bool
+) -> None:
+    enabled = MonitorAccountTarget(email="alice@example.com", include_stealer_logs=True)
+    disabled = enabled.model_copy(update={"include_stealer_logs": False})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[enabled])
+    prefix = "account_" if old_style else f"account_{_account_hash(enabled.email)}_"
+    checked_scope = enabled.model_dump_json(exclude={"truncate"})
+    skipped_scope = disabled.model_dump_json(exclude={"truncate"})
+    checked = tmp_path / f"{prefix}{_account_hash(checked_scope)}.json"
+    skipped = tmp_path / f"{prefix}{_account_hash(skipped_scope)}.json"
+    current = SearchResult(breaches=[Breach(Name="Demo")], pastes=[Paste(Source="Demo", Id="1")])
+    client = Mock(spec=HIBPClient)
+    if old_style:
+        latest = tmp_path / f"account_{_account_hash(enabled.email)}.json"
+        save_baseline(latest, current)
+        os.utime(latest, (120, 120))
+    else:
+        # The latest per-category files already cover everything except logs.
+        client.search_account.return_value = current
+        run_monitor(config, client, save_baselines=True)
+    save_baseline(checked, SearchResult(stealer_logs=["seen"]))
+    skipped.write_text("{")
+    os.utime(checked, (100, 100))
+    os.utime(skipped, (110, 110))
+    client.search_account.return_value = current.model_copy(
+        update={"stealer_logs": ["seen", "new"]}
+    )
+    result = run_monitor(config, client, save_baselines=True)
+    assert result.new_exposures == 1
+    assert result.accounts[0].new_stealer_logs == ["new"]
+    assert skipped.read_text() == "{"
+    assert run_monitor(config, client).new_exposures == 0
+
+
 def test_account_migration_ignores_unrelated_files(tmp_path: Path) -> None:
     target = MonitorAccountTarget(email="alice@example.com")
     config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
@@ -1004,6 +1040,93 @@ def test_inflight_account_cannot_erase_newer_findings(
     assert retry.history_summary.total_runs == 2 + int(previously_present)
     assert retry.history_summary.active_exposures == 3
     assert retry.new_exposures == retry.history_summary.new_in_latest_run == 0
+
+
+@pytest.mark.parametrize("baseline_dir", [False, True])
+@pytest.mark.parametrize("stale_finding", [False, True])
+def test_history_only_run_rejects_a_newer_snapshot(
+    tmp_path: Path, baseline_dir: bool, stale_finding: bool
+) -> None:
+    db = tmp_path / "history.db"
+    config = MonitorConfig(
+        baseline_dir=tmp_path / "state" if baseline_dir else None,
+        db_path=db,
+        accounts=[MonitorAccountTarget(email="alice@example.com")],
+    )
+    found = SearchResult(breaches=[Breach(Name="Demo")])
+    clean = SearchResult()
+    writer = Mock(spec=HIBPClient)
+    if stale_finding:
+        writer.search_account.return_value = found
+        run_monitor(config, writer)
+    writer.search_account.return_value = clean if stale_finding else found
+
+    def delayed_response(*args: Any, **kwargs: Any) -> SearchResult:
+        run_monitor(config, writer)
+        return found if stale_finding else clean
+
+    stale = Mock(spec=HIBPClient)
+    stale.search_account.side_effect = delayed_response
+    deliver = Mock()
+    with pytest.raises(OSError, match="history changed"):
+        run_monitor(config, stale, on_report=deliver)
+    deliver.assert_not_called()
+    with ExposureHistoryStore(db) as store:
+        summary = store.get_trend_summary()
+        assert summary.total_runs == 1 + int(stale_finding)
+        assert summary.active_exposures == int(not stale_finding)
+        assert summary.total_resolved == int(stale_finding)
+    # A fresh sequential run may still change the finding.
+    writer.search_account.return_value = found if stale_finding else clean
+    retry = run_monitor(config, writer)
+    assert retry.history_summary is not None
+    assert retry.history_summary.active_exposures == int(stale_finding)
+
+
+def test_overlapping_history_checks_for_distinct_targets_can_both_commit(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    first = MonitorConfig(accounts=[MonitorAccountTarget(email="alice@example.com")], db_path=db)
+    second = MonitorConfig(accounts=[MonitorAccountTarget(email="bob@example.com")], db_path=db)
+    writer = Mock(spec=HIBPClient)
+    writer.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+
+    def delayed_response(*args: Any, **kwargs: Any) -> SearchResult:
+        run_monitor(second, writer)
+        return SearchResult(breaches=[Breach(Name="Other")])
+
+    client = Mock(spec=HIBPClient)
+    client.search_account.side_effect = delayed_response
+    report = run_monitor(first, client)
+    assert report.history_summary is not None
+    assert report.history_summary.total_runs == report.history_summary.active_exposures == 2
+
+
+def test_history_only_run_rechecks_files_before_delivery(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    config = MonitorConfig(
+        baseline_dir=tmp_path / "state",
+        db_path=db,
+        accounts=[MonitorAccountTarget(email="alice@example.com")],
+    )
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    record = ExposureHistoryStore.record_snapshot
+
+    def record_then_publish(store: ExposureHistoryStore, **kwargs: Any) -> Any:
+        result = record(store, **kwargs)
+        files_only = config.model_copy(update={"db_path": None})
+        run_monitor(files_only, client, save_baselines=True)
+        return result
+
+    deliver = Mock()
+    with (
+        patch.object(ExposureHistoryStore, "record_snapshot", record_then_publish),
+        pytest.raises(OSError, match="baseline changed"),
+    ):
+        run_monitor(config, client, on_report=deliver)
+    deliver.assert_not_called()
+    with ExposureHistoryStore(db) as store:
+        assert store.get_trend_summary().total_runs == 0
 
 
 def test_failed_account_lookup_preserves_saved_categories(tmp_path: Path) -> None:

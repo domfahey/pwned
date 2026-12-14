@@ -322,15 +322,19 @@ def _legacy_account_values(
     shared = fields - {"breaches"}
     scoped: set[Path] = set()
     candidates: set[Path] = set()
+    logs_disabled: set[Path] = set()
     for sibling in siblings if shared else [target]:
         for logs in (False, True):
             old = sibling.model_copy(update={"include_stealer_logs": logs})
             scope = old.model_dump_json(exclude={"truncate"})
             legacy = _baseline_path(directory, "account", scope)
+            qualified = directory / f"{prefix}{_baseline_digest(scope)}.json"
             candidates.add(legacy)
+            if not logs:
+                logs_disabled.update((legacy, qualified))
             if sibling == target:
                 scoped.add(legacy)
-                scoped.add(directory / f"{prefix}{_baseline_digest(scope)}.json")
+                scoped.add(qualified)
 
     # Earlier versions used either an email hash or a scope hash alone. Only
     # the later two-hash format can identify scopes no longer in the config.
@@ -353,6 +357,7 @@ def _legacy_account_values(
             field
             for field in fields
             if (field != "breaches" or path in scoped)
+            and (field != "stealer_logs" or path not in logs_disabled)
             and (field not in timestamps or timestamp == timestamps[field])
         }
         if not eligible:
@@ -795,6 +800,11 @@ def run_monitor(
     observed_exposures: list[_ObservedExposure] = []
     total_exposures = 0
     effective_db_path = db_path_override if db_path_override is not None else config.db_path
+    # Take a version before any requests, without holding a transaction over network I/O.
+    history_version = 0
+    if effective_db_path is not None and effective_db_path.exists():
+        with ExposureHistoryStore(effective_db_path) as history:
+            history_version = history.latest_run_id()
     # History-only runs also need to detect a baseline replaced during a lookup.
     pending: _PendingBaselines | None = (
         {} if save_baselines or effective_db_path is not None else None
@@ -871,21 +881,25 @@ def run_monitor(
         if effective_db_path is not None:
             store = stack.enter_context(ExposureHistoryStore(effective_db_path))
             stack.enter_context(store.transaction())
+            if not save_baselines and pending:
+                _check_baseline_versions(pending)
             sync = store.record_snapshot(
                 checked_targets=checked_targets,
                 observed_exposures=observed_exposures,
                 reconcile_scopes=reconcile_scopes,
                 accounts_checked=len(config.accounts),
                 domains_checked=len(config.domains),
+                started_after_run_id=history_version,
             )
+            # A file-only publisher does not take the SQLite write lock.
+            if not save_baselines and pending:
+                _check_baseline_versions(pending)
             report = report.model_copy(
                 update={
                     "resolved_exposures": sync.resolved_exposures,
                     "history_summary": sync.summary,
                 }
             )
-            if not save_baselines and pending:
-                _check_baseline_versions(pending)
         report = _notify_monitor(
             report,
             config.notify,

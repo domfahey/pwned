@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import hashlib
 import json
 import os
 import shutil
 import sys
 import tempfile
 import time
+import unicodedata
 from array import array
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -184,6 +187,19 @@ def _lock_directory(directory: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _directory_marker(output: Path) -> Path:
+    """Keep lock names within a filesystem component, including for multibyte names."""
+    name = output.name
+    if sys.platform in {"darwin", "win32"}:
+        # The name can be missing during a swap, so stat cannot identify aliases.
+        name = unicodedata.normalize("NFC", name.casefold())
+    marker = f".{name}.pwned-download.lock"
+    encoded = marker.encode("utf-8", errors="surrogatepass")
+    if len(encoded) > 255:
+        marker = f".pwned-download-{hashlib.sha256(encoded).hexdigest()}.lock"
+    return output.parent / marker
+
+
 @contextlib.contextmanager
 def _lock_directory_name(output: Path) -> Iterator[None]:
     """Guard the missing name during creation or a swap, independently of sibling dumps."""
@@ -192,7 +208,7 @@ def _lock_directory_name(output: Path) -> Iterator[None]:
         yield
         return
 
-    marker = output.parent / f".{output.name}.pwned-download.lock"
+    marker = _directory_marker(output)
     created = False
     with contextlib.suppress(FileExistsError):
         marker.mkdir(mode=0o700)
@@ -215,7 +231,7 @@ def _directory_writer(output: Path) -> Iterator[Path]:
     location.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         # A sibling marker survives replacement of the dump and closes on process exit.
-        marker = location.parent / f".{location.name}.pwned-download.lock"
+        marker = _directory_marker(location)
         try:
             fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
         except (FileExistsError, PermissionError) as exc:
@@ -238,22 +254,46 @@ def _directory_writer(output: Path) -> Iterator[Path]:
 
 
 def _discard_ranges(
-    directory: Path, output: Path, index: Path, original: array[int] | None = None
+    directory: Path,
+    output: Path,
+    index: Path,
+    original: tuple[array[int], int] | None = None,
 ) -> None:
     """Remove only managed files. Never recursively delete a previously live tree."""
     with os.scandir(directory) as entries:
         for entry in entries:
+            if not entry.is_file(follow_symlinks=False):
+                continue
             if _PREFIX_FILE_RE.fullmatch(entry.name):
                 if original is not None:
+                    spellings, suffix_length = original
                     spelling = entry.name[:5].encode("ascii")
-                    if original[int(spelling, 16)] != int.from_bytes(spelling):
+                    if spellings[int(spelling, 16)] != int.from_bytes(spelling):
                         continue  # A new file appeared in the parked directory.
+                    # An in-place edit does not change the directory timestamp.
+                    if spelling != spelling.upper() and not _is_range_file(
+                        Path(entry.path), suffix_length
+                    ):
+                        raise OSError(f"Offline range changed, preserved at {entry.path}")
             elif entry.name != DEFAULT_INDEX_FILENAME and output / entry.name != index:
                 continue
-            if entry.is_file(follow_symlinks=False):
-                os.unlink(entry.path)
+            os.unlink(entry.path)
     # If an unexpected entry appeared, retain it and report its location.
     directory.rmdir()
+
+
+def _is_range_file(path: Path, suffix_length: int) -> bool:
+    """Require at least one record and validate every row of a noncanonical shard."""
+    found = False
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    _parse_range_response(line, suffix_length=suffix_length)
+                    found = True
+    except ValueError:
+        return False
+    return found
 
 
 @contextlib.contextmanager
@@ -263,12 +303,20 @@ def _stage_conversion(
     """Validate the live dump before downloading, then publish only a complete replacement."""
     inspected = output.stat()
     other_entries = []
+    unrecognized = None
+    old_suffix_length = 35 if mode == "ntlm" else 27
     # Preserve the five ASCII bytes of each spelling for cleanup. Indexing by numeric
     # prefix catches case aliases and uses 8 MiB even for a complete million-file dump.
     original = array("Q", [0]) * MAX_PREFIX_EXCLUSIVE
     with os.scandir(output) as entries:
         for entry in entries:
-            if _PREFIX_FILE_RE.fullmatch(entry.name):
+            is_range = _PREFIX_FILE_RE.fullmatch(entry.name)
+            if not is_range and entry.name != DEFAULT_INDEX_FILENAME and Path(entry.path) != index:
+                other_entries.append(entry.name)
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise OSError(f"Offline destination must be a regular file: {entry.path}")
+            if is_range:
                 spelling = entry.name[:5].encode("ascii")
                 prefix = int(spelling, 16)
                 if prefix not in prefixes:
@@ -276,24 +324,53 @@ def _stage_conversion(
                 if original[prefix]:
                     raise ValueError(f"Duplicate offline range for prefix {prefix:05X}")
                 original[prefix] = int.from_bytes(spelling)
-            elif entry.name != DEFAULT_INDEX_FILENAME and Path(entry.path) != index:
-                other_entries.append(entry.name)
-                continue
-            if not entry.is_file(follow_symlinks=False):
-                raise OSError(f"Offline destination must be a regular file: {entry.path}")
+                if spelling != spelling.upper() and not _is_range_file(
+                    Path(entry.path), old_suffix_length
+                ):
+                    # Finish the scan so duplicate-name errors are independent of scan order.
+                    unrecognized = entry.name
+    if unrecognized is not None:
+        raise ValueError(f"Cannot replace unrecognized offline range file: {unrecognized}")
 
     staging = Path(tempfile.mkdtemp(prefix=_CONVERSION_PREFIX, dir=output.parent))
     staged = staging / "new"
     try:
         yield staged
         _publish_conversion(staged, output, inspected, other_entries, index, etags, mode)
-        _discard_ranges(staging / "previous", output, index, original)
+        _discard_ranges(staging / "previous", output, index, (original, old_suffix_length))
     finally:
         # Preserve both trees if the filesystem refused a rollback.
         if not (staging / "previous").exists():
             if staged.exists():
                 _discard_ranges(staged, output, index)
             staging.rmdir()
+
+
+def _copy_directory_metadata(source: Path, staged: Path) -> None:
+    """Copy user attributes before restricting staged permissions or publishing it."""
+    if sys.platform == "darwin":
+        # Python's copystat doesn't copy macOS xattrs. Use the metadata-only
+        # flags from <copyfile.h> so copyfile(3) never traverses the dump.
+        import ctypes
+
+        copyfile = ctypes.CDLL(None, use_errno=True).copyfile
+        copyfile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32)
+        flags = (1 << 2) | (1 << 0)  # COPYFILE_XATTR | COPYFILE_ACL
+        if copyfile(os.fsencode(source), os.fsencode(staged), None, flags) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), source)
+    elif sys.platform == "linux":
+        # Don't silently drop user metadata if writing an attribute fails.
+        try:
+            attributes = os.listxattr(source)
+        except OSError as exc:
+            if exc.errno != errno.ENOTSUP:
+                raise
+            attributes = []
+        for attr in attributes:
+            if attr.startswith(("user.", "system.posix_acl_")):
+                os.setxattr(staged, attr, os.getxattr(source, attr))
+    shutil.copymode(source, staged)
 
 
 def _publish_conversion(
@@ -318,7 +395,7 @@ def _publish_conversion(
         if os.path.lexists(staged / name):
             raise OSError(f"Name collides with an offline database file: {output / name}")
 
-    shutil.copymode(output, staged)
+    _copy_directory_metadata(output, staged)
     backup = staged.parent / "previous"
     moved = []
     # The old lock follows its inode. Lock the replacement and guard the gap

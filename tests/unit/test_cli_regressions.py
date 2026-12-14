@@ -283,12 +283,17 @@ def test_invalid_csv_is_file_error(cli_runner: CliRunner) -> None:
     "args", [["monitor", "--db"], ["domain-report", "example.test", "--history-db"]]
 )
 def test_invalid_history_is_file_error(
-    cli_runner: CliRunner, api: HTTPXMock, args: list[str]
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, args: list[str]
 ) -> None:
     Path("pwned.toml").write_text(MONITOR)
     Path("bad.db").write_text("not a database")
+    if args[0] == "domain-report":
+        httpx_mock.add_response(json={"ops": ["Demo"]})
+        httpx_mock.add_response(json=[{"Name": "Demo"}])
     result = cli_runner.invoke(cli, [*args, "bad.db"])
     assert result.exit_code == 7, result.exception
+    if args[0] == "monitor":
+        assert httpx_mock.get_requests() == []
 
 
 @pytest.mark.parametrize(("status", "code"), [(400, 2), (401, 3), (403, 4), (429, 5), (503, 6)])

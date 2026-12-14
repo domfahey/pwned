@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -761,20 +764,170 @@ class TestResumeAndETags:
         assert _load_index(index) == ({}, "sha1")
         assert list(tmp_path.iterdir()) == [target]
 
+    @pytest.mark.parametrize("contents", ["notes\n", "A" * 35 + ":7\nnotes\n", ""])
+    def test_conversion_rejects_unrecognized_lowercase_file(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, contents: str
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        notes = target / "0000a.txt"
+        notes.write_text(contents)
+        index = target / DEFAULT_INDEX_FILENAME
+        index.write_text('{"mode":"sha1","etags":{}}')
+        httpx_mock.add_response(text="B" * 27 + ":2\n", is_optional=True)
+        with pytest.raises(ValueError, match="0000a.txt"):
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    ntlm=True,
+                    force=True,
+                    overwrite=False,
+                    start_prefix=10,
+                    end_prefix=11,
+                )
+            )
+        assert httpx_mock.get_requests() == []
+        assert notes.read_text() == contents
+        assert _load_index(index) == ({}, "sha1")
+        assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.parametrize("ntlm", [True, False])
     def test_conversion_accepts_a_single_lowercase_range(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, ntlm: bool
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        old = "a" * (35 if ntlm else 27) + ":7\n"
+        new = "B" * (27 if ntlm else 35) + ":2\n"
+        (target / "0000a.txt").write_text("\n" + old)
+        httpx_mock.add_response(text=new)
+        asyncio.run(
+            download_offline_db(
+                target, directory=True, ntlm=ntlm, force=True, start_prefix=10, end_prefix=11
+            )
+        )
+        assert (target / "0000A.txt").read_text() == new
+        assert _load_index(target / DEFAULT_INDEX_FILENAME) == ({}, "ntlm" if ntlm else "sha1")
+
+    def test_conversion_keeps_lowercase_file_edited_during_download(
         self, tmp_path: Path, httpx_mock: HTTPXMock
     ) -> None:
         target = tmp_path / "ranges"
         target.mkdir()
-        (target / "0000a.txt").write_text("A" * 35 + ":7\n")
+        shard = target / "0000a.txt"
+        shard.write_text("A" * 35 + ":7\n")
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+
+        def edit(completed: int, total: int) -> None:
+            shard.write_text("notes\n")
+
+        with pytest.raises(OSError, match="0000a.txt"):
+            asyncio.run(
+                download_offline_db(
+                    target,
+                    directory=True,
+                    ntlm=True,
+                    force=True,
+                    start_prefix=10,
+                    end_prefix=11,
+                    on_progress=edit,
+                )
+            )
+        backups = list(tmp_path.glob(".pwned-convert-*/previous/0000a.txt"))
+        assert [p.read_text() for p in backups] == ["notes\n"]
+        assert (target / "0000A.txt").read_text() == "B" * 27 + ":2\n"
+
+    def test_conversion_preserves_directory_attributes(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir(mode=0o750)
+        (target / "00000.txt").write_text("A" * 35 + ":7\n")
+        original_mode = target.stat().st_mode
+        if sys.platform == "darwin":
+            subprocess.run(  # noqa: S603
+                ["/usr/bin/xattr", "-w", "com.example.processing", "keep", target], check=True
+            )
+        elif sys.platform == "linux":
+            os.setxattr(target, "user.processing", b"keep")
+        else:
+            pytest.skip("Requires macOS or Linux extended attributes")
+
         httpx_mock.add_response(text="B" * 27 + ":2\n")
         asyncio.run(
-            download_offline_db(
-                target, directory=True, ntlm=True, force=True, start_prefix=10, end_prefix=11
-            )
+            download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
         )
-        assert (target / "0000A.txt").read_text() == "B" * 27 + ":2\n"
+        assert target.stat().st_mode == original_mode
+        if sys.platform == "darwin":
+            tag = subprocess.run(  # noqa: S603
+                ["/usr/bin/xattr", "-p", "com.example.processing", target],
+                capture_output=True,
+                check=True,
+            )
+            assert tag.stdout.strip() == b"keep"
+        elif sys.platform == "linux":
+            assert os.getxattr(target, "user.processing") == b"keep"
+
+    @pytest.mark.parametrize("convert", [False, True])
+    @pytest.mark.parametrize("name", ["x" * 240, "é" * 120], ids=["ascii", "multibyte"])
+    def test_long_directory_name(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, convert: bool, name: str
+    ) -> None:
+        target = tmp_path / name
+        if convert:
+            target.mkdir()
+            (target / "00000.txt").write_text("A" * 35 + ":7\n")
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+        asyncio.run(
+            download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
+        )
+        assert (target / "00000.txt").read_text() == "B" * 27 + ":2\n"
         assert _load_index(target / DEFAULT_INDEX_FILENAME) == ({}, "ntlm")
+        assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory conversion")
+    def test_conversion_on_filesystem_without_xattr_support(
+        self, tmp_path: Path, httpx_mock: HTTPXMock
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        (target / "00000.txt").write_text("A" * 35 + ":7\n")
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+        with (
+            patch.object(offline_download_module, "sys", platform="linux"),
+            patch.object(os, "listxattr", create=True, side_effect=OSError(errno.ENOTSUP, "xattr")),
+        ):
+            asyncio.run(
+                download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
+            )
+        assert (target / "00000.txt").read_text() == "B" * 27 + ":2\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory conversion")
+    @pytest.mark.parametrize("platform", ["darwin", "linux"])
+    def test_conversion_aborts_if_directory_attributes_cannot_be_copied(
+        self, tmp_path: Path, httpx_mock: HTTPXMock, platform: str
+    ) -> None:
+        target = tmp_path / "ranges"
+        target.mkdir()
+        shard = target / "00000.txt"
+        shard.write_text("A" * 35 + ":7\n")
+        httpx_mock.add_response(text="B" * 27 + ":2\n")
+        with (
+            patch.object(offline_download_module, "sys", platform=platform),
+            patch("ctypes.CDLL") as native,
+            patch("ctypes.get_errno", return_value=errno.EPERM),
+            patch.object(os, "listxattr", create=True, return_value=["security.test", "user.tag"]),
+            patch.object(os, "getxattr", create=True, return_value=b"keep"),
+            patch.object(os, "setxattr", create=True, side_effect=PermissionError),
+            pytest.raises(PermissionError),
+        ):
+            native.return_value.copyfile.return_value = -1
+            asyncio.run(
+                download_offline_db(target, directory=True, ntlm=True, force=True, end_prefix=1)
+            )
+        assert shard.read_text() == "A" * 35 + ":7\n"
+        assert list(tmp_path.iterdir()) == [target]
 
     @pytest.mark.parametrize("during_move", [False, True])
     def test_conversion_keeps_unexpected_range_in_parked_directory(
@@ -2031,10 +2184,11 @@ class TestRetriesErrorsAndConcurrency:
         assert (target / "00000.txt").read_text() == "B" * 27 + ":2\n"
         assert _load_index(target / DEFAULT_INDEX_FILENAME) == ({}, "ntlm")
 
+    @pytest.mark.parametrize("name", ["ranges", "x" * 240], ids=["short", "long"])
     def test_conversion_lock_protects_only_the_swapping_dump(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock, name: str
     ) -> None:
-        target = tmp_path / "ranges"
+        target = tmp_path / name
         target.mkdir()
         (target / "00000.txt").write_text("A" * 35 + ":7\n")
         sibling = tmp_path / "sibling"

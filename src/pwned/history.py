@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import warnings
 from collections import Counter
@@ -194,6 +195,11 @@ class ExposureHistoryStore:
         """Close the underlying SQLite connection."""
         self._conn.close()
 
+    def latest_run_id(self) -> int:
+        """Return a monotonic snapshot version, even when run timestamps coincide."""
+        row = self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM monitor_runs").fetchone()
+        return int(row[0])
+
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """Keep snapshot changes provisional until the outer operation succeeds."""
@@ -201,7 +207,8 @@ class ExposureHistoryStore:
             yield
             return
         with self._conn:
-            self._conn.execute("BEGIN")
+            # Serialize writers before checking which snapshot they are replacing.
+            self._conn.execute("BEGIN IMMEDIATE")
             yield
 
     def record_snapshot(
@@ -213,12 +220,14 @@ class ExposureHistoryStore:
         accounts_checked: int = 0,
         domains_checked: int = 0,
         timestamp: datetime | None = None,
+        started_after_run_id: int | None = None,
     ) -> HistorySyncResult:
         """Record a monitoring run snapshot and update active/resolved exposure state.
 
         When ``reconcile_scopes`` is supplied, only active exposures matching one of the
         explicit ``(target_type, target, category)`` scopes are reconciled for resolution;
         categories outside the queried scope are preserved untouched.
+        Pass the latest run ID from before lookup to reject stale results for the same targets.
         """
         ts = _format_timestamp(timestamp)
         normalized_targets: set[tuple[ExposureTargetType, str]] = {
@@ -236,11 +245,35 @@ class ExposureHistoryStore:
             (target_type, target.lower(), category, identifier)
             for target_type, target, category, identifier in observed_exposures
         }
+        # A clean check also supersedes older observations. Avoid recording the
+        # cleartext names of targets with no exposures just to coordinate writers.
+        touched = normalized_targets | {(kind, name) for kind, name, _, _ in normalized_exposures}
+        if normalized_scopes:
+            touched.update((kind, name) for kind, name, _ in normalized_scopes)
+        target_hashes = {
+            hashlib.sha256(f"{kind}:{name}".encode()).digest() for kind, name in touched
+        }
 
         new: Counter[tuple[ExposureTargetType, str]] = Counter()
         resolved: Counter[tuple[ExposureTargetType, str]] = Counter()
 
         with self.transaction():
+            # Readers of pre-upgrade databases need no schema changes.
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS target_versions (
+                    target_hash BLOB PRIMARY KEY, run_id INTEGER NOT NULL
+                ) WITHOUT ROWID
+                """
+            )
+            if started_after_run_id is not None and self.latest_run_id() != started_after_run_id:
+                newer = self._conn.execute(
+                    "SELECT target_hash FROM target_versions WHERE run_id > ?",
+                    (started_after_run_id,),
+                )
+                if any(row[0] in target_hashes for row in newer):
+                    raise OSError("Monitor history changed during this run. Retry the monitor.")
+
             for target_type, target_norm, category, identifier in sorted(normalized_exposures):
                 existing = self._conn.execute(
                     """
@@ -371,6 +404,10 @@ class ExposureHistoryStore:
             )
             run_id_row = self._conn.execute("SELECT last_insert_rowid()").fetchone()
             run_id = int(run_id_row[0])
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO target_versions (target_hash, run_id) VALUES (?, ?)",
+                ((key, run_id) for key in target_hashes),
+            )
             self._conn.execute("DELETE FROM latest_target_changes")
             self._conn.executemany(
                 """

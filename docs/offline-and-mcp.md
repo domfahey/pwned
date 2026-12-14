@@ -53,10 +53,12 @@ How it works:
   the new directory alongside the old one. Run the conversion from the parent directory and
   pass the dump directory's name. The downloader rejects `.` before fetching any ranges.
   On case-sensitive filesystems, two names for one prefix, such as `0000A.txt` and `0000a.txt`,
-  stop conversion before downloading. Check both files and move the extra copy outside the dump
-  before retrying. During the switch, lookups may briefly be unavailable.
-  If cleanup reports a change to the old directory, inspect the reported backup path for files
-  added during the switch. The converted dump may already be in place.
+  stop conversion before downloading. A filename with lowercase hex letters must contain at
+  least one range record and no malformed rows. Move unrelated files outside the dump before
+  retrying. Conversion preserves user extended attributes on macOS and Linux.
+  During the switch, lookups may briefly be unavailable. If cleanup reports a change to the old
+  directory, inspect the reported backup path for files added or edited during the switch.
+  The converted dump may already be in place.
   Reopen clients or restart `pwned serve` with the new mode after conversion. A server still
   using the old directory, or reading a range with the wrong hash width, returns HTTP 503.
 - **Single-file mode (`--single` / `-s`):** Atomically stages partial prefixes in 256 buckets under `.<output>.part/<00..FF>/<PREFIX>.txt` so filesystems (APFS/NTFS/ext4) never hold 1M staging files in a single directory, then merges shards in strict hexadecimal order (with zero-count entries stripped) into a temp file and atomically swaps it into `OUTPUT` via `os.replace()`. Pass `--overwrite` / `-o` when replacing an existing single file.

@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
@@ -132,6 +133,33 @@ def test_store_creates_parent_dirs_wal_mode_and_empty_summary(tmp_path: Path) ->
         ]
     finally:
         conn.close()
+
+
+def test_existing_history_is_readable_before_first_versioned_write(tmp_path: Path) -> None:
+    path = tmp_path / "history.db"
+    with ExposureHistoryStore(path) as store:
+        store.record_snapshot(
+            checked_targets=[("account", "alice@example.com")],
+            observed_exposures=[("account", "alice@example.com", "breach", "Demo")],
+        )
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("DROP TABLE IF EXISTS target_versions")
+
+    # A domain report can open an older database from a read-only volume.
+    readonly = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    with (
+        patch.object(sqlite3, "connect", return_value=readonly),
+        ExposureHistoryStore(path) as store,
+    ):
+        assert store.get_trend_summary().active_exposures == 1
+        version = store.latest_run_id()
+    with ExposureHistoryStore(path) as store:
+        update = store.record_snapshot(
+            checked_targets=[("account", "alice@example.com")],
+            observed_exposures=[],
+            started_after_run_id=version,
+        )
+        assert update.resolved_exposures == 1
 
 
 @pytest.mark.parametrize(("scoped", "legacy"), [(False, False), (True, False), (True, True)])

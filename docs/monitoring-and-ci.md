@@ -87,6 +87,10 @@ pwned monitor --config pwned.toml --db history.sqlite3 --save-baselines
 ```
 
 How remediation tracking works:
+- If another run commits a check of the same account or domain while a lookup is in progress,
+  the monitor stops before sending alerts or saving stale results. Retry the interrupted run.
+  This also applies without `--save-baselines`. Runs checking different targets can share a database.
+  Upgrade every writer sharing the database so each one records the last run ID per target.
 - Older databases can have several runs with the same timestamp. If a change cannot be attributed
   to a target, scoped reports warn and omit it. The global totals stay intact.
 - **Lifecycle timestamps:** Each observed exposure (`breach`, `paste`, `stealer_log`, `alias_breach`, `alias_stealer_log`) records UTC `first_seen_at`, `last_seen_at`, `times_seen`, and `resolved_at`.
