@@ -1,6 +1,6 @@
 # 0003. Keep dependency minimums loose; bump only the lockfile
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

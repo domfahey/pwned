@@ -7,7 +7,7 @@ again. Each one says what was decided, why, and what it costs.
 |---|---|---|
 | [0001](0001-fail-closed-on-damaged-baselines.md) | A damaged baseline that a run needs stops the run | Accepted |
 | [0002](0002-exclusive-rename-and-publication-locks.md) | Exclusive rename with a locked fallback; the monitor lock waits | Accepted |
-| [0003](0003-loose-dependency-floors.md) | Keep dependency minimums loose; bump only the lockfile | Proposed |
+| [0003](0003-loose-dependency-floors.md) | Keep dependency minimums loose; bump only the lockfile | Accepted |
 | [0004](0004-tests-never-touch-os-secret-stores.md) | Tests never touch real OS secret stores | Accepted |
 
 ## Writing one
