@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import smtplib
+import sys
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
@@ -1354,9 +1355,10 @@ def test_monitor_rejects_overlapping_publication(
         replace(source, destination)
         if destination == baseline:
             monkeypatch.setattr(os, "replace", replace)
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match="Another monitor run is publishing baselines"):
                 run_monitor(config, client, save_baselines=True)
 
+    monkeypatch.setattr(monitor_module, "_BASELINE_LOCK_TIMEOUT", 0.1)
     monkeypatch.setattr(os, "replace", publish_concurrently)
     run_monitor(config, client, save_baselines=True)
     assert run_monitor(config, client, save_baselines=True).new_exposures == 0
@@ -1373,6 +1375,55 @@ def test_windows_publication_lock_is_exclusive_and_released_on_failure(tmp_path:
             windows.close.assert_not_called()
             raise OSError("commit failed")
         windows.close.assert_called_once_with(windows.open.return_value)
+
+
+def test_windows_publication_lock_waits_for_existing_marker(tmp_path: Path) -> None:
+    with (
+        patch("pwned.monitor.sys", platform="win32"),
+        patch("pwned.monitor.os") as windows,
+        patch("pwned.monitor.time.sleep") as sleep,
+    ):
+        windows.O_CREAT, windows.O_EXCL, windows.O_TEMPORARY = 1, 2, 4
+        windows.open.side_effect = [FileExistsError(), 7]
+        with monitor_module._lock_baseline_directory(tmp_path):
+            assert windows.open.call_count == 2
+        sleep.assert_called_once()
+        windows.close.assert_called_once_with(7)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
+def test_publication_lock_waits_for_a_concurrent_publisher(tmp_path: Path) -> None:
+    import fcntl
+    import threading
+
+    holder = os.open(tmp_path, os.O_RDONLY)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    release = threading.Timer(0.2, os.close, (holder,))
+    release.start()
+    try:
+        with monitor_module._lock_baseline_directory(tmp_path):
+            assert not release.is_alive()
+    finally:
+        release.join()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
+def test_publication_lock_timeout_names_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    monkeypatch.setattr(monitor_module, "_BASELINE_LOCK_TIMEOUT", 0.1)
+    holder = os.open(tmp_path, os.O_RDONLY)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        with (
+            pytest.raises(OSError, match="Another monitor run is publishing baselines"),
+            monitor_module._lock_baseline_directory(tmp_path),
+        ):
+            pass
+    finally:
+        os.close(holder)
 
 
 def test_run_monitor_corrupt_domain_baseline_raises_value_error(tmp_path: Path) -> None:

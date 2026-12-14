@@ -10,7 +10,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
@@ -1590,23 +1590,52 @@ class TestResumeAndETags:
             offline_download_module._rename_without_replacement(source, destination)
         rename.assert_called_once_with(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
 
-    def test_unsupported_native_rollback_rename_reports_enotsup(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("native_errno", [None, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS])
+    @pytest.mark.parametrize("occupied", [False, True])
+    def test_unsupported_exclusive_rename_falls_back_without_replacing(
+        self, tmp_path: Path, native_errno: int | None, occupied: bool
+    ) -> None:
+        # None: no renameat2 symbol (musl, FreeBSD). Otherwise the filesystem rejects the flag.
         source = tmp_path / "source"
         destination = tmp_path / "destination"
         source.write_text("source")
+        if occupied:
+            destination.write_text("existing")
         native = SimpleNamespace()
+        if native_errno is not None:
+            native = SimpleNamespace(renameat2=Mock(return_value=-1))
 
         with (
             patch.object(offline_download_module, "sys", platform="linux"),
             patch("ctypes.CDLL", return_value=native),
-            pytest.raises(OSError) as caught,
+            patch("ctypes.get_errno", return_value=native_errno),
+        ):
+            if occupied:
+                with pytest.raises(FileExistsError) as caught:
+                    offline_download_module._rename_without_replacement(source, destination)
+                assert caught.value.filename == destination
+            else:
+                offline_download_module._rename_without_replacement(source, destination)
+
+        if occupied:
+            assert source.read_text() == "source"
+            assert destination.read_text() == "existing"
+        else:
+            assert not source.exists()
+            assert destination.read_text() == "source"
+
+    def test_other_native_rename_errors_still_raise(self, tmp_path: Path) -> None:
+        source, destination = tmp_path / "source", tmp_path / "destination"
+        source.write_text("source")
+        native = SimpleNamespace(renameat2=Mock(return_value=-1))
+        with (
+            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("ctypes.CDLL", return_value=native),
+            patch("ctypes.get_errno", return_value=errno.EACCES),
+            pytest.raises(PermissionError),
         ):
             offline_download_module._rename_without_replacement(source, destination)
-
-        assert caught.value.errno == errno.ENOTSUP
-        assert caught.value.filename == destination
         assert source.read_text() == "source"
-        assert not destination.exists()
 
     def test_resume_empty_shard_is_mode_neutral(
         self, tmp_path: Path, httpx_mock: HTTPXMock

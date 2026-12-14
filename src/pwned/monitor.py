@@ -477,6 +477,9 @@ def _baseline_version(path: Path) -> _BaselineVersion:
     return info.st_dev, info.st_ino, info.st_mtime_ns
 
 
+_BASELINE_LOCK_TIMEOUT = 30.0
+
+
 def _check_baseline_versions(pending: _PendingBaselines) -> None:
     for path, (version, _) in pending.items():
         if _baseline_version(path) != version:
@@ -486,19 +489,39 @@ def _check_baseline_versions(pending: _PendingBaselines) -> None:
 @contextmanager
 def _lock_baseline_directory(directory: Path) -> Iterator[None]:
     """Exclude other publishers through commit or rollback, including file-only runs."""
-    if sys.platform == "win32":
-        # Windows cannot flock directories. Delete the marker on close, even on process exit.
-        fd = os.open(directory / ".monitor.lock", os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
-    else:
-        import fcntl
-
-        fd = os.open(directory, os.O_RDONLY)
+    # Publication is brief, so a concurrent run waits rather than failing after its alerts.
+    deadline = time.monotonic() + _BASELINE_LOCK_TIMEOUT
+    while True:
+        try:
+            fd = _try_lock_baseline_directory(directory)
+        except (BlockingIOError, FileExistsError) as exc:
+            if time.monotonic() >= deadline:
+                raise OSError(
+                    f"Another monitor run is publishing baselines in {directory}; "
+                    f"gave up after {_BASELINE_LOCK_TIMEOUT:g}s"
+                ) from exc
+            time.sleep(0.05)
+        else:
+            break
     try:
-        if sys.platform != "win32":
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
+
+
+def _try_lock_baseline_directory(directory: Path) -> int:
+    if sys.platform == "win32":
+        # Windows cannot flock directories. Delete the marker on close, even on process exit.
+        return os.open(directory / ".monitor.lock", os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
+    import fcntl
+
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 @contextmanager

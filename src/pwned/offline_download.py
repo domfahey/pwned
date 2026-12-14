@@ -498,10 +498,22 @@ def _rename_without_replacement(source: Path, destination: Path) -> None:
         # AT_FDCWD with absolute paths, using RENAME_NOREPLACE.
         result = renameat(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
     else:
-        raise OSError(errno.ENOTSUP, "Exclusive rename is unavailable", destination)
+        _rename_if_absent(source, destination)
+        return
     if result:
         error = ctypes.get_errno()
+        if error in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS}:
+            # The filesystem (NFS, FUSE, older ZFS) rejects the flag.
+            _rename_if_absent(source, destination)
+            return
         raise OSError(error, os.strerror(error), destination)
+
+
+def _rename_if_absent(source: Path, destination: Path) -> None:
+    """Fallback without an atomic guarantee; callers hold the publication lock."""
+    if os.path.lexists(destination):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination)
+    os.rename(source, destination)
 
 
 def _publish_conversion(
