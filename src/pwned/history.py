@@ -148,8 +148,9 @@ def _checkpointed_read_only_path(db_path: Path) -> Path | None:
         if os.access(path, os.W_OK) or os.access(path.parent, os.W_OK):
             return None
         # Another process may have write access when mode bits allow it.
+        read_only_flag: int = getattr(os, "ST_RDONLY", 0)
         if (path.stat().st_mode | path.parent.stat().st_mode) & 0o222 and (
-            not hasattr(os, "statvfs") or not os.statvfs(path).f_flag & os.ST_RDONLY
+            not hasattr(os, "statvfs") or not os.statvfs(path).f_flag & read_only_flag
         ):
             return None
         # Immutable SQLite opens skip recovery. Refuse to bypass any existing

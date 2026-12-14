@@ -483,6 +483,7 @@ def _rename_without_replacement(source: Path, destination: Path) -> None:
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
+    result: int
     if sys.platform == "darwin" and (renamex := getattr(libc, "renamex_np", None)) is not None:
         renamex.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
         result = renamex(os.fsencode(source), os.fsencode(destination), 4)  # RENAME_EXCL
