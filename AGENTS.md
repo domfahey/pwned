@@ -25,6 +25,8 @@ All commands run through `uv run` (e.g., `uv run pytest`, `uv run mypy`). Python
 
 ## Architecture
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for cross-module invariants and [docs/adr/](docs/adr/README.md) for design decisions. Read the relevant ADR before changing behavior it covers.
+
 ```
 src/pwned/
 ├── __init__.py         # Public library API exports
