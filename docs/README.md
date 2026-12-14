@@ -16,6 +16,8 @@ Complete user and developer documentation for `pwned` — the command-line inter
 ## Project References
 
 - [README](https://github.com/domfahey/pwned/blob/main/README.md) — Quickstart, installation, and feature overview
+- [Architecture](https://github.com/domfahey/pwned/blob/main/ARCHITECTURE.md) — Layers, cross-module invariants, and the locking model
+- [Architecture Decision Records](adr/README.md) — Why non-obvious decisions were made
 - [Roadmap](roadmap.md) — Completed milestones and backlog
 - [CHANGELOG](https://github.com/domfahey/pwned/blob/main/CHANGELOG.md) — Release history
 - [Security Policy](https://github.com/domfahey/pwned/blob/main/.github/SECURITY.md) — Vulnerability reporting and security design
