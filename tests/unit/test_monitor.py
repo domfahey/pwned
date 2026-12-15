@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import smtplib
 import sqlite3
 import sys
@@ -2694,3 +2695,51 @@ def test_failed_on_report_leaves_history_uncommitted(tmp_path: Path) -> None:
         run_monitor(_account_config(db), _client_finding("Adobe"), on_report=fail)
     with ExposureHistoryStore(db) as store:
         assert store.latest_run_id() == 0
+
+
+def test_malformed_account_baseline_error_names_the_file(tmp_path: Path) -> None:
+    config = MonitorConfig(
+        baseline_dir=tmp_path, accounts=[MonitorAccountTarget(email="alice@example.com")]
+    )
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    run_monitor(config, client, save_baselines=True)
+    (path,) = tmp_path.glob("account_*_pastes.json")
+    path.write_text(json.dumps({"pastes": {"Source": "Demo"}}))
+    with pytest.raises(BaselineError, match=f"Baseline pastes in {re.escape(str(path))} "):
+        run_monitor(config, client)
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "message"),
+    [
+        pytest.param([], "Baseline domain snapshot in {path} must", id="not-an-object"),
+        pytest.param(
+            {"breaches": {"ops": "Adobe"}},
+            "Invalid baseline {path}: Baseline breaches for alias 'ops'",
+            id="alias-not-an-array",
+        ),
+    ],
+)
+def test_malformed_domain_baseline_error_names_the_file(
+    tmp_path: Path, snapshot: Any, message: str
+) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, snapshot)
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target])
+    with pytest.raises(BaselineError, match=re.escape(message.format(path=path))):
+        run_monitor(config, client)
+
+
+def test_malformed_legacy_account_baseline_error_names_the_file(tmp_path: Path) -> None:
+    target = MonitorAccountTarget(email="alice@example.com")
+    legacy = tmp_path / f"account_{_account_hash(target.email)}.json"
+    save_baseline(legacy, {"breaches": [], "pastes": {"Source": "Demo"}})
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
+    with pytest.raises(BaselineError, match=f"Baseline pastes in {re.escape(str(legacy))} "):
+        run_monitor(config, client)

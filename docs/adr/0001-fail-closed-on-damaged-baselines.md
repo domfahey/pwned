@@ -38,7 +38,6 @@ Tests pin this down: `test_account_migration_reads_only_required_snapshots`,
 ## Consequences
 
 - No alert is lost to a damaged file.
-- One bad file stops every target in the run until someone deletes or repairs it. Invalid JSON
-  errors name the file. Shape errors ("must be a JSON object") do not yet, which makes the bad
-  file harder to find. Adding the path to those messages is a worthwhile follow-up.
+- One bad file stops every target in the run until someone deletes or repairs it. The error names
+  the file, for invalid JSON and for shape errors ("must be a JSON object") alike.
 - Reviewers may read this as a bug. Point them here.

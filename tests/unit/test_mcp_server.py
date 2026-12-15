@@ -765,6 +765,16 @@ def test_diff_baseline_all_kinds_and_errors(tmp_path: Path) -> None:
     )
     assert err_missing
 
+    err_shape, shape_res = _parse_tool_result(
+        _call_tool(
+            server,
+            "diff_baseline",
+            {"baseline_path": str(d_base), "current_path": str(b_curr), "kind": "breaches"},
+        )
+    )
+    assert err_shape
+    assert str(d_base) in json.dumps(shape_res)
+
 
 def test_lookup_breach_single_list_and_errors(httpx_mock: HTTPXMock, tmp_path: Path) -> None:
     httpx_mock.add_response(

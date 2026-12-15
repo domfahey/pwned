@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pwned.baseline import (
+    BaselineError,
+    apply_baseline,
+    baseline_file_errors,
     diff_account_batch,
     diff_breaches,
     diff_domain_breaches,
@@ -288,3 +292,22 @@ def test_diff_domain_breaches_invalid_previous_type_raises_value_error(previous:
 def test_diff_domain_breaches_invalid_alias_value_raises_value_error() -> None:
     with pytest.raises(ValueError):
         diff_domain_breaches({"admin": ["Adobe"]}, {"admin": "not-a-list"})
+
+
+def test_apply_baseline_names_the_file_with_the_wrong_shape(tmp_path: Path) -> None:
+    previous = tmp_path / "previous.json"
+    save_baseline(previous, {"Name": "Adobe"})
+    destination = tmp_path / "current.json"
+
+    with pytest.raises(BaselineError, match=re.escape(f"Invalid baseline {previous}: Baseline")):
+        apply_baseline([Breach(Name="Adobe")], previous, destination, diff_breaches)
+    assert not destination.exists()
+
+
+def test_baseline_file_errors_does_not_repeat_a_path_already_named(tmp_path: Path) -> None:
+    path = tmp_path / "previous.json"
+    message = f"Invalid active breaches in {path}"
+
+    with pytest.raises(BaselineError) as excinfo, baseline_file_errors(path):
+        raise BaselineError(message)
+    assert str(excinfo.value) == message

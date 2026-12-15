@@ -24,6 +24,7 @@ from pydantic import Field, field_validator
 from pwned.baseline import (
     BaselineError,
     _breach_names,
+    baseline_file_errors,
     diff_domain_breaches,
     diff_search_result,
     load_baseline,
@@ -310,8 +311,16 @@ def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], ident
 def _load_account_snapshot(path: Path) -> dict[str, Any]:
     snapshot = load_baseline(path)
     if not isinstance(snapshot, dict):
-        raise BaselineError("Baseline search result must be a JSON object.")
+        raise BaselineError(f"Baseline search result in {path} must be a JSON object.")
     return snapshot
+
+
+def _account_field(snapshot: dict[str, Any], field: str, path: Path, default: Any = None) -> Any:
+    """Check shape here: account diffs mix fields from several files, so they cannot name one."""
+    value = snapshot.get(field, default)
+    if value and not isinstance(value, list):
+        raise BaselineError(f"Baseline {field} in {path} must be a JSON array.")
+    return value
 
 
 def _legacy_account_values(
@@ -369,7 +378,7 @@ def _legacy_account_values(
         for field in eligible:
             if field == "stealer_logs" and snapshot.get(field) is None:
                 continue
-            value = snapshot.get(field, [])
+            value = _account_field(snapshot, field, path, [])
             if field not in timestamps:
                 previous[field] = value
                 timestamps[field] = timestamp
@@ -438,7 +447,7 @@ def _diff_account(
         seen[field] = earlier[field]
         if version is not None:
             saved = _load_account_snapshot(path)
-            previous[field] = saved.get(field)
+            previous[field] = _account_field(saved, field, path)
             if field == "breaches":
                 last_full_check = saved.get("full_check")
 
@@ -715,11 +724,12 @@ def _check_domain_target(
                 version = _baseline_version(path)
             loaded = load_baseline(path)
             if not isinstance(loaded, dict):
-                raise BaselineError("Baseline domain snapshot must be a JSON object.")
+                raise BaselineError(f"Baseline domain snapshot in {path} must be a JSON object.")
             previous = loaded
 
     if (
         latest_breach_marker is not None
+        and path is not None
         and previous is not None
         and previous.get("latest_breach") == latest_breach_marker
     ):
@@ -758,9 +768,10 @@ def _check_domain_target(
         observed = _domain_observed_exposures(
             target.domain, domain_breaches={}, stealer_logs=stealer_logs
         )
-        new_stealer_logs = diff_domain_breaches(
-            stealer_logs, {} if prev_logs is None else prev_logs
-        )
+        with baseline_file_errors(path):
+            new_stealer_logs = diff_domain_breaches(
+                stealer_logs, {} if prev_logs is None else prev_logs
+            )
         count = sum(len(v) for v in new_stealer_logs.values())
         return (
             MonitorDomainResult(
@@ -836,12 +847,13 @@ def _check_domain_target(
         if previous is not None:
             prev_breaches = previous.get("breaches")
             prev_logs = previous.get("stealer_logs")
-            new_aliases = diff_domain_breaches(
-                domain_breaches, {} if prev_breaches is None else prev_breaches
-            )
-            new_stealer_logs = diff_domain_breaches(
-                stealer_logs, {} if prev_logs is None else prev_logs
-            )
+            with baseline_file_errors(path):
+                new_aliases = diff_domain_breaches(
+                    domain_breaches, {} if prev_breaches is None else prev_breaches
+                )
+                new_stealer_logs = diff_domain_breaches(
+                    stealer_logs, {} if prev_logs is None else prev_logs
+                )
         else:
             new_aliases = domain_breaches
             new_stealer_logs = stealer_logs

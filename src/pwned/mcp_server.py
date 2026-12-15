@@ -10,6 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from pwned.audit import ExportSource, audit_entries, load_custom_wordlist, load_export
 from pwned.baseline import (
+    baseline_file_errors,
     diff_account_batch,
     diff_breaches,
     diff_domain_breaches,
@@ -409,20 +410,21 @@ class MCPServer:
         current_raw = load_baseline(current_path)
 
         diffed: Any
-        if kind == "breaches":
-            diffed = diff_breaches(_breaches_adapter.validate_python(current_raw), previous)
-        elif kind == "domain":
-            diffed = diff_domain_breaches(
-                _domain_breaches_adapter.validate_python(current_raw),
-                previous,
-            )
-        elif kind == "search":
-            diffed = diff_search_result(SearchResult.model_validate(current_raw), previous)
-        else:
-            diffed = diff_account_batch(
-                _account_batch_adapter.validate_python(current_raw),
-                previous,
-            )
+        with baseline_file_errors(baseline_path):
+            if kind == "breaches":
+                diffed = diff_breaches(_breaches_adapter.validate_python(current_raw), previous)
+            elif kind == "domain":
+                diffed = diff_domain_breaches(
+                    _domain_breaches_adapter.validate_python(current_raw),
+                    previous,
+                )
+            elif kind == "search":
+                diffed = diff_search_result(SearchResult.model_validate(current_raw), previous)
+            else:
+                diffed = diff_account_batch(
+                    _account_batch_adapter.validate_python(current_raw),
+                    previous,
+                )
         return serialize(diffed)
 
     def _tool_lookup_breach(self, arguments: dict[str, Any]) -> Any:
