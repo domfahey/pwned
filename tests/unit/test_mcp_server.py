@@ -773,7 +773,7 @@ def test_diff_baseline_all_kinds_and_errors(tmp_path: Path) -> None:
         )
     )
     assert err_shape
-    assert str(d_base) in json.dumps(shape_res)
+    assert str(d_base) in shape_res
 
 
 def test_lookup_breach_single_list_and_errors(httpx_mock: HTTPXMock, tmp_path: Path) -> None:
