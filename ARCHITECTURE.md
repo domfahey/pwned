@@ -52,14 +52,21 @@ Every write that another process may read is staged and then swapped into place.
 - **Monitor baselines and history** (`monitor.py`, `history.py`). One run happens in this order:
   1. Check every target. No lock or transaction is held during network requests.
   2. Stage new baselines in `.monitor-recovery-*`, with backups of the files they replace.
-  3. Open the SQLite transaction and record the snapshot.
-  4. Send notifications, then call `on_report`.
-  5. Take the baseline directory lock, check that no baseline changed since step 1, and swap the
+  3. Preview the history snapshot in a write transaction that is rolled back. This applies the
+     same stale-history check as step 5, so a conflict found here fails the run before any alert.
+     The report's resolved exposures and history summary come from this preview.
+  4. Send notifications, then call `on_report`. No database transaction or baseline lock is held.
+  5. Open the SQLite write transaction, record the snapshot again with the same timestamp, and
+     reject it if another run changed history for the same targets since step 1.
+  6. Take the baseline directory lock, check that no baseline changed since step 1, and swap the
      staged files in.
-  6. Commit SQLite. If the commit fails, the swapped files are restored from the backups.
+  7. Commit SQLite. If the commit fails, the swapped files are restored from the backups.
+
+  SQLite is always locked before the baseline directory.
 
   Alerts go out before state is committed, so delivery is at-least-once. A run that fails after
-  notifying sends the same alerts again next time. It never silently drops them.
+  notifying commits nothing. Its alerts are sent again by the next run, or were already sent by
+  the concurrent run that caused the failure. They are never silently dropped.
 
 ### Damaged state fails closed
 
@@ -81,7 +88,7 @@ not guess. Damaged files that cannot affect the result are skipped. See
 | Offline dump directory | `flock` on the directory (POSIX), sibling marker (Windows) | Fails at once: downloads are long ([ADR 0002](docs/adr/0002-exclusive-rename-and-publication-locks.md)) |
 | Missing dump name during create or swap | `flock` on a sibling `.<name>.pwned-download.lock` directory | Fails at once |
 | Monitor baseline directory | `flock` on the directory (POSIX), `.monitor.lock` with `O_TEMPORARY` (Windows) | Waits up to 30 s, then fails with a clear error |
-| SQLite history | SQLite write transaction | Python's default 5 s busy timeout, then fails |
+| SQLite history | SQLite write transaction (`BEGIN IMMEDIATE`), taken briefly for the preview and again from record through commit; never held during notifications | Waits up to 30 s, then fails |
 
 Locks are advisory and released by the OS when the process exits, so a crash never leaves a stale
 lock behind.

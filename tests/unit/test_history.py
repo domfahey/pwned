@@ -5,12 +5,14 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import ValidationError
 
 from pwned.history import (
+    _BUSY_TIMEOUT,
     ExposureHistoryStore,
     ExposureRecord,
     HistorySyncResult,
@@ -296,7 +298,7 @@ def test_read_only_history_reads_uncheckpointed_wal_changes(tmp_path: Path) -> N
                 2,
                 1,
             )
-        connect.assert_called_once_with(str(path))
+        connect.assert_called_once_with(str(path), timeout=_BUSY_TIMEOUT)
 
 
 @pytest.mark.parametrize("pending_sidecar", [None, "wal", "journal"])
@@ -389,7 +391,7 @@ def test_immutable_open_preserves_probe_error_when_unsafe(
     ):
         ExposureHistoryStore(path)
     assert raised.value is probe_error
-    connect.assert_called_once_with(str(path))
+    connect.assert_called_once_with(str(path), timeout=_BUSY_TIMEOUT)
     connection.close.assert_called_once_with()
 
 
@@ -912,3 +914,71 @@ def test_reconcile_scopes_and_reopened_filtered_domain_summary(tmp_path: Path) -
         assert domain_summary.new_in_latest_run == 1
         assert domain_summary.active_exposures == 2
         assert domain_summary.total_resolved == 0
+
+
+def _snapshot_args(present: bool, target: str = "alice@example.com") -> dict[str, Any]:
+    return {
+        "checked_targets": [("account", target)],
+        "observed_exposures": [("account", target, "breach", "Adobe")] if present else [],
+        "timestamp": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+
+
+def test_preview_snapshot_matches_record_without_changing_history(tmp_path: Path) -> None:
+    db_path = tmp_path / "history.db"
+    with ExposureHistoryStore(db_path) as store:
+        store.record_snapshot(**_snapshot_args(True))
+        before_run = store.latest_run_id()
+        before_rows = store.list_exposures(include_resolved=True)
+
+        preview = store.preview_snapshot(**_snapshot_args(False))
+
+        assert store.latest_run_id() == before_run
+        assert store.list_exposures(include_resolved=True) == before_rows
+        assert not store._conn.in_transaction
+        recorded = store.record_snapshot(**_snapshot_args(False))
+        assert preview == recorded
+        assert preview.resolved_exposures == 1
+        assert store.latest_run_id() == before_run + 1
+
+
+def test_preview_snapshot_on_empty_history_leaves_it_empty(tmp_path: Path) -> None:
+    with ExposureHistoryStore(tmp_path / "history.db") as store:
+        preview = store.preview_snapshot(**_snapshot_args(True))
+        assert (preview.run_id, preview.new_exposures) == (1, 1)
+        assert store.latest_run_id() == 0
+        assert store.list_exposures(include_resolved=True) == []
+
+
+def test_preview_snapshot_rejects_a_stale_run_id(tmp_path: Path) -> None:
+    db_path = tmp_path / "history.db"
+    with ExposureHistoryStore(db_path) as first, ExposureHistoryStore(db_path) as second:
+        started = first.latest_run_id()
+        second.record_snapshot(**_snapshot_args(True))
+        with pytest.raises(OSError, match="Monitor history changed"):
+            first.preview_snapshot(**_snapshot_args(False), started_after_run_id=started)
+        # A different target is not affected by the newer snapshot.
+        other = first.preview_snapshot(
+            **_snapshot_args(True, "bob@example.com"), started_after_run_id=started
+        )
+        assert other.new_exposures == 1
+
+
+def test_preview_snapshot_refuses_inside_a_transaction(tmp_path: Path) -> None:
+    with ExposureHistoryStore(tmp_path / "history.db") as store:
+        with store.transaction():
+            store.record_snapshot(**_snapshot_args(True))
+            with pytest.raises(RuntimeError, match="open transaction"):
+                store.preview_snapshot(**_snapshot_args(False))
+        assert store.latest_run_id() == 1
+        assert len(store.list_exposures()) == 1
+
+
+def test_connection_uses_a_thirty_second_busy_timeout(tmp_path: Path) -> None:
+    assert _BUSY_TIMEOUT == 30.0
+    with (
+        patch("pwned.history.sqlite3.connect", wraps=sqlite3.connect) as connect,
+        ExposureHistoryStore(tmp_path / "history.db"),
+    ):
+        pass
+    assert connect.call_args.kwargs["timeout"] == 30.0

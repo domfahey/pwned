@@ -1106,7 +1106,13 @@ def monitor(
     pagerduty_routing_key: str | None,
     fail_if_pwned: bool,
 ) -> None:
-    """Run declarative account and domain monitoring from a TOML config."""
+    """Run declarative account and domain monitoring from a TOML config.
+
+    With a history database, the report is printed and notifications are sent before
+    history is saved. A non-zero exit after the report means it was not saved, for example
+    because another run on the same targets saved first. Its findings are reported again by
+    the next run, or were already reported by the run that saved first.
+    """
     try:
         config = load_monitor_config(config_path)
     except ValueError as exc:

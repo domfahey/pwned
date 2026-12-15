@@ -133,6 +133,10 @@ class HistorySyncResult(_HIBPBase):
     summary: HistoryTrendSummary
 
 
+# Seconds a connection waits for another writer before "database is locked".
+_BUSY_TIMEOUT = 30.0
+
+
 def _format_timestamp(timestamp: datetime | None) -> str:
     if timestamp is None:
         return datetime.now(UTC).isoformat()
@@ -172,7 +176,7 @@ class ExposureHistoryStore:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db_path = db_path
-        self._conn = sqlite3.connect(str(db_path))
+        self._conn = sqlite3.connect(str(db_path), timeout=_BUSY_TIMEOUT)
         self._conn.row_factory = sqlite3.Row
         self._read_only = False
         try:
@@ -204,6 +208,7 @@ class ExposureHistoryStore:
             if path is None:
                 raise
             self._conn.close()
+            # Immutable connections take no locks, so no busy timeout is needed.
             self._conn = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
             self._conn.row_factory = sqlite3.Row
             self._conn.execute(probe)
@@ -296,6 +301,39 @@ class ExposureHistoryStore:
             # Serialize writers before checking which snapshot they are replacing.
             self._conn.execute("BEGIN IMMEDIATE")
             yield
+
+    def preview_snapshot(
+        self,
+        *,
+        checked_targets: Sequence[tuple[ExposureTargetType, str]],
+        observed_exposures: Sequence[tuple[ExposureTargetType, str, ExposureCategory, str]],
+        reconcile_scopes: Sequence[tuple[ExposureTargetType, str, ExposureCategory]] | None = None,
+        accounts_checked: int = 0,
+        domains_checked: int = 0,
+        timestamp: datetime | None = None,
+        started_after_run_id: int | None = None,
+    ) -> HistorySyncResult:
+        """Return what ``record_snapshot`` would return, leaving the database unchanged.
+
+        The snapshot is recorded inside a write transaction that is always rolled back,
+        so the write lock is released on return. Raises the same stale-history ``OSError``
+        as ``record_snapshot`` and refuses to run inside an open transaction.
+        """
+        if self._conn.in_transaction:
+            raise RuntimeError("preview_snapshot cannot run inside an open transaction")
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            return self.record_snapshot(
+                checked_targets=checked_targets,
+                observed_exposures=observed_exposures,
+                reconcile_scopes=reconcile_scopes,
+                accounts_checked=accounts_checked,
+                domains_checked=domains_checked,
+                timestamp=timestamp,
+                started_after_run_id=started_after_run_id,
+            )
+        finally:
+            self._conn.rollback()
 
     def record_snapshot(
         self,

@@ -11,10 +11,11 @@ import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
 import httpx
@@ -865,6 +866,18 @@ def _check_domain_target(
     )
 
 
+class _SnapshotArgs(TypedDict):
+    """Keyword arguments shared by the history preview and the final record."""
+
+    checked_targets: list[tuple[ExposureTargetType, str]]
+    observed_exposures: list[tuple[ExposureTargetType, str, ExposureCategory, str]]
+    reconcile_scopes: list[tuple[ExposureTargetType, str, ExposureCategory]]
+    accounts_checked: int
+    domains_checked: int
+    timestamp: datetime
+    started_after_run_id: int
+
+
 def run_monitor(
     config: MonitorConfig,
     client: HIBPClient,
@@ -964,25 +977,29 @@ def run_monitor(
         domains=domain_results,
         webhook_sent=False,
     )
-    # Stage before delivery. ExitStack unwinds history first, so a failed
-    # database commit also rolls back the published files.
+    # Order: preview history (no lock kept), notify (no locks), then commit history
+    # and publish baselines. Notifications never hold the SQLite write lock. ExitStack
+    # unwinds history first, so a failed database commit also rolls back published files.
     with ExitStack() as stack:
         publish_baselines = (
             stack.enter_context(_stage_baselines(pending)) if save_baselines and pending else None
         )
+        store: ExposureHistoryStore | None = None
+        snapshot_args: _SnapshotArgs | None = None
         if effective_db_path is not None:
             store = stack.enter_context(ExposureHistoryStore(effective_db_path))
-            stack.enter_context(store.transaction())
-            if not save_baselines and pending:
-                _check_baseline_versions(pending)
-            sync = store.record_snapshot(
+            snapshot_args = _SnapshotArgs(
                 checked_targets=checked_targets,
                 observed_exposures=observed_exposures,
                 reconcile_scopes=reconcile_scopes,
                 accounts_checked=len(config.accounts),
                 domains_checked=len(config.domains),
+                timestamp=datetime.now(UTC),
                 started_after_run_id=history_version,
             )
+            if not save_baselines and pending:
+                _check_baseline_versions(pending)
+            sync = store.preview_snapshot(**snapshot_args)
             # A file-only publisher does not take the SQLite write lock.
             if not save_baselines and pending:
                 _check_baseline_versions(pending)
@@ -1002,6 +1019,14 @@ def run_monitor(
         )
         if on_report is not None:
             on_report(report)
+        if store is not None and snapshot_args is not None:
+            # Commits when the stack unwinds; rejects targets changed since the run began.
+            stack.enter_context(store.transaction())
+            if not save_baselines and pending:
+                _check_baseline_versions(pending)
+            store.record_snapshot(**snapshot_args)
+            if not save_baselines and pending:
+                _check_baseline_versions(pending)
         if publish_baselines is not None:
             publish_baselines()
 
