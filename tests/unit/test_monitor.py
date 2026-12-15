@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 import smtplib
+import sqlite3
 import sys
-from datetime import date
+from contextlib import closing
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,7 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 from pydantic import ValidationError
+from pytest_httpx import HTTPXMock
 
 import pwned.monitor as monitor_module
 from pwned.baseline import BaselineError, save_baseline
@@ -2465,3 +2468,229 @@ def test_run_monitor_pagerduty_email_and_github_issue_notifications(
     gh_only_report = run_monitor(gh_only_cfg, pwned_stub)  # type: ignore[arg-type]
     assert gh_only_report.webhook_sent is False
     assert gh_only_report.notifications_sent == ["github_issue"]
+
+
+def _assert_history_unlocked(db: Path) -> None:
+    """Fail immediately if another connection cannot start a write transaction."""
+    with closing(sqlite3.connect(db, timeout=0)) as probe:
+        probe.execute("BEGIN IMMEDIATE")
+        probe.rollback()
+
+
+def _account_config(db: Path, email: str = "alice@example.com", **kwargs: Any) -> MonitorConfig:
+    return MonitorConfig(db_path=db, accounts=[MonitorAccountTarget(email=email)], **kwargs)
+
+
+def _client_finding(*names: str) -> Mock:
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name=n) for n in names])
+    return client
+
+
+def test_history_is_not_write_locked_during_notification_and_on_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    db = tmp_path / "history.db"
+    cfg = _account_config(
+        db, notify=MonitorNotifyConfig(webhook_url="https://hooks.example.test/alert")
+    )
+    seen: list[str] = []
+
+    def webhook(*args: Any, **kwargs: Any) -> bool:
+        _assert_history_unlocked(db)
+        seen.append("webhook")
+        return True
+
+    def on_report(report: MonitorReport) -> None:
+        _assert_history_unlocked(db)
+        seen.append("on_report")
+
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", webhook)
+    run_monitor(cfg, _client_finding("Adobe"), on_report=on_report)
+    assert seen == ["webhook", "on_report"]
+    with ExposureHistoryStore(db) as store:
+        assert store.latest_run_id() == 1
+
+
+def test_notifications_carry_previewed_resolution_and_history_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    db = tmp_path / "history.db"
+    cfg = _account_config(
+        db, notify=MonitorNotifyConfig(webhook_url="https://hooks.example.test/alert")
+    )
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", lambda *a, **kw: True)
+    run_monitor(cfg, _client_finding("Adobe"))
+
+    clean = Mock(spec=HIBPClient)
+    clean.search_account.return_value = SearchResult(breaches=[Breach(Name="Other")])
+    webhook_reports: list[MonitorReport] = []
+    callback_reports: list[MonitorReport] = []
+
+    def webhook(url: str, report: MonitorReport, **kwargs: Any) -> bool:
+        webhook_reports.append(report)
+        return True
+
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", webhook)
+    final = run_monitor(cfg, clean, on_report=callback_reports.append)
+
+    for report in (webhook_reports[0], callback_reports[0], final):
+        assert report.resolved_exposures == 1
+        assert report.history_summary is not None
+        assert report.history_summary.total_runs == 2
+        assert report.history_summary.resolved_in_latest_run == 1
+        assert report.history_summary.new_in_latest_run == 1
+    with ExposureHistoryStore(db) as store:
+        committed = store.get_trend_summary()
+    assert committed == final.history_summary
+
+
+def test_conflicting_run_during_notification_blocks_commit_and_baselines(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    baselines = tmp_path / "baselines"
+    cfg = _account_config(db, baseline_dir=baselines)
+    rival_cfg = _account_config(db)
+    mine = _client_finding("Adobe")
+    rival = _client_finding("Other")
+
+    def conflicting(report: MonitorReport) -> None:
+        _assert_history_unlocked(db)
+        assert run_monitor(rival_cfg, rival).new_exposures == 1
+
+    with pytest.raises(OSError, match="Monitor history changed"):
+        run_monitor(cfg, mine, save_baselines=True, on_report=conflicting)
+
+    with ExposureHistoryStore(db) as store:
+        assert store.get_trend_summary().total_runs == 1
+        assert [e.identifier for e in store.list_exposures()] == ["Other"]
+    assert not list(baselines.glob("account_*.json"))
+
+    # Nothing was consumed, so the next run reports the exposure again.
+    retry = run_monitor(cfg, mine, save_baselines=True)
+    assert retry.new_exposures == 1
+    assert list(baselines.glob("account_*.json"))
+
+
+def test_run_for_a_different_target_during_notification_does_not_block_commit(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "history.db"
+    cfg = _account_config(db)
+    other_cfg = _account_config(db, "bob@example.com")
+    other = _client_finding("Other")
+
+    def concurrent(report: MonitorReport) -> None:
+        _assert_history_unlocked(db)
+        run_monitor(other_cfg, other)
+
+    report = run_monitor(cfg, _client_finding("Adobe"), on_report=concurrent)
+    assert report.new_exposures == 1
+    with ExposureHistoryStore(db) as store:
+        assert store.get_trend_summary().total_runs == 2
+        assert {e.target for e in store.list_exposures()} == {
+            "alice@example.com",
+            "bob@example.com",
+        }
+
+
+def test_failed_webhook_leaves_history_uncommitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    db = tmp_path / "history.db"
+    cfg = _account_config(
+        db, notify=MonitorNotifyConfig(webhook_url="https://hooks.example.test/alert")
+    )
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        _assert_history_unlocked(db)
+        raise HIBPError("webhook failed")
+
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", fail)
+    deliver = Mock()
+    with pytest.raises(HIBPError, match="webhook failed"):
+        run_monitor(cfg, _client_finding("Adobe"), on_report=deliver)
+    deliver.assert_not_called()
+    with ExposureHistoryStore(db) as store:
+        assert store.latest_run_id() == 0
+        assert store.list_exposures(include_resolved=True) == []
+
+
+def test_history_only_run_rejects_baseline_published_during_on_report(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    config = MonitorConfig(
+        baseline_dir=tmp_path / "state",
+        db_path=db,
+        accounts=[MonitorAccountTarget(email="alice@example.com")],
+    )
+    client = _client_finding("Demo")
+
+    def publish_files(report: MonitorReport) -> None:
+        run_monitor(config.model_copy(update={"db_path": None}), client, save_baselines=True)
+
+    with pytest.raises(OSError, match="baseline changed"):
+        run_monitor(config, client, on_report=publish_files)
+    with ExposureHistoryStore(db) as store:
+        assert store.get_trend_summary().total_runs == 0
+
+
+def test_history_only_run_rejects_baseline_published_during_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db = tmp_path / "history.db"
+    config = MonitorConfig(
+        baseline_dir=tmp_path / "state",
+        db_path=db,
+        accounts=[MonitorAccountTarget(email="alice@example.com")],
+    )
+    client = _client_finding("Demo")
+    record = ExposureHistoryStore.record_snapshot
+    calls: list[int] = []
+
+    def record_then_publish(store: ExposureHistoryStore, **kwargs: Any) -> Any:
+        calls.append(1)
+        result = record(store, **kwargs)
+        if len(calls) == 2:
+            files_only = config.model_copy(update={"db_path": None})
+            run_monitor(files_only, client, save_baselines=True)
+        return result
+
+    monkeypatch.setattr(ExposureHistoryStore, "record_snapshot", record_then_publish)
+    deliver = Mock()
+    with pytest.raises(OSError, match="baseline changed"):
+        run_monitor(config, client, on_report=deliver)
+    deliver.assert_called_once()
+    assert len(calls) == 2
+    with ExposureHistoryStore(db) as store:
+        assert store.get_trend_summary().total_runs == 0
+
+
+def test_committed_snapshot_uses_the_timestamp_taken_before_notification(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db = tmp_path / "history.db"
+    times = [datetime(2020, 1, 1, 0, 0, tzinfo=UTC), datetime(2020, 1, 1, 0, 1, tzinfo=UTC)]
+    calls: list[int] = []
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> _Clock:
+            calls.append(1)
+            return times[min(len(calls), 2) - 1]  # type: ignore[return-value]
+
+    monkeypatch.setattr(monitor_module, "datetime", _Clock)
+    run_monitor(_account_config(db), _client_finding("Adobe"))
+    with ExposureHistoryStore(db) as store:
+        assert store.list_exposures()[0].first_seen_at == times[0].isoformat()
+
+
+def test_failed_on_report_leaves_history_uncommitted(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+
+    def fail(report: MonitorReport) -> None:
+        _assert_history_unlocked(db)
+        raise RuntimeError("callback failed")
+
+    with pytest.raises(RuntimeError, match="callback failed"):
+        run_monitor(_account_config(db), _client_finding("Adobe"), on_report=fail)
+    with ExposureHistoryStore(db) as store:
+        assert store.latest_run_id() == 0
