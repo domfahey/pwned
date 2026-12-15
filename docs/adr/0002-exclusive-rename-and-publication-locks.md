@@ -68,9 +68,16 @@ lock. Lock order is unchanged: SQLite first, then the baseline directory.
 
 Consequences:
 
-- A run on the same targets that commits while another run is notifying makes the slower run fail
-  after its alerts have gone out. Its findings are alerted twice: once by each run, or again by its
-  next run if the other run saved no baselines. Delivery stays at-least-once.
+- Two runs on the same targets that overlap now both send alerts. Before, the second run waited
+  for the first run's lock and then failed the stale check before notifying. Now neither run holds
+  a lock while notifying, so both previews pass, both runs alert, and whichever commits second
+  fails. Its findings are alerted twice: once by each run, or again by its next run if the other
+  run saved no baselines. Delivery stays at-least-once. Preventing this would need a per-target
+  claim held from preview to commit, with expiry so a crashed run cannot block a target. That is
+  not worth it while delivery is already at-least-once.
+- The failing run has already called `on_report`, so the CLI has already printed its report
+  when it exits non-zero. A non-zero exit after printed output means the report was not saved.
+  `pwned monitor --help` says so.
 - The previewed history summary (total runs, active exposures, total resolved, remediation rate)
   can differ from the committed state if runs on other targets commit in between. The returned
   report keeps the previewed values. Per-target figures (new and resolved exposures for this run's
