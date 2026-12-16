@@ -4,7 +4,7 @@ import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,17 @@ from pwned.models import Breach, Paste, SearchResult
 
 class BaselineError(ValueError):
     """A saved baseline is unreadable or has the wrong shape."""
+
+
+@contextlib.contextmanager
+def baseline_file_errors(path: Path) -> Iterator[None]:
+    """Name ``path`` in any BaselineError raised while diffing data loaded from it."""
+    try:
+        yield
+    except BaselineError as exc:
+        if str(path) in str(exc):
+            raise
+        raise BaselineError(f"Invalid baseline {path}: {exc}") from exc
 
 
 def save_baseline(path: Path, data: Any) -> Path:
@@ -49,7 +60,11 @@ def apply_baseline[T](
     diff: Callable[[T, Any], T],
 ) -> T:
     """Compare before replacing the snapshot, even when both paths are identical."""
-    result = diff(current, load_baseline(previous)) if previous is not None else current
+    result = current
+    if previous is not None:
+        loaded = load_baseline(previous)
+        with baseline_file_errors(previous):
+            result = diff(current, loaded)
     if destination is not None:
         save_baseline(destination, current)
     return result

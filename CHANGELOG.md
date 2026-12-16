@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Monitor runs no longer hold the history database write lock while sending notifications. History connections wait up to 30 s for the lock instead of failing after 5 s.
+- Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
 - Failed writes preserve other runs' saved baselines and roll back SQLite history. If restoration fails, the monitor retains backups and reports their location. Overlapping checks cannot overwrite newer findings for the same target.
 - Read-only history reports can calculate legacy changes without migrating the database. For runs with identical timestamps, reports use the recorded target types to narrow the candidates and warn about any remaining ambiguity.
