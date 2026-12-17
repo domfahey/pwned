@@ -745,7 +745,12 @@ class TestErrorHandling:
         assert res_sigint.exit_code == 130
         assert "Cancelled." in res_sigint.output
 
-        res_abort = cli_runner.invoke(cli, ["password"], input="")
+        # Not input="": before click 8.2.2 the test runner re-prompts forever at end of input.
+        def _abort(*args: object, **kwargs: object) -> None:
+            raise click.Abort
+
+        monkeypatch.setattr("pwned.cli.click.prompt", _abort)
+        res_abort = cli_runner.invoke(cli, ["password"])
         assert res_abort.exit_code == 130
         assert "Cancelled." in res_abort.output
 
@@ -2049,7 +2054,8 @@ class TestPasswordHashedOfflineConcurrencyStats:
         )
         assert res_prompt.exit_code == 0
         assert "Hash:" in res_prompt.stderr
-        assert json.loads(res_prompt.stdout) == {"count": 9}
+        # Some click releases echo the typed input to stdout in tests.
+        assert json.loads(res_prompt.stdout.rpartition(sha1_hex)[2]) == {"count": 9}
 
         res_bad = cli_runner.invoke(cli, ["password", "--hashed", "not-a-hash"])
         assert res_bad.exit_code == 2

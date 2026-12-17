@@ -99,5 +99,8 @@ lock behind.
 - Tests never touch the real OS keyring or other user state
   ([ADR 0004](docs/adr/0004-tests-never-touch-os-secret-stores.md)).
 - Integration tests are marked `integration`, excluded by default, and use HIBP's public test key.
-- CI runs on Linux, macOS, and Windows. It installs no optional extras, so code behind an extra
-  needs unit tests with fakes.
+- CI runs on Linux, macOS, and Windows without optional extras, so code behind an extra needs unit
+  tests with fakes. A separate Linux job installs every extra and also runs the tests marked `extras`
+  against the real packages, once on the lockfile and once on the minimum versions
+  ([ADR 0003](docs/adr/0003-loose-dependency-floors.md)).
+- CI also builds the Docker image and checks that it starts.

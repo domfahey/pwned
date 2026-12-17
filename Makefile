@@ -6,7 +6,7 @@ UV ?= uv
 PYTEST_ARGS ?=
 
 .PHONY: help install install-all doctor test test-integration coverage \
-        lint format type check docs docs-serve build clean
+        test-extras lint format type check docs docs-serve build clean
 
 help: ## Show available make targets
 	@awk 'BEGIN {FS = ":.*## "; printf "Usage:\n  make <target>\n"} /^##@/ { printf "\n%s\n", substr($$0, 5) } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -39,6 +39,9 @@ test: ## Run unit tests (excludes live integration tests)
 
 test-integration: ## Run live HIBP API integration tests
 	$(UV) run pytest -m integration tests/integration $(PYTEST_ARGS)
+
+test-extras: ## Test the real optional packages in a temporary environment
+	$(UV) run --isolated --all-extras pytest -m extras $(PYTEST_ARGS)
 
 coverage: ## Run unit tests with branch coverage report
 	$(UV) run pytest --cov=pwned --cov-branch --cov-report=term-missing $(PYTEST_ARGS)

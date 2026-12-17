@@ -13,7 +13,8 @@ Dependabot's default strategy for uv raises the minimums on every update. PR #37
 `cryptography>=44.0` to `>=51.0.1`, which forces a major upgrade on anyone using the `crypto` extra,
 even though nothing in `pwned` needs 51.
 
-CI runs `uv sync --frozen` without extras, so it never tests the minimums or the optional extras.
+When this was decided, CI ran `uv sync --frozen` without extras, so it never tested the minimums or
+the optional extras.
 
 ## Decision
 
@@ -28,5 +29,13 @@ CI runs `uv sync --frozen` without extras, so it never tests the minimums or the
 - Downstream projects keep the widest range that works.
 - The lockfile still moves forward, so CI and the Docker image test current releases.
 - A new `pwned` feature could quietly depend on a recent version while the minimum still says
-  older. Catching that needs a CI job that resolves lowest versions (`uv sync --resolution
-  lowest-direct`) with all extras. That job does not exist yet.
+  older. The `extras` CI job catches this: it runs the unit tests and the tests of the real optional
+  packages with all extras, once on the lockfile and once on the minimums (`uv sync --resolution
+  lowest-direct`, on the oldest supported Python).
+- The first run on the minimums found three that did not work on Python 3.12, so they were raised:
+  - `pydantic` 2.0 to 2.3. 2.0 has no Python 3.12 wheel and its source build fails.
+    `pydantic-settings` 2.1 needs 2.3.
+  - `pydantic-settings` 2.0 to 2.1. 2.0 crashes if `.env` has any key of five characters or
+    fewer, such as `DEBUG` or `PORT`.
+  - `pykeepass` 4.0 to 4.1. 4.0.0 cannot be installed, and 4.0.7 fails to import without
+    setuptools.

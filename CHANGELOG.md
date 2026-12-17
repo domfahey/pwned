@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. CI now tests the minimum versions, the optional extras and the Docker image build.
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.6.1 tarball.
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 

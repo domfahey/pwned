@@ -25,17 +25,17 @@ requires-python = ">=3.12"
 dependencies = [
     "click>=8.1",
     "httpx>=0.27",
-    "pydantic>=2.0",
-    "pydantic-settings>=2.0",
+    "pydantic>=2.3",
+    "pydantic-settings>=2.1",
     "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]
-keepass = ["pykeepass>=4.0"]
+keepass = ["pykeepass>=4.1"]
 keyring = ["keyring>=25.0"]
 crypto = ["cryptography>=44.0"]
 strength = ["zxcvbn>=4.4"]
-all = ["pykeepass>=4.0", "keyring>=25.0", "cryptography>=44.0", "zxcvbn>=4.4"]
+all = ["pykeepass>=4.1", "keyring>=25.0", "cryptography>=44.0", "zxcvbn>=4.4"]
 
 [project.urls]
 Homepage = "https://github.com/domfahey/pwned"
@@ -77,7 +77,7 @@ exclude = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=6.0",
-    "pytest-httpx>=0.35",
+    "pytest-httpx>=0.34",
     "ruff>=0.4",
     "mypy>=1.10",
 ]
@@ -87,9 +87,10 @@ docs = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration' --strict-markers"
+addopts = "-m 'not integration and not extras' --strict-markers"
 markers = [
     "integration: marks tests that hit the live API",
+    "extras: marks tests that need the real optional packages (make test-extras)",
 ]
 
 [tool.mypy]

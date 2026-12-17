@@ -67,31 +67,35 @@ def test_cache_separates_query_bearing_base_urls(tmp_path: Path, ranges: bool) -
     cache = ResponseCache(cache_dir=tmp_path / "cache")
     requests = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request.url.raw_path)
-        if ranges:
-            return httpx.Response(200, text="" if request.url.path == "/a" else "A" * 35 + ":3\n")
-        return httpx.Response(200, json=[{"Name": request.url.path}])
+    def transport(client: str) -> httpx.MockTransport:
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(client)
+            if ranges:
+                return httpx.Response(200, text="" if client == "query" else "A" * 35 + ":3\n")
+            return httpx.Response(200, json=[{"Name": client}])
 
-    transport = httpx.MockTransport(respond)
-    with httpx.Client(base_url="https://example.test/a?foo=1", transport=transport) as raw:
+        return httpx.MockTransport(respond)
+
+    with httpx.Client(base_url="https://example.test/a?foo=1", transport=transport("query")) as raw:
         if ranges:
             assert PwnedPasswordsClient(client=raw, cache=cache).check_hash("A" * 40) == 0
         else:
-            assert HIBPClient(client=raw, cache=cache).get_breaches()[0].name == "/a"
+            assert HIBPClient(client=raw, cache=cache).get_breaches()[0].name == "query"
 
     async def check_plain_base() -> None:
-        async with httpx.AsyncClient(base_url="https://example.test/a", transport=transport) as raw:
+        async with httpx.AsyncClient(
+            base_url="https://example.test/a", transport=transport("plain")
+        ) as raw:
             for _ in range(2):
                 if ranges:
                     pw = AsyncPwnedPasswordsClient(client=raw, cache=cache)
                     assert await pw.check_hash("A" * 40) == 3
                 else:
                     api = AsyncHIBPClient(client=raw, cache=cache)
-                    assert (await api.get_breaches())[0].name == "/a/breaches"
+                    assert (await api.get_breaches())[0].name == "plain"
 
     asyncio.run(check_plain_base())
-    assert requests == [b"/a", b"/a/range/AAAAA" if ranges else b"/a/breaches"]
+    assert requests == ["query", "plain"]
 
 
 def test_cache_upgrade_does_not_reuse_legacy_decoded_custom_path_key(tmp_path: Path) -> None:

@@ -45,3 +45,41 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest --cov=pwned --cov-branch --cov-fail-under=95 --cov-report=term-missing
       - run: uv build
+
+  # Runs the unit tests and the tests of the real optional packages (docs/adr/0003).
+  extras:
+    name: extras (${{ matrix.resolution }}, ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - resolution: locked
+            python-version: "3.14"
+            sync-args: --frozen
+          - resolution: lowest-direct
+            python-version: "3.12"
+            sync-args: --resolution lowest-direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --all-extras ${{ matrix.sync-args }}
+      - run: uv pip list
+      - run: uv run --no-sync pytest -m "not integration"
+
+  docker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag pwned:ci .
+      - run: docker run --rm --network none pwned:ci --version

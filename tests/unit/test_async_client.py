@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, call, patch
 
@@ -481,9 +482,12 @@ class TestAsyncEndpoints:
         asyncio.run(_run())
         requests = httpx_mock.get_requests()
         assert requests[2].method == "DELETE"
-        assert requests[3].read() == b'{"DomainName":"example.com"}'
-        assert requests[4].read() == b'{"DomainName":"example.com"}'
-        assert requests[5].read() == b'{"DomainName":"example.com","EmailAlias":"security"}'
+        assert json.loads(requests[3].read()) == {"DomainName": "example.com"}
+        assert json.loads(requests[4].read()) == {"DomainName": "example.com"}
+        assert json.loads(requests[5].read()) == {
+            "DomainName": "example.com",
+            "EmailAlias": "security",
+        }
 
     def test_generate_and_verify_meta_tag(self, httpx_mock: HTTPXMock) -> None:
         tag_html = '<meta name="hibp-verify" content="xyz789" />'
@@ -507,8 +511,8 @@ class TestAsyncEndpoints:
 
         asyncio.run(_run())
         requests = httpx_mock.get_requests()
-        assert requests[0].read() == b'{"DomainName":"example.com"}'
-        assert requests[1].read() == b'{"DomainName":"example.com"}'
+        assert json.loads(requests[0].read()) == {"DomainName": "example.com"}
+        assert json.loads(requests[1].read()) == {"DomainName": "example.com"}
 
     def test_pastes_stealer_logs_and_subscription(self, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(

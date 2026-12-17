@@ -7,6 +7,7 @@ make install          # Set up venv and install deps
 make doctor           # Verify environment and dependencies
 make test             # Run unit tests (integration excluded by default)
 make test-integration # Run integration tests (hits live API)
+make test-extras      # Test the real optional packages in a temporary environment
 make coverage         # Run unit tests with coverage report
 make lint             # Check code with ruff
 make format           # Auto-fix lint issues and format
@@ -77,6 +78,8 @@ Client families and features:
 
 - Unit tests use **pytest-httpx** for HTTP mocking and **click.testing.CliRunner** for CLI tests.
 - Test layout: `tests/unit/` and `tests/integration/`, shared fixtures in `tests/conftest.py`.
+- Tests of the real optional packages (`tests/unit/test_extras.py`) are marked `@pytest.mark.extras` and excluded
+  by default. Run with `make test-extras`. Other tests replace those packages with fakes.
 - Integration tests are marked `@pytest.mark.integration` and excluded by default.
   Run with `make test-integration`. They use the HIBP test API key (`00000000000000000000000000000000`)
   and test accounts on `hibp-integration-tests.com`.
