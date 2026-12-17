@@ -309,6 +309,7 @@ make install-all      # Install all optional extras and dependency groups
 make doctor           # Verify uv, Python, deps, extras, and API key source
 make test             # Run unit tests (integration excluded by default)
 make test-integration # Run live HIBP API integration tests (uses HIBP test key)
+make test-extras      # Test the real optional packages in a temporary environment
 make coverage         # Run unit tests with branch coverage report
 make lint             # Check code style and formatting with ruff
 make format           # Auto-fix lint issues and format code with ruff

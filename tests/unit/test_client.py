@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterator
 from datetime import date, datetime
 from unittest.mock import call, patch
@@ -927,7 +928,7 @@ class TestDomainVerification:
         assert result.txt_record_value == "hibp-verify=abc123"
         req = httpx_mock.get_request()
         assert req is not None
-        assert req.read() == b'{"DomainName":"example.com"}'
+        assert json.loads(req.read()) == {"DomainName": "example.com"}
 
     def test_verify_dns_token(self, client: HIBPClient, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
@@ -938,7 +939,7 @@ class TestDomainVerification:
         client.verify_dns_token("example.com")
         req = httpx_mock.get_request()
         assert req is not None
-        assert req.read() == b'{"DomainName":"example.com"}'
+        assert json.loads(req.read()) == {"DomainName": "example.com"}
 
     def test_send_verification_email(self, client: HIBPClient, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
@@ -949,7 +950,7 @@ class TestDomainVerification:
         client.send_verification_email("example.com", "security")
         req = httpx_mock.get_request()
         assert req is not None
-        assert req.read() == b'{"DomainName":"example.com","EmailAlias":"security"}'
+        assert json.loads(req.read()) == {"DomainName": "example.com", "EmailAlias": "security"}
 
     def test_generate_meta_tag(self, client: HIBPClient, httpx_mock: HTTPXMock) -> None:
         tag_html = '<meta name="hibp-verify" content="abc123" />'
@@ -963,7 +964,7 @@ class TestDomainVerification:
         assert result.meta_tag == tag_html
         req = httpx_mock.get_request()
         assert req is not None
-        assert req.read() == b'{"DomainName":"example.com"}'
+        assert json.loads(req.read()) == {"DomainName": "example.com"}
 
     def test_verify_meta_tag(self, client: HIBPClient, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
@@ -974,7 +975,7 @@ class TestDomainVerification:
         client.verify_meta_tag("example.com")
         req = httpx_mock.get_request()
         assert req is not None
-        assert req.read() == b'{"DomainName":"example.com"}'
+        assert json.loads(req.read()) == {"DomainName": "example.com"}
 
 
 class TestSearchAccount:

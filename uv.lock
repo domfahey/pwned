@@ -1350,10 +1350,10 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "keyring", marker = "extra == 'all'", specifier = ">=25.0" },
     { name = "keyring", marker = "extra == 'keyring'", specifier = ">=25.0" },
-    { name = "pydantic", specifier = ">=2.0" },
-    { name = "pydantic-settings", specifier = ">=2.0" },
-    { name = "pykeepass", marker = "extra == 'all'", specifier = ">=4.0" },
-    { name = "pykeepass", marker = "extra == 'keepass'", specifier = ">=4.0" },
+    { name = "pydantic", specifier = ">=2.3" },
+    { name = "pydantic-settings", specifier = ">=2.1" },
+    { name = "pykeepass", marker = "extra == 'all'", specifier = ">=4.1" },
+    { name = "pykeepass", marker = "extra == 'keepass'", specifier = ">=4.1" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "zxcvbn", marker = "extra == 'all'", specifier = ">=4.4" },
     { name = "zxcvbn", marker = "extra == 'strength'", specifier = ">=4.4" },
@@ -1365,7 +1365,7 @@ dev = [
     { name = "mypy", specifier = ">=1.10" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-cov", specifier = ">=6.0" },
-    { name = "pytest-httpx", specifier = ">=0.35" },
+    { name = "pytest-httpx", specifier = ">=0.34" },
     { name = "ruff", specifier = ">=0.4" },
 ]
 docs = [{ name = "mkdocs-material", specifier = ">=9.6" }]
