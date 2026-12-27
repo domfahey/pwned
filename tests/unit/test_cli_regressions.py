@@ -326,6 +326,38 @@ def test_catalog_failure_warns_without_losing_results(
     assert "warning" in result.stderr.lower()
 
 
+def test_rejected_audit_account_stays_out_of_notification(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock
+) -> None:
+    Path("data.csv").write_text(
+        "name,username,password\n"
+        "Rejected,rejected@example.test,fixture\n"
+        "Exposed,help@example.test,fixture\n"
+    )
+    Path("dump").write_text("A" * 40 + ":7\n")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200)
+        if "rejected" in request.url.path:
+            return httpx.Response(400)
+        return httpx.Response(200, json=[{"Name": "Demo"}])
+
+    httpx_mock.add_callback(respond, is_reusable=True)
+    args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
+    result = cli_runner.invoke(
+        cli, [*args, "--json", "--notify-webhook", "https://hooks.example.test/events"]
+    )
+    assert result.exit_code == 0, result.exception
+    [post] = httpx_mock.get_requests(method="POST")
+    payload = post.content.decode()
+    assert "help@example.test" in payload
+    assert "incomplete" in payload
+    assert "rejected@example.test" not in payload
+    assert "for 1 vault account(s)" in result.stderr
+    assert "rejected@example.test" not in result.stderr
+
+
 def test_invalid_csv_is_file_error(cli_runner: CliRunner) -> None:
     Path("data.csv").write_text("name,password\n" + "a" * (csv.field_size_limit() + 1) + ",x\n")
     result = cli_runner.invoke(cli, ["audit", "data.csv", "--source", "csv"])

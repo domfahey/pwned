@@ -1139,8 +1139,9 @@ def _collect_breach_findings(
     if catalog is None:
         warnings.append("Breach catalog unavailable. Site correlations are incomplete.")
     if rejected_emails:
+        # This text reaches notification webhooks, so give a count and not the addresses.
         warnings.append(
-            f"HIBP rejected lookups (HTTP 400) for {', '.join(sorted(rejected_emails))}. "
+            f"HIBP rejected lookups (HTTP 400) for {len(rejected_emails)} vault account(s). "
             "Account correlations are incomplete."
         )
     return findings, len(correlated_indices), " ".join(warnings) or None

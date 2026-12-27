@@ -3702,9 +3702,11 @@ def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: se
     ]
     assert sync_summary.breach_correlated_entries == len(names)
     if rejected:
-        assert sync_summary.catalog_warning is not None
-        assert "bob@example.com" in sync_summary.catalog_warning
-        assert "alice@example.com" not in sync_summary.catalog_warning
+        # The warning is sent to notification webhooks, so it must not name vault accounts.
+        assert sync_summary.catalog_warning == (
+            "HIBP rejected lookups (HTTP 400) for 1 vault account(s). "
+            "Account correlations are incomplete."
+        )
     else:
         assert sync_summary.catalog_warning is None
 
