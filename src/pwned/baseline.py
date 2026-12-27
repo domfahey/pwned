@@ -106,14 +106,19 @@ def diff_search_result(current: SearchResult, previous: Any) -> SearchResult:
     if not isinstance(previous, dict):
         raise BaselineError("Baseline search result must be a JSON object.")
 
-    new_breaches = diff_breaches(current.breaches, previous.get("breaches") or [])
-    new_pastes = _diff_pastes(current.pastes, previous.get("pastes") or [])
+    def field(name: str) -> Any:
+        # Only missing or null means "nothing seen"; other falsey values are malformed.
+        value = previous.get(name)
+        return [] if value is None else value
+
+    new_breaches = diff_breaches(current.breaches, field("breaches"))
+    new_pastes = _diff_pastes(current.pastes, field("pastes"))
 
     new_stealer_logs: list[str] | None
     if current.stealer_logs is None:
         new_stealer_logs = None
     else:
-        raw_logs = previous.get("stealer_logs") or []
+        raw_logs = field("stealer_logs")
         if not isinstance(raw_logs, list):
             raise BaselineError("Baseline stealer_logs must be a JSON array.")
         seen_logs = {entry for entry in raw_logs if isinstance(entry, str)}

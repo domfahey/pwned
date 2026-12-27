@@ -2710,6 +2710,20 @@ def test_malformed_account_baseline_error_names_the_file(tmp_path: Path) -> None
         run_monitor(config, client)
 
 
+@pytest.mark.parametrize("value", [{}, "", 0, False], ids=["dict", "str", "zero", "false"])
+def test_falsey_malformed_account_baseline_field_fails_closed(tmp_path: Path, value: Any) -> None:
+    config = MonitorConfig(
+        baseline_dir=tmp_path, accounts=[MonitorAccountTarget(email="alice@example.com")]
+    )
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    run_monitor(config, client, save_baselines=True)
+    (path,) = tmp_path.glob("account_*_pastes.json")
+    path.write_text(json.dumps({"pastes": value}))
+    with pytest.raises(BaselineError, match=f"Baseline pastes in {re.escape(str(path))} "):
+        run_monitor(config, client)
+
+
 @pytest.mark.parametrize(
     ("snapshot", "message"),
     [

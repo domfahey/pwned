@@ -326,7 +326,7 @@ def _load_account_snapshot(path: Path) -> dict[str, Any]:
 def _account_field(snapshot: dict[str, Any], field: str, path: Path, default: Any = None) -> Any:
     """Check shape here: account diffs mix fields from several files, so they cannot name one."""
     value = snapshot.get(field, default)
-    if value and not isinstance(value, list):
+    if value is not None and not isinstance(value, list):
         raise BaselineError(f"Baseline {field} in {path} must be a JSON array.")
     return value
 

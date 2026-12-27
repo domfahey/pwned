@@ -198,6 +198,10 @@ def test_diff_search_result_invalid_previous_type_raises_value_error(previous: A
     [
         ({"pastes": "not-a-list"}, SearchResult()),
         ({"stealer_logs": "not-a-list"}, SearchResult(stealer_logs=["a.com"])),
+        ({"breaches": {}}, SearchResult(breaches=[Breach(Name="Adobe")])),
+        ({"breaches": 0}, SearchResult()),
+        ({"pastes": ""}, SearchResult()),
+        ({"stealer_logs": False}, SearchResult(stealer_logs=["a.com"])),
     ],
 )
 def test_diff_search_result_invalid_nested_types_raise_value_error(
