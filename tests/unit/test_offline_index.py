@@ -657,6 +657,13 @@ class TestCompactIndex:
             build_compact_index(source, output)
         assert not output.exists()
 
+        # A Bloom filter does not need globally sorted records, so both files are usable.
+        bloom = tmp_path / "out.pwned-bloom"
+        assert build_bloom_filter(source, bloom).item_count == 2
+        with BloomFilterReader(bloom) as reader:
+            assert reader.lookup_hash("0000A" + "1" * 35) == 1
+            assert reader.lookup_hash("0000A" + "0" * 35) == 1
+
 
 class TestBloomFilter:
     def test_compute_bloom_params_and_positions(self) -> None:

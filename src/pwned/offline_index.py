@@ -238,20 +238,20 @@ def _atomic_open_binary(target: Path) -> Iterator[BinaryIO]:
 
 def _list_prefix_files(directory: Path) -> list[tuple[int, Path]]:
     files: list[tuple[int, Path]] = []
-    seen: dict[int, Path] = {}
     for entry in directory.iterdir():
         if entry.is_file() and _PREFIX_FILE_RE.fullmatch(entry.name):
-            prefix_int = int(entry.stem, 16)
-            # Case-variant names (0000A.txt / 0000a.txt) would form two unsorted runs.
-            if prefix_int in seen:
-                raise ValueError(
-                    f"Duplicate prefix files for {entry.stem.upper()}: "
-                    f"{seen[prefix_int].name} and {entry.name}"
-                )
-            seen[prefix_int] = entry
-            files.append((prefix_int, entry))
+            files.append((int(entry.stem, 16), entry))
     files.sort(key=lambda item: item[0])
     return files
+
+
+def _reject_duplicate_prefixes(prefix_files: list[tuple[int, Path]]) -> None:
+    """Case-variant names (0000A.txt / 0000a.txt) would form two unsorted runs of records."""
+    for (first, first_path), (second, second_path) in itertools.pairwise(prefix_files):
+        if first == second:
+            raise ValueError(
+                f"Duplicate prefix files for {first:05X}: {first_path.name} and {second_path.name}"
+            )
 
 
 def _resolve_directory_ntlm(
@@ -394,6 +394,7 @@ def build_compact_index(
     started = time.monotonic()
     if source_fmt == "directory":
         prefix_files = _list_prefix_files(source)
+        _reject_duplicate_prefixes(prefix_files)
         resolved_ntlm = _resolve_directory_ntlm(source, prefix_files, ntlm=ntlm)
         records = _iter_directory_records(prefix_files, ntlm=resolved_ntlm)
     else:
