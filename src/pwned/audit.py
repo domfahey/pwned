@@ -1552,7 +1552,7 @@ def audit_entries(
             if entry.is_hash:
                 counts[key] = client.check_hash(
                     entry.password,
-                    ntlm=(entry.hash_type == "ntlm" or ntlm),
+                    ntlm=_entry_is_ntlm(entry, ntlm),
                     pad=pad,
                 )
             else:
@@ -1619,7 +1619,7 @@ async def async_audit_entries(
             if is_hash:
                 count = await client.check_hash(
                     secret,
-                    ntlm=(hash_type == "ntlm" or ntlm),
+                    ntlm=(hash_type == "ntlm" or (hash_type is None and ntlm)),
                     pad=pad,
                 )
             else:

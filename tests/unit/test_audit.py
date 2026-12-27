@@ -3603,3 +3603,29 @@ class TestBreachCorrelation:
         assert async_empty.breach_findings == []
         assert async_empty.breach_correlated_entries == 0
         assert "breach_findings" in async_empty.model_dump(exclude_unset=True)
+
+
+def test_global_ntlm_does_not_override_explicit_sha1_hash_type() -> None:
+    sha1_hash = _sha1_upper("typed-sha1")
+    untyped_hash = _ntlm_upper("untyped")
+    entries = [
+        AuditEntry(name="Typed", username="u1", password=sha1_hash, is_hash=True, hash_type="sha1"),
+        AuditEntry(name="Untyped", username="u2", password=untyped_hash, is_hash=True),
+    ]
+    expected = {sha1_hash: False, untyped_hash: True}
+
+    sync_client = MagicMock(spec=PwnedPasswordsClient)
+    sync_client.check_hash.return_value = 0
+    audit_entries(entries, sync_client, ntlm=True)
+    sync_calls = {c.args[0]: c.kwargs["ntlm"] for c in sync_client.check_hash.call_args_list}
+    assert sync_calls == expected
+
+    async_calls: dict[str, bool] = {}
+
+    class _AsyncClient:
+        async def check_hash(self, hash_hex: str, *, ntlm: bool = False, pad: bool = False) -> int:
+            async_calls[hash_hex] = ntlm
+            return 0
+
+    asyncio.run(async_audit_entries(entries, _AsyncClient(), ntlm=True))  # type: ignore[arg-type]
+    assert async_calls == expected
