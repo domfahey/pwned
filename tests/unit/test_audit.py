@@ -3627,19 +3627,24 @@ class TestBreachCorrelation:
         assert "breach_findings" in async_empty.model_dump(exclude_unset=True)
 
 
-def test_rejected_account_format_does_not_abort_breach_correlation() -> None:
+@pytest.mark.parametrize("rejected", [set(), {"bob@example.com"}], ids=["accepted", "rejected"])
+def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: set[str]) -> None:
     entries = [
-        AuditEntry(name="Bad", username="a@b@c", password="pw-1"),
-        AuditEntry(name="Good", username="alice@example.com", password="pw-2"),
+        AuditEntry(name="Malformed", username="a@b@c", password="pw-1"),
+        AuditEntry(name="Bob", username="bob@example.com", password="pw-2"),
+        AuditEntry(name="Good", username="alice@example.com", password="pw-3"),
     ]
+    requested: list[str] = []
 
     def lookup(email: str) -> list[Breach]:
-        if email == "a@b@c":
+        requested.append(email)
+        if email in rejected:
             raise BadRequestError("Bad request")
         return [Breach(Name="Adobe")]
 
     def stealer(email: str) -> list[str]:
-        if email == "a@b@c":
+        requested.append(email)
+        if email in rejected:
             raise BadRequestError("Bad request")
         return ["shop.test"]
 
@@ -3689,7 +3694,19 @@ def test_rejected_account_format_does_not_abort_breach_correlation() -> None:
         )
     )
     assert sync_summary == async_summary
-    assert sync_summary.breach_correlated_entries == 1
+    # A malformed username is not an email address, so it is never sent.
+    assert set(requested) == {"bob@example.com", "alice@example.com"}
+    names = ["Good"] if rejected else ["Bob", "Good"]
+    assert [(f.source, f.name) for f in sync_summary.breach_findings] == [
+        (source, name) for source in ("account_breach", "stealer_log") for name in names
+    ]
+    assert sync_summary.breach_correlated_entries == len(names)
+    if rejected:
+        assert sync_summary.catalog_warning is not None
+        assert "bob@example.com" in sync_summary.catalog_warning
+        assert "alice@example.com" not in sync_summary.catalog_warning
+    else:
+        assert sync_summary.catalog_warning is None
 
 
 def test_global_ntlm_does_not_override_explicit_sha1_hash_type() -> None:

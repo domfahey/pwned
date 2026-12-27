@@ -1051,7 +1051,7 @@ def _normalize_email(username: str) -> str | None:
     if "@" not in cleaned or any(ch.isspace() for ch in cleaned):
         return None
     local, _, domain = cleaned.partition("@")
-    if not local or not domain:
+    if not local or not domain or "@" in domain:
         return None
     return cleaned
 
@@ -1076,6 +1076,7 @@ def _collect_breach_findings(
     catalog: Sequence[Breach] | None,
     account_breaches_by_email: Mapping[str, list[str]],
     stealer_logs_by_email: Mapping[str, list[str]],
+    rejected_emails: AbstractSet[str],
 ) -> _BreachCorrelation:
     catalog_index = _index_breach_catalog(catalog or [])
     findings: list[BreachCorrelationFinding] = []
@@ -1134,10 +1135,15 @@ def _collect_breach_findings(
     findings.sort(
         key=lambda finding: (finding.source, finding.name, finding.username, finding.domain)
     )
-    warning = (
-        "Breach catalog unavailable. Site correlations are incomplete." if catalog is None else None
-    )
-    return findings, len(correlated_indices), warning
+    warnings: list[str] = []
+    if catalog is None:
+        warnings.append("Breach catalog unavailable. Site correlations are incomplete.")
+    if rejected_emails:
+        warnings.append(
+            f"HIBP rejected lookups (HTTP 400) for {', '.join(sorted(rejected_emails))}. "
+            "Account correlations are incomplete."
+        )
+    return findings, len(correlated_indices), " ".join(warnings) or None
 
 
 def _correlate_breaches_sync(
@@ -1160,6 +1166,8 @@ def _correlate_breaches_sync(
 
     account_breaches_by_email: dict[str, list[str]] = {}
     stealer_logs_by_email: dict[str, list[str]] = {}
+    # One rejected username must not abort the audit, but it was not checked either.
+    rejected_emails: set[str] = set()
     if hibp_client is not None and _client_has_api_key(hibp_client):
         unique_emails = list(
             dict.fromkeys(
@@ -1171,16 +1179,20 @@ def _correlate_breaches_sync(
         for email in unique_emails:
             try:
                 breaches = hibp_client.get_account_breaches(email, truncate=True)
-            # HIBP answers 400 for addresses it cannot accept; one bad username must not
-            # abort the whole audit.
-            except (NotFoundError, BadRequestError):
+            except NotFoundError:
+                breaches = []
+            except BadRequestError:
+                rejected_emails.add(email)
                 breaches = []
             if breaches:
                 account_breaches_by_email[email] = sorted({b.name for b in breaches})
             if include_stealer_logs:
                 try:
                     stealer_domains = hibp_client.get_stealer_logs_by_email(email)
-                except (NotFoundError, BadRequestError):
+                except NotFoundError:
+                    stealer_domains = []
+                except BadRequestError:
+                    rejected_emails.add(email)
                     stealer_domains = []
                 if stealer_domains:
                     stealer_logs_by_email[email] = sorted(set(stealer_domains))
@@ -1190,6 +1202,7 @@ def _correlate_breaches_sync(
         catalog=catalog,
         account_breaches_by_email=account_breaches_by_email,
         stealer_logs_by_email=stealer_logs_by_email,
+        rejected_emails=rejected_emails,
     )
 
 
@@ -1214,6 +1227,8 @@ async def _correlate_breaches_async(
 
     account_breaches_by_email: dict[str, list[str]] = {}
     stealer_logs_by_email: dict[str, list[str]] = {}
+    # One rejected username must not abort the audit, but it was not checked either.
+    rejected_emails: set[str] = set()
     if hibp_client is not None and _client_has_api_key(hibp_client):
         unique_emails = list(
             dict.fromkeys(
@@ -1228,13 +1243,19 @@ async def _correlate_breaches_async(
             async with semaphore:
                 try:
                     breaches = await active_client.get_account_breaches(email, truncate=True)
-                except (NotFoundError, BadRequestError):
+                except NotFoundError:
+                    breaches = []
+                except BadRequestError:
+                    rejected_emails.add(email)
                     breaches = []
                 stealer_domains: list[str] = []
                 if include_stealer_logs:
                     try:
                         stealer_domains = await active_client.get_stealer_logs_by_email(email)
-                    except (NotFoundError, BadRequestError):
+                    except NotFoundError:
+                        stealer_domains = []
+                    except BadRequestError:
+                        rejected_emails.add(email)
                         stealer_domains = []
                 return (
                     email,
@@ -1254,6 +1275,7 @@ async def _correlate_breaches_async(
         catalog=catalog,
         account_breaches_by_email=account_breaches_by_email,
         stealer_logs_by_email=stealer_logs_by_email,
+        rejected_emails=rejected_emails,
     )
 
 
