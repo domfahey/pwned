@@ -86,8 +86,8 @@ def load_input_file(
     deduplicate: bool = True,
     skip_empty: bool = True,
 ) -> list[str]:
-    """Load and parse a UTF-8 newline-delimited input file."""
-    with path.open("r", encoding="utf-8") as handle:
+    """Load and parse a UTF-8 newline-delimited input file, with or without a BOM."""
+    with path.open("r", encoding="utf-8-sig") as handle:
         return parse_input_lines(
             handle,
             strip=strip,

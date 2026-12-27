@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -177,6 +177,12 @@ def cli(
     ctx.obj["use_cache"] = use_cache
     ctx.obj["outfile"] = outfile
     ctx.obj["force"] = force
+
+
+def _stdin_lines() -> Iterator[str]:
+    """Yield stdin lines, dropping the UTF-8 BOM that may start the stream."""
+    for index, line in enumerate(sys.stdin):
+        yield line.removeprefix("\ufeff") if index == 0 else line
 
 
 def _apply_breach_filters(
@@ -537,7 +543,7 @@ def account(
         raise click.UsageError("Cannot combine breach filter/sort options with --file or --stdin.")
 
     accounts = (
-        load_input_file(input_file) if input_file is not None else parse_input_lines(sys.stdin)
+        load_input_file(input_file) if input_file is not None else parse_input_lines(_stdin_lines())
     )
     if not accounts:
         raise click.UsageError("No accounts provided.")
@@ -1094,7 +1100,7 @@ def password(
 
     if from_stdin:
         lines = parse_input_lines(
-            sys.stdin,
+            _stdin_lines(),
             strip=False,
             ignore_comments=False,
             deduplicate=False,

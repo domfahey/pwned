@@ -10,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 from pytest_httpx import HTTPXMock
 
+from pwned.audit import load_custom_wordlist
 from pwned.cli import cli
 from pwned.history import ExposureHistoryStore
 
@@ -521,3 +522,9 @@ def test_account_batch_ignores_leading_utf8_bom(
     assert paths[0].startswith("/api/v3/breachedaccount/ops%40example.test")
     assert [r["account"] for r in json.loads(result.stdout)] == [EMAIL]
     assert result.exit_code == 8
+
+
+def test_custom_wordlist_removes_only_one_bom(tmp_path: Path) -> None:
+    path = tmp_path / "words.txt"
+    path.write_text("\ufeff\ufeffword\nother\n", encoding="utf-8")
+    assert load_custom_wordlist(path) == ["\ufeffword", "other"]
