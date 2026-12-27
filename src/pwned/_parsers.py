@@ -44,8 +44,11 @@ def parse_input_lines(
     """Normalize, filter, and optionally deduplicate input lines while preserving order."""
     seen: set[str] = set()
     result: list[str] = []
-    for raw in lines:
+    for index, raw in enumerate(lines):
         value = raw.rstrip("\r\n")
+        if index == 0:
+            # A UTF-8 BOM marks the stream, not the first value; later U+FEFF is kept.
+            value = value.removeprefix("\ufeff")
         if strip:
             value = value.strip()
         if skip_empty and not value:

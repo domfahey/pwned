@@ -469,3 +469,55 @@ def test_monitor_retries_failed_output_without_advancing_state(
         assert data["new_exposures"] == data["history_summary"]["new_in_latest_run"] == expected
     if failure == "webhook":
         assert len(api.get_requests(method="POST")) == 2
+
+
+def _sha1_upper(value: str) -> str:
+    return hashlib.sha1(value.encode()).hexdigest().upper()
+
+
+@pytest.mark.parametrize("source", ["--file", "--stdin"])
+def test_password_batch_ignores_leading_utf8_bom(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, tmp_path: Path, source: str
+) -> None:
+    pwned = _sha1_upper("password")
+    later = _sha1_upper("\ufeffsecond")
+    requested: list[str] = []
+
+    def ranges(request: httpx.Request) -> httpx.Response:
+        prefix = request.url.path.rsplit("/", 1)[-1]
+        requested.append(prefix)
+        return httpx.Response(200, text=f"{pwned[5:]}:9" if prefix == pwned[:5] else "")
+
+    httpx_mock.add_callback(ranges, is_reusable=True)
+    body = "\ufeffpassword\n\ufeffsecond\n"
+    args = ["password", "--json", "--fail-if-pwned"]
+    if source == "--file":
+        path = tmp_path / "passwords.txt"
+        path.write_text(body, encoding="utf-8")
+        result = cli_runner.invoke(cli, [*args, "--file", str(path)])
+    else:
+        result = cli_runner.invoke(cli, [*args, "--stdin"], input=body)
+
+    assert sorted(requested) == sorted([pwned[:5], later[:5]])
+    assert [r["status"] for r in json.loads(result.stdout)] == ["pwned", "clean"]
+    assert result.exit_code == 8
+
+
+@pytest.mark.parametrize("source", ["--file", "--stdin"])
+def test_account_batch_ignores_leading_utf8_bom(
+    cli_runner: CliRunner, api: HTTPXMock, tmp_path: Path, source: str
+) -> None:
+    body = f"\ufeff{EMAIL}\n"
+    args = ["account", "--rpm", "1000", "--json", "--fail-if-pwned"]
+    if source == "--file":
+        path = tmp_path / "accounts.txt"
+        path.write_text(body, encoding="utf-8")
+        result = cli_runner.invoke(cli, [*args, "--file", str(path)])
+    else:
+        result = cli_runner.invoke(cli, [*args, "--stdin"], input=body)
+
+    paths = [request.url.raw_path.decode() for request in api.get_requests()]
+    assert len(paths) == 1
+    assert paths[0].startswith("/api/v3/breachedaccount/ops%40example.test")
+    assert [r["account"] for r in json.loads(result.stdout)] == [EMAIL]
+    assert result.exit_code == 8
