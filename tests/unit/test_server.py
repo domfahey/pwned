@@ -1036,13 +1036,41 @@ class TestReadFileRangeMalformedLines:
             "F" * 41 + ":1",
             "F" * 40 + ":12x",
             "F" * 40 + ":",
+            "F" * 40 + ":-1",
+            "F" * 40 + ":+1",
+            "F" * 40 + ":1_0",
         ],
-        ids=["short", "ntlm-width", "too-long", "bad-count", "empty-count"],
+        ids=[
+            "short",
+            "ntlm-width",
+            "too-long",
+            "bad-count",
+            "empty-count",
+            "negative-count",
+            "plus-signed-count",
+            "underscore-count",
+        ],
     )
     def test_malformed_hex_probe_does_not_hide_later_range(self, tmp_path: Path, junk: str) -> None:
         body = "A" * 40 + f":1\n{junk}\n" + "B" * 40 + ":2\n"
         assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
         assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+
+    def test_malformed_count_does_not_end_matching_range(self, tmp_path: Path) -> None:
+        first = "BBBBB" + "0" * 35
+        last = "BBBBB" + "1" * 35
+        body = "A" * 40 + f":1\n{first}:1\n" + "F" * 40 + f":-1\n{last}:2\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"0" * 35: 1, "1" * 35: 2}
+
+    def test_zero_count_record_still_orders_search(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\n" + "B" * 40 + ":0\n" + "C" * 40 + ":2\n"
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+        assert self._read(tmp_path, body, "BBBBB") == {}
+        assert self._read(tmp_path, body, "CCCCC") == {"C" * 35: 2}
+
+    def test_matching_record_with_signed_count_is_still_reported(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\n" + "B" * 40 + ":+2\n" + "C" * 40 + ":3\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
 
     def test_ntlm_dump_ignores_sha1_width_probe(self, tmp_path: Path) -> None:
         body = "A" * 32 + ":1\n" + "F" * 40 + ":1\n" + "B" * 32 + ":2\n"

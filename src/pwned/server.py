@@ -124,17 +124,25 @@ def _check_offline_mode(*, configured_ntlm: bool, requested_ntlm: bool) -> None:
         )
 
 
-def _record_hash(raw_line: bytes, hash_len: int) -> bytes | None:
-    """Return the uppercase hash of a ``HASH:COUNT`` dump line, or None if it is not a record."""
-    entry_hash, _, raw_count = raw_line.strip().partition(b":")
-    normalized = entry_hash.strip().upper()
+def _line_hash(raw_line: bytes, hash_len: int) -> bytes | None:
+    """Return the uppercase hash that starts a dump line, or None if it is not a valid hash."""
+    normalized = raw_line.partition(b":")[0].strip().upper()
     if len(normalized) != hash_len or not _HEX_BYTES.fullmatch(normalized):
+        return None
+    return normalized
+
+
+def _record_hash(raw_line: bytes, hash_len: int) -> bytes | None:
+    """Return the hash of a well-formed ``HASH:COUNT`` line, the only kind trusted for ordering."""
+    raw_count = raw_line.partition(b":")[2].strip()
+    # int() alone also accepts signs and underscores.
+    if not raw_count.isdigit():
         return None
     try:
         int(raw_count)
-    except ValueError:
+    except ValueError:  # Longer than Python's integer conversion limit.
         return None
-    return normalized
+    return _line_hash(raw_line, hash_len)
 
 
 def _read_file_range(file_handle: BinaryIO, prefix: str, *, ntlm: bool) -> dict[str, int]:
@@ -166,13 +174,14 @@ def _read_file_range(file_handle: BinaryIO, prefix: str, *, ntlm: bool) -> dict[
     file_handle.seek(low)
     matching_lines: list[str] = []
     while raw_line := file_handle.readline():
-        record_hash = _record_hash(raw_line, hash_len)
-        if record_hash is None:
+        line_hash = _line_hash(raw_line, hash_len)
+        if line_hash is None:
             continue
-        if record_hash[:5] != target:
+        if line_hash[:5] == target:
+            line_text = raw_line.decode("utf-8", errors="ignore").strip()
+            matching_lines.append(line_text[5:])
+        elif _record_hash(raw_line, hash_len) is not None:
             break
-        line_text = raw_line.decode("utf-8", errors="ignore").strip()
-        matching_lines.append(line_text[5:])
 
     return _parse_range_response("\n".join(matching_lines))
 
