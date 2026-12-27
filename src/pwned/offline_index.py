@@ -4,6 +4,7 @@ import contextlib
 import itertools
 import math
 import mmap
+import operator
 import os
 import re
 import struct
@@ -449,13 +450,17 @@ class CompactIndexReader:
             file_ntlm, record_count = _parse_compact_header(header, file_size)
             _check_reader_mode(file_ntlm, ntlm, kind="Compact index", path=self._path)
             mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
-            first = struct.unpack_from("<Q", mm, _JUMP_TABLE_OFFSET)[0]
-            last = struct.unpack_from("<Q", mm, _JUMP_TABLE_OFFSET + PREFIX_COUNT * 8)[0]
-            if first != 0 or last != record_count:
+            offsets = _JUMP_TABLE_STRUCT.unpack_from(mm, _JUMP_TABLE_OFFSET)
+            # Ordered offsets with these endpoints are also all within the record count.
+            if (
+                offsets[0] != 0
+                or offsets[-1] != record_count
+                or not all(map(operator.le, offsets, itertools.islice(offsets, 1, None)))
+            ):
                 mm.close()
                 raise ValueError(
-                    f"Corrupt compact index jump table: spans [{first}, {last}) "
-                    f"but the header records {record_count} entries"
+                    f"Corrupt compact index jump table: offsets must ascend from 0 "
+                    f"to the {record_count} entries in the header"
                 )
         except BaseException:
             handle.close()

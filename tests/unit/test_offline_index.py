@@ -593,6 +593,7 @@ class TestCompactIndex:
         with pytest.raises(ValueError, match="Corrupt compact index"):
             CompactIndexReader(bad_end)
 
+        # Offsets that stay in order can only be checked against the records, on lookup.
         # Empty span for an occupied prefix.
         empty = fresh("empty")
         self._corrupt_jump(empty, b + 1, 1)
@@ -605,20 +606,14 @@ class TestCompactIndex:
         # Reversed span.
         reversed_span = fresh("reversed")
         self._corrupt_jump(reversed_span, b + 1, 0)
-        with (
-            CompactIndexReader(reversed_span) as reader,
-            pytest.raises(OSError, match="Corrupt compact index"),
-        ):
-            reader.get_range("BBBBB")
+        with pytest.raises(ValueError, match="Corrupt compact index"):
+            CompactIndexReader(reversed_span)
 
         # Span extending beyond the record count.
         oversized = fresh("oversized")
         self._corrupt_jump(oversized, c + 1, 10)
-        with CompactIndexReader(oversized) as reader:
-            with pytest.raises(OSError, match="Corrupt compact index"):
-                reader.get_range("CCCCC")
-            with pytest.raises(OSError, match="Corrupt compact index"):
-                reader.lookup_hash("CCCCC" + "F" * 35)
+        with pytest.raises(ValueError, match="Corrupt compact index"):
+            CompactIndexReader(oversized)
 
         # Another prefix's records assigned to a bucket.
         misplaced = fresh("misplaced")
