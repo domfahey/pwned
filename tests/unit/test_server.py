@@ -948,6 +948,26 @@ class TestServerLifecycleAndLogging:
         # Idempotent close after context exit
         server.close()
 
+    def test_backend_failure_closes_listening_socket(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import pwned.server as server_module
+
+        created: list[Any] = []
+        real_init = server_module._RangeThreadingHTTPServer.__init__
+
+        def record_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            real_init(self, *args, **kwargs)
+            created.append(self)
+
+        def fail_backend(**kwargs: Any) -> None:
+            raise RuntimeError("backend failed")
+
+        monkeypatch.setattr(server_module._RangeThreadingHTTPServer, "__init__", record_init)
+        monkeypatch.setattr(server_module, "_UpstreamProxyBackend", fail_backend)
+        with pytest.raises(RuntimeError, match="backend failed"):
+            PwnedRangeServer(host="127.0.0.1", port=0)
+        (httpd,) = created
+        assert httpd.socket.fileno() == -1
+
     def test_access_log_toggle(
         self,
         tmp_path: Path,

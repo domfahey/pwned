@@ -475,22 +475,27 @@ class PwnedRangeServer:
         self._httpd = _RangeThreadingHTTPServer((host, port), self)
 
         self._backend: _RangeBackend
-        if offline_path is not None:
-            if offline_format == "directory":
-                self._backend = _OfflineDirectoryBackend(validated)
-            elif offline_format == "compact":
-                self._backend = _OfflineCompactBackend(offline_path, ntlm=ntlm)
+        try:
+            if offline_path is not None:
+                if offline_format == "directory":
+                    self._backend = _OfflineDirectoryBackend(validated)
+                elif offline_format == "compact":
+                    self._backend = _OfflineCompactBackend(offline_path, ntlm=ntlm)
+                else:
+                    self._backend = _OfflineFileBackend(offline_path, ntlm=ntlm)
             else:
-                self._backend = _OfflineFileBackend(offline_path, ntlm=ntlm)
-        else:
-            self._backend = _UpstreamProxyBackend(
-                user_agent=user_agent,
-                timeout=timeout,
-                cache=cache,
-                proxy=proxy,
-                upstream_pad=upstream_pad,
-                http_client=http_client,
-            )
+                self._backend = _UpstreamProxyBackend(
+                    user_agent=user_agent,
+                    timeout=timeout,
+                    cache=cache,
+                    proxy=proxy,
+                    upstream_pad=upstream_pad,
+                    http_client=http_client,
+                )
+        except BaseException:
+            # The server references self, so the bound socket would otherwise outlive us.
+            self._httpd.server_close()
+            raise
 
     @property
     def server_address(self) -> tuple[str, int]:
