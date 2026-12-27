@@ -139,7 +139,8 @@ def _parse_count(raw_count: bytes) -> int:
     try:
         count = int(raw_count)
     except ValueError:
-        return 0
+        # The hash matched, so reporting it clean would be a false negative.
+        raise OSError("Corrupt breach count for a matching hash in offline dump") from None
     return count if count > 0 else 0
 
 

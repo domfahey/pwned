@@ -729,13 +729,16 @@ class TestMalformedLines:
         with OfflinePasswordsClient(dump) as client:
             assert client.check_hash(h) == 0
 
-    def test_non_int_count_returns_zero(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("count_str", ["notanumber", "12x", ""])
+    def test_non_int_count_on_matched_hash_fails_closed(
+        self, tmp_path: Path, count_str: str
+    ) -> None:
         h = "B" * 40
         dump = tmp_path / "malformed.txt"
-        dump.write_bytes(f"{h}:notanumber\n".encode("ascii"))
+        dump.write_bytes(f"{h}:{count_str}\n".encode("ascii"))
 
-        with OfflinePasswordsClient(dump) as client:
-            assert client.check_hash(h) == 0
+        with OfflinePasswordsClient(dump) as client, pytest.raises(OSError, match="count"):
+            client.check_hash(h)
 
     @pytest.mark.parametrize("count_str", ["0", "-1", "-999"])
     def test_non_positive_count_returns_zero(self, tmp_path: Path, count_str: str) -> None:
@@ -751,8 +754,8 @@ class TestMalformedLines:
         dump = tmp_path / "long.txt"
         dump.write_bytes((f"{h}:" + ("x" * 600) + "\n").encode("ascii"))
 
-        with OfflinePasswordsClient(dump) as client:
-            assert client.check_hash(h) == 0
+        with OfflinePasswordsClient(dump) as client, pytest.raises(OSError, match="count"):
+            client.check_hash(h)
 
 
 class TestLargeSortedFixture:
