@@ -238,9 +238,18 @@ def _atomic_open_binary(target: Path) -> Iterator[BinaryIO]:
 
 def _list_prefix_files(directory: Path) -> list[tuple[int, Path]]:
     files: list[tuple[int, Path]] = []
+    seen: dict[int, Path] = {}
     for entry in directory.iterdir():
         if entry.is_file() and _PREFIX_FILE_RE.fullmatch(entry.name):
-            files.append((int(entry.stem, 16), entry))
+            prefix_int = int(entry.stem, 16)
+            # Case-variant names (0000A.txt / 0000a.txt) would form two unsorted runs.
+            if prefix_int in seen:
+                raise ValueError(
+                    f"Duplicate prefix files for {entry.stem.upper()}: "
+                    f"{seen[prefix_int].name} and {entry.name}"
+                )
+            seen[prefix_int] = entry
+            files.append((prefix_int, entry))
     files.sort(key=lambda item: item[0])
     return files
 
@@ -439,6 +448,14 @@ class CompactIndexReader:
             file_ntlm, record_count = _parse_compact_header(header, file_size)
             _check_reader_mode(file_ntlm, ntlm, kind="Compact index", path=self._path)
             mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            first = struct.unpack_from("<Q", mm, _JUMP_TABLE_OFFSET)[0]
+            last = struct.unpack_from("<Q", mm, _JUMP_TABLE_OFFSET + PREFIX_COUNT * 8)[0]
+            if first != 0 or last != record_count:
+                mm.close()
+                raise ValueError(
+                    f"Corrupt compact index jump table: spans [{first}, {last}) "
+                    f"but the header records {record_count} entries"
+                )
         except BaseException:
             handle.close()
             raise
@@ -484,12 +501,32 @@ class CompactIndexReader:
             pos = _COMPACT_RECORDS_OFFSET + idx * record_size
             yield mm[pos : pos + digest_len]
 
+    def _record_prefix(self, idx: int) -> int:
+        pos = _COMPACT_RECORDS_OFFSET + idx * self._record_size
+        b0, b1, b2 = self._mm[pos : pos + 3]
+        return (b0 << 12) | (b1 << 4) | (b2 >> 4)
+
+    def _prefix_span(self, prefix_int: int) -> tuple[int, int]:
+        """Return the jump-table span for a prefix, verifying it against stored digests."""
+        lo, hi = _JUMP_PAIR_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET + prefix_int * 8)
+        count = self._record_count
+        # Records are sorted, so a correct span is bounded by records of other prefixes.
+        valid = (
+            lo <= hi <= count
+            and (lo == hi or self._record_prefix(lo) == self._record_prefix(hi - 1) == prefix_int)
+            and (lo == 0 or self._record_prefix(lo - 1) < prefix_int)
+            and (hi == count or self._record_prefix(hi) > prefix_int)
+        )
+        if not valid:
+            raise OSError(f"Corrupt compact index jump table entry for prefix {prefix_int:05X}")
+        return lo, hi
+
     def lookup_hash(self, normalized_hash: str) -> int:
         """Return the breach prevalence count for a full SHA-1 or NTLM hex hash (0 if absent)."""
         normalized = normalized_hash.strip().upper()
         target = _parse_hex_digest(normalized, self._hex_len)
         prefix_int = int(normalized[:5], 16)
-        lo, hi = _JUMP_PAIR_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET + prefix_int * 8)
+        lo, hi = self._prefix_span(prefix_int)
 
         record_size = self._record_size
         digest_len = self._digest_len
@@ -512,7 +549,7 @@ class CompactIndexReader:
         if len(prefix) != 5 or any(ch not in _HEX_CHARS for ch in prefix):
             raise ValueError("Hash prefix must be exactly 5 hexadecimal characters")
         prefix_int = int(prefix, 16)
-        lo, hi = _JUMP_PAIR_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET + prefix_int * 8)
+        lo, hi = self._prefix_span(prefix_int)
 
         result: dict[str, int] = {}
         record_size = self._record_size
