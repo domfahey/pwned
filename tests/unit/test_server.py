@@ -23,6 +23,7 @@ from pwned.server import (
     PwnedRangeServer,
     ServerHealth,
     ServerMetrics,
+    _read_file_range,
     create_range_server,
 )
 
@@ -974,3 +975,35 @@ class TestServerLifecycleAndLogging:
             assert client.get("/healthz").status_code == 200
         err_output = capsys.readouterr().err
         assert "GET /healthz" in err_output
+
+
+class TestReadFileRangeMalformedLines:
+    @staticmethod
+    def _read(tmp_path: Path, body: str, prefix: str) -> dict[str, int]:
+        dump = tmp_path / "dump.txt"
+        dump.write_text(body, encoding="utf-8")
+        with dump.open("rb") as handle:
+            return _read_file_range(handle, prefix)
+
+    def test_junk_probe_does_not_hide_later_range(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\nGARBAGE\n" + "B" * 40 + ":2\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+
+    def test_blank_lines_do_not_truncate_range(self, tmp_path: Path) -> None:
+        suffixes = ["0" * 35, "1" * 35, "2" * 35]
+        body = "".join(
+            [
+                "A" * 40 + ":1\n",
+                "BBBBB" + suffixes[0] + ":1\n\n",
+                "BBBBB" + suffixes[1] + ":2\n\n\n",
+                "BBBBB" + suffixes[2] + ":3\n",
+                "C" * 40 + ":4\n",
+            ]
+        )
+        assert self._read(tmp_path, body, "BBBBB") == {
+            suffixes[0]: 1,
+            suffixes[1]: 2,
+            suffixes[2]: 3,
+        }
+        assert self._read(tmp_path, body, "CCCCC") == {"C" * 35: 4}

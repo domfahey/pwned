@@ -17,7 +17,12 @@ from pwned.cache import ResponseCache
 from pwned.client import REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import _HIBPBase
-from pwned.offline import OfflinePasswordsClient, _find_line_start, _read_directory_range
+from pwned.offline import (
+    _HEX_BYTES,
+    OfflinePasswordsClient,
+    _find_line_start,
+    _read_directory_range,
+)
 from pwned.offline_index import CompactIndexReader, OfflineFormat
 from pwned.passwords import PwnedPasswordsClient, _validate_prefix
 
@@ -119,6 +124,15 @@ def _check_offline_mode(*, configured_ntlm: bool, requested_ntlm: bool) -> None:
         )
 
 
+def _record_hash(raw_line: bytes) -> bytes | None:
+    """Return the uppercase hash of a ``HASH:COUNT`` dump line, or None if it is not a record."""
+    entry_hash, sep, _raw_count = raw_line.strip().partition(b":")
+    normalized = entry_hash.strip().upper()
+    if not sep or len(normalized) < 5 or not _HEX_BYTES.fullmatch(normalized):
+        return None
+    return normalized
+
+
 def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
     """Binary-search a sorted single-file HIBP dump and return all suffixes matching ``prefix``."""
     target = prefix.encode("ascii")
@@ -130,23 +144,29 @@ def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
         mid = (low + high) // 2
         line_start = _find_line_start(file_handle, mid)
         file_handle.seek(line_start)
-        raw_line = file_handle.readline()
-        line_end = file_handle.tell()
-        line_prefix = raw_line.strip()[:5].upper()
-        if line_prefix < target:
-            low = line_end
+        # A malformed or blank probe gives no ordering information. Scan to the next
+        # usable row, keeping the original probe as the upper bound if needed.
+        while file_handle.tell() < high and (raw_line := file_handle.readline()):
+            record_hash = _record_hash(raw_line)
+            if record_hash is not None:
+                break
+        else:
+            high = line_start
+            continue
+        if record_hash[:5] < target:
+            low = file_handle.tell()
         else:
             high = line_start
 
     file_handle.seek(low)
     matching_lines: list[str] = []
-    while True:
-        raw_line = file_handle.readline()
-        if not raw_line:
+    while raw_line := file_handle.readline():
+        record_hash = _record_hash(raw_line)
+        if record_hash is None:
+            continue
+        if record_hash[:5] != target:
             break
         line_text = raw_line.decode("utf-8", errors="ignore").strip()
-        if line_text[:5].upper() != prefix:
-            break
         matching_lines.append(line_text[5:])
 
     return _parse_range_response("\n".join(matching_lines))
