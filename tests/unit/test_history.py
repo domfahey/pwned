@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -386,6 +387,8 @@ def test_immutable_open_preserves_probe_error_when_unsafe(
     with (
         patch.object(os, "access", return_value=scenario == "writable"),
         patch.object(Path, "stat", autospec=True, side_effect=read_only_stat),
+        # The simulated read-only location must also refuse to create the database.
+        patch.object(os, "open", side_effect=PermissionError("read-only directory")),
         patch.object(sqlite3, "connect", return_value=connection) as connect,
         pytest.raises(sqlite3.OperationalError) as raised,
     ):
@@ -982,3 +985,21 @@ def test_connection_uses_a_thirty_second_busy_timeout(tmp_path: Path) -> None:
     ):
         pass
     assert connect.call_args.kwargs["timeout"] == 30.0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_new_history_database_is_owner_only(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    previous = os.umask(0o022)
+    try:
+        with ExposureHistoryStore(db) as store:
+            store.record_snapshot(
+                checked_targets=[("account", "a@example.com")],
+                observed_exposures=[("account", "a@example.com", "breach", "Adobe")],
+            )
+            files = [p for p in tmp_path.iterdir() if p.name.startswith("history.db")]
+            modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in files}
+    finally:
+        os.umask(previous)
+    assert modes["history.db"] == 0o600
+    assert all(mode & 0o077 == 0 for mode in modes.values()), modes
