@@ -999,11 +999,11 @@ class TestServerLifecycleAndLogging:
 
 class TestReadFileRangeMalformedLines:
     @staticmethod
-    def _read(tmp_path: Path, body: str, prefix: str) -> dict[str, int]:
+    def _read(tmp_path: Path, body: str, prefix: str, *, ntlm: bool = False) -> dict[str, int]:
         dump = tmp_path / "dump.txt"
         dump.write_text(body, encoding="utf-8")
         with dump.open("rb") as handle:
-            return _read_file_range(handle, prefix)
+            return _read_file_range(handle, prefix, ntlm=ntlm)
 
     def test_junk_probe_does_not_hide_later_range(self, tmp_path: Path) -> None:
         body = "A" * 40 + ":1\nGARBAGE\n" + "B" * 40 + ":2\n"
@@ -1027,3 +1027,23 @@ class TestReadFileRangeMalformedLines:
             suffixes[2]: 3,
         }
         assert self._read(tmp_path, body, "CCCCC") == {"C" * 35: 4}
+
+    @pytest.mark.parametrize(
+        "junk",
+        [
+            "FFFFF:1",
+            "F" * 32 + ":1",
+            "F" * 41 + ":1",
+            "F" * 40 + ":12x",
+            "F" * 40 + ":",
+        ],
+        ids=["short", "ntlm-width", "too-long", "bad-count", "empty-count"],
+    )
+    def test_malformed_hex_probe_does_not_hide_later_range(self, tmp_path: Path, junk: str) -> None:
+        body = "A" * 40 + f":1\n{junk}\n" + "B" * 40 + ":2\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+
+    def test_ntlm_dump_ignores_sha1_width_probe(self, tmp_path: Path) -> None:
+        body = "A" * 32 + ":1\n" + "F" * 40 + ":1\n" + "B" * 32 + ":2\n"
+        assert self._read(tmp_path, body, "BBBBB", ntlm=True) == {"B" * 27: 2}

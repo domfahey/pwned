@@ -124,18 +124,23 @@ def _check_offline_mode(*, configured_ntlm: bool, requested_ntlm: bool) -> None:
         )
 
 
-def _record_hash(raw_line: bytes) -> bytes | None:
+def _record_hash(raw_line: bytes, hash_len: int) -> bytes | None:
     """Return the uppercase hash of a ``HASH:COUNT`` dump line, or None if it is not a record."""
-    entry_hash, sep, _raw_count = raw_line.strip().partition(b":")
+    entry_hash, _, raw_count = raw_line.strip().partition(b":")
     normalized = entry_hash.strip().upper()
-    if not sep or len(normalized) < 5 or not _HEX_BYTES.fullmatch(normalized):
+    if len(normalized) != hash_len or not _HEX_BYTES.fullmatch(normalized):
+        return None
+    try:
+        int(raw_count)
+    except ValueError:
         return None
     return normalized
 
 
-def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
+def _read_file_range(file_handle: BinaryIO, prefix: str, *, ntlm: bool) -> dict[str, int]:
     """Binary-search a sorted single-file HIBP dump and return all suffixes matching ``prefix``."""
     target = prefix.encode("ascii")
+    hash_len = len(prefix) + (_NTLM_SUFFIX_LEN if ntlm else _SHA1_SUFFIX_LEN)
     file_size = os.fstat(file_handle.fileno()).st_size
     low = 0
     high = file_size
@@ -147,7 +152,7 @@ def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
         # A malformed or blank probe gives no ordering information. Scan to the next
         # usable row, keeping the original probe as the upper bound if needed.
         while file_handle.tell() < high and (raw_line := file_handle.readline()):
-            record_hash = _record_hash(raw_line)
+            record_hash = _record_hash(raw_line, hash_len)
             if record_hash is not None:
                 break
         else:
@@ -161,7 +166,7 @@ def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
     file_handle.seek(low)
     matching_lines: list[str] = []
     while raw_line := file_handle.readline():
-        record_hash = _record_hash(raw_line)
+        record_hash = _record_hash(raw_line, hash_len)
         if record_hash is None:
             continue
         if record_hash[:5] != target:
@@ -247,7 +252,7 @@ class _OfflineFileBackend:
     def get_range(self, prefix: str, *, ntlm: bool) -> dict[str, int]:
         _check_offline_mode(configured_ntlm=self._ntlm, requested_ntlm=ntlm)
         with self._lock:
-            return _read_file_range(self._file, prefix)
+            return _read_file_range(self._file, prefix, ntlm=self._ntlm)
 
     def close(self) -> None:
         self._file.close()
