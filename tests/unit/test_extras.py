@@ -42,6 +42,14 @@ def test_keepass_reads_a_real_database(tmp_path: Path) -> None:
     assert entry.domains == ("example.com",)
 
 
+def test_keepass_wrong_password_is_a_value_error(tmp_path: Path) -> None:
+    path = tmp_path / "vault.kdbx"
+    import_module("pykeepass").create_database(str(path), password=MASTER).save()
+
+    with pytest.raises(ValueError, match="master password"):
+        parse_keepass(path, master_password="wrong-" + MASTER)
+
+
 def _bitwarden_export(kdf_type: int) -> dict[str, object]:
     """Encrypt a vault the way Bitwarden does, independently of the code under test."""
     primitives = "cryptography.hazmat.primitives"

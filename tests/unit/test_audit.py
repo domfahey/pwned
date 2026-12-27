@@ -336,6 +336,28 @@ class TestParseKeepass:
             AuditEntry(name="", username="", password="pw2"),
         ]
 
+    def test_wrong_master_password_raises_value_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kdbx = tmp_path / "vault.kdbx"
+        kdbx.write_bytes(b"fake")
+
+        class CredentialsError(Exception):  # pykeepass's own class subclasses Exception
+            pass
+
+        fake_module = ModuleType("pykeepass")
+        fake_module.PyKeePass = MagicMock(side_effect=CredentialsError)  # type: ignore[attr-defined]
+        fake_exceptions = ModuleType("pykeepass.exceptions")
+        fake_exceptions.CredentialsError = CredentialsError  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "pykeepass", fake_module)
+        monkeypatch.setitem(sys.modules, "pykeepass.exceptions", fake_exceptions)
+
+        with pytest.raises(ValueError, match="master password") as excinfo:
+            parse_keepass(kdbx, master_password="sentinel-master")
+        assert "sentinel-master" not in str(excinfo.value)
+        with pytest.raises(ValueError, match="master password"):
+            load_export(kdbx, source="keepass", master_password="sentinel-master")
+
 
 class TestLoadExport:
     def test_dispatches_bitwarden_json(self, tmp_path: Path) -> None:

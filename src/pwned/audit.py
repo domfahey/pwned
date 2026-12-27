@@ -592,7 +592,15 @@ def parse_keepass(path: Path, *, master_password: str) -> list[AuditEntry]:
             "uv pip install 'pwned[keepass]'"
         ) from exc
 
-    kp = PyKeePass(str(path), password=master_password)
+    try:
+        kp = PyKeePass(str(path), password=master_password)
+    except Exception as exc:
+        # pykeepass's CredentialsError subclasses Exception directly; map it for callers.
+        from pykeepass.exceptions import CredentialsError  # type: ignore[import-not-found]
+
+        if isinstance(exc, CredentialsError):
+            raise ValueError(f"Invalid KeePass master password or key file for {path}.") from None
+        raise
     entries: list[AuditEntry] = []
     for entry in kp.entries:
         password = entry.password
