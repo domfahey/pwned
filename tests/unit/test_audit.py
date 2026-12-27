@@ -9,7 +9,7 @@ import sys
 import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import get_args
+from typing import Any, get_args
 from unittest.mock import MagicMock
 
 import httpx
@@ -55,7 +55,7 @@ from pwned.audit import (
     parse_protonpass_csv,
     parse_pwdump,
 )
-from pwned.client import ForbiddenError, HIBPClient, HIBPError, NotFoundError
+from pwned.client import BadRequestError, ForbiddenError, HIBPClient, HIBPError, NotFoundError
 from pwned.models import Breach
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient, _hash_password
 
@@ -3625,6 +3625,71 @@ class TestBreachCorrelation:
         assert async_empty.breach_findings == []
         assert async_empty.breach_correlated_entries == 0
         assert "breach_findings" in async_empty.model_dump(exclude_unset=True)
+
+
+def test_rejected_account_format_does_not_abort_breach_correlation() -> None:
+    entries = [
+        AuditEntry(name="Bad", username="a@b@c", password="pw-1"),
+        AuditEntry(name="Good", username="alice@example.com", password="pw-2"),
+    ]
+
+    def lookup(email: str) -> list[Breach]:
+        if email == "a@b@c":
+            raise BadRequestError("Bad request")
+        return [Breach(Name="Adobe")]
+
+    def stealer(email: str) -> list[str]:
+        if email == "a@b@c":
+            raise BadRequestError("Bad request")
+        return ["shop.test"]
+
+    class _SyncHIBP:
+        api_key = "test-key"
+
+        def get_account_breaches(self, email: str, *, truncate: bool = True) -> list[Breach]:
+            return lookup(email)
+
+        def get_stealer_logs_by_email(self, email: str) -> list[str]:
+            return stealer(email)
+
+    class _AsyncHIBP:
+        api_key = "test-key"
+
+        async def get_account_breaches(self, email: str, *, truncate: bool = True) -> list[Breach]:
+            return lookup(email)
+
+        async def get_stealer_logs_by_email(self, email: str) -> list[str]:
+            return stealer(email)
+
+    class _AsyncPW:
+        async def check_password(
+            self, password: str, *, ntlm: bool = False, pad: bool = True
+        ) -> int:
+            return 0
+
+    sync_pw = MagicMock(spec=PwnedPasswordsClient)
+    sync_pw.check_password.return_value = 0
+    options: dict[str, Any] = {
+        "check_breaches": True,
+        "breach_catalog": [],
+        "include_stealer_logs": True,
+    }
+    sync_summary = audit_entries(
+        entries,
+        sync_pw,
+        hibp_client=_SyncHIBP(),  # type: ignore[arg-type]
+        **options,
+    )
+    async_summary = asyncio.run(
+        async_audit_entries(
+            entries,
+            _AsyncPW(),  # type: ignore[arg-type]
+            hibp_client=_AsyncHIBP(),  # type: ignore[arg-type]
+            **options,
+        )
+    )
+    assert sync_summary == async_summary
+    assert sync_summary.breach_correlated_entries == 1
 
 
 def test_global_ntlm_does_not_override_explicit_sha1_hash_type() -> None:
