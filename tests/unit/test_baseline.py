@@ -202,6 +202,8 @@ def test_diff_search_result_invalid_previous_type_raises_value_error(previous: A
         ({"breaches": 0}, SearchResult()),
         ({"pastes": ""}, SearchResult()),
         ({"stealer_logs": False}, SearchResult(stealer_logs=["a.com"])),
+        ({"breaches": None}, SearchResult(breaches=[Breach(Name="Adobe")])),
+        ({"pastes": None}, SearchResult()),
     ],
 )
 def test_diff_search_result_invalid_nested_types_raise_value_error(
@@ -315,3 +317,11 @@ def test_baseline_file_errors_does_not_repeat_a_path_already_named(tmp_path: Pat
     with pytest.raises(BaselineError) as excinfo, baseline_file_errors(path):
         raise BaselineError(message)
     assert str(excinfo.value) == message
+
+
+@pytest.mark.parametrize("previous", [{}, {"stealer_logs": None}], ids=["missing", "null-logs"])
+def test_diff_search_result_accepts_missing_fields_and_null_stealer_logs(
+    previous: dict[str, Any],
+) -> None:
+    current = SearchResult(breaches=[Breach(Name="Adobe")], stealer_logs=["a.com"])
+    assert diff_search_result(current, previous) == current

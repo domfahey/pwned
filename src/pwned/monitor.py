@@ -323,10 +323,12 @@ def _load_account_snapshot(path: Path) -> dict[str, Any]:
     return snapshot
 
 
-def _account_field(snapshot: dict[str, Any], field: str, path: Path, default: Any = None) -> Any:
+def _account_field(snapshot: dict[str, Any], field: str, path: Path) -> Any:
     """Check shape here: account diffs mix fields from several files, so they cannot name one."""
-    value = snapshot.get(field, default)
-    if value is not None and not isinstance(value, list):
+    value = snapshot.get(field, [])
+    if value is None and field == "stealer_logs":
+        return []
+    if not isinstance(value, list):
         raise BaselineError(f"Baseline {field} in {path} must be a JSON array.")
     return value
 
@@ -386,7 +388,7 @@ def _legacy_account_values(
         for field in eligible:
             if field == "stealer_logs" and snapshot.get(field) is None:
                 continue
-            value = _account_field(snapshot, field, path, [])
+            value = _account_field(snapshot, field, path)
             if field not in timestamps:
                 previous[field] = value
                 timestamps[field] = timestamp
@@ -474,7 +476,7 @@ def _diff_account(
             active = full.get("active_breaches")
             if not isinstance(active, list) or not all(isinstance(name, str) for name in active):
                 raise BaselineError(f"Invalid active breaches in {full_path}")
-            known = _breach_names(previous.get("breaches") or [])
+            known = _breach_names(previous.get("breaches", []))
             previous["breaches"] = [{"Name": name} for name in known.intersection(active)]
 
     # Keep the union seen by sibling targets, even if their responses differ.
