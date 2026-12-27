@@ -228,8 +228,17 @@ def send_webhook_notification(
             resp = c.post(validated_url, json=payload)
             resp.raise_for_status()
             return resp
-        except (httpx.HTTPStatusError, httpx.RequestError) as e:
-            raise HIBPError(f"Webhook notification failed: {e}") from e
+        except httpx.HTTPStatusError as e:
+            # Webhook URLs embed credentials in the path/query; report only status and host.
+            raise HIBPError(
+                f"Webhook notification failed: HTTP {e.response.status_code} "
+                f"from {urlparse(validated_url).hostname}"
+            ) from None
+        except httpx.RequestError as e:
+            raise HIBPError(
+                f"Webhook notification failed: {type(e).__name__} "
+                f"contacting {urlparse(validated_url).hostname}"
+            ) from None
 
     if client is not None:
         _do_post(client)

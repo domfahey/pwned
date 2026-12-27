@@ -183,6 +183,32 @@ def test_send_webhook_notification_errors(httpx_mock: Any) -> None:
         send_webhook_notification(url, [{"status": "pwned"}])
 
 
+def test_webhook_errors_do_not_expose_url_secrets(httpx_mock: Any) -> None:
+    url = "https://hooks.slack.com/services/T0SECRET/B0SECRET/xoxSECRET?token=QSECRET"
+    httpx_mock.add_response(url=url, status_code=404)
+
+    with pytest.raises(HIBPError) as status_exc:
+        send_webhook_notification(url, [{"status": "pwned"}])
+    message = str(status_exc.value)
+    assert "404" in message
+    assert "hooks.slack.com" in message
+    assert "SECRET" not in message
+    assert status_exc.value.__cause__ is None
+    assert status_exc.value.__suppress_context__
+
+    httpx_mock.add_exception(
+        httpx.ConnectError(f"failed for {url}", request=httpx.Request("POST", url))
+    )
+    with pytest.raises(HIBPError) as request_exc:
+        send_webhook_notification(url, [{"status": "pwned"}])
+    message = str(request_exc.value)
+    assert "ConnectError" in message
+    assert "hooks.slack.com" in message
+    assert "SECRET" not in message
+    assert request_exc.value.__cause__ is None
+    assert request_exc.value.__suppress_context__
+
+
 def test_send_webhook_notification_with_client(httpx_mock: Any) -> None:
     url = "https://hooks.slack.com/services/T/B/X"
     httpx_mock.add_response(url=url, status_code=200)
