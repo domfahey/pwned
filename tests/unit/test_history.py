@@ -387,8 +387,8 @@ def test_immutable_open_preserves_probe_error_when_unsafe(
     with (
         patch.object(os, "access", return_value=scenario == "writable"),
         patch.object(Path, "stat", autospec=True, side_effect=read_only_stat),
-        # The simulated read-only location must also refuse to create the database.
-        patch.object(os, "open", side_effect=PermissionError("read-only directory")),
+        # Take the path for a database that already exists.
+        patch.object(os, "open", side_effect=FileExistsError),
         patch.object(sqlite3, "connect", return_value=connection) as connect,
         pytest.raises(sqlite3.OperationalError) as raised,
     ):
@@ -1003,3 +1003,34 @@ def test_new_history_database_is_owner_only(tmp_path: Path) -> None:
         os.umask(previous)
     assert modes["history.db"] == 0o600
     assert all(mode & 0o077 == 0 for mode in modes.values()), modes
+
+
+def test_history_creation_failure_does_not_fall_back_to_sqlite(tmp_path: Path) -> None:
+    with (
+        patch.object(os, "open", side_effect=PermissionError("denied")),
+        patch.object(sqlite3, "connect") as connect,
+        pytest.raises(PermissionError, match="denied"),
+    ):
+        ExposureHistoryStore(tmp_path / "history.db")
+    connect.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_history_created_through_dangling_symlink_is_owner_only(tmp_path: Path) -> None:
+    target = tmp_path / "real.db"
+    link = tmp_path / "history.db"
+    link.symlink_to(target)
+    previous = os.umask(0o022)
+    try:
+        with ExposureHistoryStore(link):
+            pass
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_in_memory_history_creates_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with ExposureHistoryStore(Path(":memory:")) as store:
+        assert store.latest_run_id() == 0
+    assert list(tmp_path.iterdir()) == []
