@@ -2263,7 +2263,7 @@ email = "alice@example.com"
 """.strip(),
         encoding="utf-8",
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"notify\.github_issue\.token"):
         load_monitor_config(bad_gh_tok)
 
     # Missing env var in notify.github_issue.token

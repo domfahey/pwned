@@ -3529,6 +3529,28 @@ class TestMonitorCommand:
         assert res_no_key.exit_code == 3
         assert "Invalid or missing API key" in res_no_key.output
 
+    def test_monitor_invalid_config_does_not_print_expanded_secrets(
+        self, isolated_env: Path, cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PWNED_TEST_SMTP_PASSWORD", "sentinel-smtp-password")
+        cfg = isolated_env / "secret.toml"
+        cfg.write_text(
+            "[notify.email]\n"
+            'host = "smtp.example.com"\n'
+            'from_addr = "alerts@example.com"\n'
+            'to_addrs = ["sec@example.com"]\n'
+            'password = "${PWNED_TEST_SMTP_PASSWORD}"\n'
+            "[[accounts]]\n"
+            'email = "a@b.com"\n',
+            encoding="utf-8",
+        )
+
+        res = cli_runner.invoke(_make_cli(), ["monitor", "--config", str(cfg)])
+        assert res.exit_code == 7
+        assert "sentinel-smtp-password" not in res.output
+        assert "notify.email" in res.output
+        assert "username and password must be provided together" in res.output
+
     def test_monitor_save_baselines_webhook_override_and_invalid_webhook(
         self, isolated_env: Path, httpx_mock: HTTPXMock, cli_runner: CliRunner
     ) -> None:

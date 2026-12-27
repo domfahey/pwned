@@ -19,7 +19,7 @@ from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
 import httpx
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 
 from pwned.baseline import (
     BaselineError,
@@ -286,14 +286,22 @@ def load_monitor_config(path: Path) -> MonitorConfig:
             resolved_db = path.parent / resolved_db
         monitor_data["db_path"] = resolved_db
 
-    config = MonitorConfig.model_validate(
-        {
-            **monitor_data,
-            "notify": notify_data,
-            "accounts": accounts_raw,
-            "domains": domains_raw,
-        }
-    )
+    try:
+        config = MonitorConfig.model_validate(
+            {
+                **monitor_data,
+                "notify": notify_data,
+                "accounts": accounts_raw,
+                "domains": domains_raw,
+            }
+        )
+    except ValidationError as exc:
+        # Pydantic's message echoes input values, which may hold env-expanded secrets.
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
+            for err in exc.errors(include_input=False, include_url=False, include_context=False)
+        )
+        raise ValueError(f"Invalid monitor config in {path}: {details}") from None
     if not config.accounts and not config.domains:
         raise ValueError("Monitor config must define at least one account or domain target.")
     return config
