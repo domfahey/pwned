@@ -680,3 +680,14 @@ class TestKeyringPrecedenceAndSource:
         monkeypatch.setitem(sys.modules, "keyring", None)
 
         assert get_api_key_source() == "none"
+
+
+@pytest.mark.parametrize("value", ["", "configured"])
+def test_mixed_case_env_matches_settings(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.delenv("HIBP_API_KEY", raising=False)
+    monkeypatch.setenv("Hibp_Api_Key", value)
+    fake = _make_fake_keyring({(KEYRING_SERVICE, KEYRING_USERNAME): "kr-key"})
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+
+    assert load_settings().get_api_key() == (value or None)
+    assert get_api_key_source() == ("env" if value else "none")
