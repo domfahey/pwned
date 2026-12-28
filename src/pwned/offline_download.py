@@ -669,6 +669,11 @@ async def _download_offline_db(
                 f"Output file already exists: {output_path} (use --overwrite to replace)"
             )
         index_path = etag_cache_path
+        if index_path is not None and (
+            index_path.resolve() == output_path.resolve()
+            or (output_path.exists() and index_path.exists() and index_path.samefile(output_path))
+        ):
+            raise ValueError("ETag index cannot replace the offline dump")
 
     requested_mode = "ntlm" if ntlm else "sha1"
     index_mode: str | None = requested_mode if directory else None

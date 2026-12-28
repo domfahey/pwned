@@ -3225,3 +3225,13 @@ def test_invalid_index_is_a_cache_miss(tmp_path: Path, data: bytes) -> None:
     index = tmp_path / "tags.json"
     index.write_bytes(data)
     assert _load_index(index) == ({}, None)
+
+
+def test_index_cannot_replace_single_file_dump(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    target = tmp_path / "dump"
+    target.write_bytes(b"original")
+    httpx_mock.add_response(status_code=400, is_optional=True)
+    with pytest.raises(ValueError, match="ETag"):
+        asyncio.run(download_offline_db(target, end_prefix=1, etag_cache_path=target))
+    assert target.read_bytes() == b"original"
+    assert not httpx_mock.get_requests()
