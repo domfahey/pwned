@@ -44,7 +44,7 @@ _SHA1_RECORD_SIZE = _SHA1_DIGEST_LEN + _COUNT_STRUCT.size  # 24
 _NTLM_RECORD_SIZE = _NTLM_DIGEST_LEN + _COUNT_STRUCT.size  # 20
 _MAX_UINT32 = 0xFFFFFFFF
 
-_HEX_CHARS = frozenset("0123456789ABCDEF")
+_HEX_CHARS = frozenset("0123456789ABCDEFabcdef")
 _PREFIX_FILE_RE = re.compile(r"^[0-9A-Fa-f]{5}\.txt$")
 _INDEX_FILENAME = ".pwned-index.json"
 _INDEX_SNIFF_BYTES = 256
@@ -535,7 +535,7 @@ class CompactIndexReader:
 
     def lookup_hash(self, normalized_hash: str) -> int:
         """Return the breach prevalence count for a full SHA-1 or NTLM hex hash (0 if absent)."""
-        normalized = normalized_hash.strip().upper()
+        normalized = normalized_hash.strip()
         target = _parse_hex_digest(normalized, self._hex_len)
         prefix_int = int(normalized[:5], 16)
         lo, hi = self._prefix_span(prefix_int)
@@ -557,7 +557,7 @@ class CompactIndexReader:
 
     def get_range(self, normalized_prefix: str) -> dict[str, int]:
         """Return uppercase hash suffixes -> positive breach counts for a 5-char hex prefix."""
-        prefix = normalized_prefix.strip().upper()
+        prefix = normalized_prefix.strip()
         if len(prefix) != 5 or any(ch not in _HEX_CHARS for ch in prefix):
             raise ValueError("Hash prefix must be exactly 5 hexadecimal characters")
         prefix_int = int(prefix, 16)
@@ -778,7 +778,7 @@ class BloomFilterReader:
 
     def might_contain_hash(self, normalized_hash: str) -> bool:
         """Return True if all Bloom bit positions are set (False guarantees absence)."""
-        normalized = normalized_hash.strip().upper()
+        normalized = normalized_hash.strip()
         digest = _parse_hex_digest(normalized, self._hex_len)
         mm = self._mm
         header_size = _BLOOM_HEADER_STRUCT.size

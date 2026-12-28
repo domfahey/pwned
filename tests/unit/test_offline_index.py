@@ -862,3 +862,19 @@ def test_index_publication_preserves_concurrent_output(
         build(source, output)
     assert output.read_bytes() == b"other writer"
     assert not list(tmp_path.glob(".index.*.tmp"))
+
+
+def test_binary_readers_reject_expanding_unicode(tmp_path: Path) -> None:
+    source = _write_text_dump(tmp_path / "source.txt", [("F" * 40, 3)])
+    compact = tmp_path / "compact"
+    bloom = tmp_path / "bloom"
+    build_compact_index(source, compact)
+    build_bloom_filter(source, bloom)
+    with CompactIndexReader(compact) as index, BloomFilterReader(bloom) as presence:
+        assert index.get_range("fffff") == {"F" * 35: 3}
+        for reader in (index, presence):
+            assert reader.lookup_hash("f" * 40) > 0
+            with pytest.raises(ValueError):
+                reader.lookup_hash("ﬀ" + "f" * 38)
+        with pytest.raises(ValueError):
+            index.get_range("ﬀfff")
