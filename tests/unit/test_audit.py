@@ -3915,3 +3915,13 @@ def test_long_hostname_correlation_skips_impossible_suffixes(
     summary = audit_entries([entry], client, check_breaches=True, breach_catalog=[])
     assert [f.domain for f in summary.breach_findings or []] == ["auth.example.com"]
     assert index.get.call_count == 1
+
+
+def test_csv_rejects_unterminated_field_instead_of_merging_rows(tmp_path: Path) -> None:
+    path = tmp_path / "export.csv"
+    path.write_bytes(b'name,password\r\na,"one\r\nb,two\r\n')
+    with pytest.raises(ValueError, match="Invalid CSV export"):
+        load_export(path, source="csv")
+
+    path.write_bytes('name,password\r\na,"雪\r\n""two"""\r\n'.encode())
+    assert load_export(path, source="csv")[0].password == '雪\r\n"two"'

@@ -414,7 +414,7 @@ def _parse_csv_columns(
     url_keys: tuple[str, ...] = ("url", "domain"),
 ) -> list[AuditEntry]:
     with path.open(encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
+        reader = csv.DictReader(fh, strict=True)
         fieldnames = reader.fieldnames or []
         header_map = {col.strip().lower(): col for col in fieldnames}
         password_col = header_map.get(required_col_key)
