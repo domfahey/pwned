@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -872,18 +873,103 @@ def test_check_account_range(httpx_mock: HTTPXMock) -> None:
     assert err3
 
 
-def test_bad_csv_does_not_abort_stdio(tmp_path: Path) -> None:
-    path = tmp_path / "data.csv"
-    path.write_text("name,password\n" + "a" * (csv.field_size_limit() + 1) + ",x\n")
-    params = {"name": "audit_vault", "arguments": {"source": "csv", "path": str(path)}}
-    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+def _offline_server(tmp_path: Path) -> MCPServer:
+    dump = tmp_path / "offline.txt"
+    dump.write_text("0" * 40 + ":1\n", encoding="utf-8")
+    return MCPServer(offline_db=dump)
+
+
+def _stdio_audit_then_ping(server: MCPServer, arguments: dict[str, Any]) -> tuple[Any, Any]:
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "audit_vault", "arguments": arguments},
+    }
     ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
     requests = io.StringIO(json.dumps(call) + "\n" + json.dumps(ping))
     output = io.StringIO()
-    serve_stdio(MCPServer(), in_stream=requests, out_stream=output)
+    serve_stdio(server, in_stream=requests, out_stream=output)
     error, reply = map(json.loads, output.getvalue().splitlines())
+    return error, reply
+
+
+def test_bad_csv_does_not_abort_stdio(tmp_path: Path) -> None:
+    secret = "s3cret-" + "a" * csv.field_size_limit()
+    path = tmp_path / "data.csv"
+    path.write_text("name,password\n" + secret + ",x\n", encoding="utf-8")
+    error, reply = _stdio_audit_then_ping(
+        _offline_server(tmp_path),
+        {"source": "csv", "path": str(path)},
+    )
     assert error["result"]["isError"] is True
+    text = error["result"]["content"][0]["text"]
+    assert secret not in text
+    assert "s3cret-" not in text
     assert reply["id"] == 2 and "result" in reply
+
+
+@pytest.mark.parametrize(
+    ("filename", "payload", "source"),
+    [
+        ("vault.csv", b"name,password\ns3cret-\xff,x\n", "csv"),
+        ("vault.json", b'{"items":[],"password":"s3cret-\xff"}', "bitwarden-json"),
+        ("vault.1pux", b"not-a-zip s3cret-password", "1password-1pux"),
+        (
+            "nested.json",
+            b'{"password":"s3cret-nested","a":' * 2000 + b"1" + b"}" * 2000,
+            "bitwarden-json",
+        ),
+    ],
+)
+def test_vault_parse_failures_are_tool_errors_and_stdio_continues(
+    tmp_path: Path,
+    filename: str,
+    payload: bytes,
+    source: str,
+) -> None:
+    path = tmp_path / filename
+    path.write_bytes(payload)
+    error, reply = _stdio_audit_then_ping(
+        _offline_server(tmp_path),
+        {"source": source, "path": str(path)},
+    )
+    assert error["result"]["isError"] is True
+    text = error["result"]["content"][0]["text"]
+    assert "s3cret-" not in text
+    assert payload.decode("latin-1") not in text
+    assert reply["id"] == 2 and reply["result"] == {}
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        csv.Error("field larger than field limit (131072) s3cret-password"),
+        zipfile.BadZipFile("File is not a zip file s3cret-password"),
+        zipfile.LargeZipFile("zipfile too large s3cret-password"),
+        UnicodeDecodeError("utf-8", b"s3cret-password", 0, 1, "invalid start byte"),
+        RecursionError("maximum recursion depth exceeded s3cret-password"),
+    ],
+)
+def test_audit_vault_parser_exceptions_do_not_echo_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    exc: Exception,
+) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> list[AuditEntry]:
+        raise exc
+
+    monkeypatch.setattr("pwned.mcp_server.load_export", _boom)
+    path = tmp_path / "vault.csv"
+    path.write_text("name,password\nok,x\n", encoding="utf-8")
+    error, reply = _stdio_audit_then_ping(
+        _offline_server(tmp_path),
+        {"source": "csv", "path": str(path)},
+    )
+    assert error["result"]["isError"] is True
+    text = error["result"]["content"][0]["text"]
+    assert "s3cret-password" not in text
+    assert reply["id"] == 2 and reply["result"] == {}
 
 
 def test_serve_stdio_streams_and_default_stdio(monkeypatch: pytest.MonkeyPatch) -> None:

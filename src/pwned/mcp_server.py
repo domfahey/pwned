@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import csv
 import json
 import math
 import sys
+import zipfile
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
@@ -276,6 +278,34 @@ def _get_positive_int(args: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
+# csv.Error and zipfile.BadZipFile are not ValueError/OSError/RuntimeError subclasses.
+# UnicodeDecodeError and RecursionError are, but vault parsers can still surface them
+# directly if a wrapper is missing. MemoryError is intentionally left uncaught.
+_TOOL_CALL_ERRORS = (
+    ValueError,
+    OSError,
+    RuntimeError,
+    HIBPError,
+    ValidationError,
+    csv.Error,
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+)
+
+
+def _tool_error_text(exc: Exception) -> str:
+    """Return a tool error string that does not echo vault file contents or passwords."""
+    if isinstance(exc, UnicodeDecodeError):
+        return "Could not decode file as UTF-8."
+    if isinstance(exc, csv.Error):
+        return "Invalid CSV export."
+    if isinstance(exc, zipfile.BadZipFile | zipfile.LargeZipFile):
+        return "Invalid ZIP archive."
+    if isinstance(exc, RecursionError):
+        return "File is too deeply nested to parse."
+    return str(exc)
+
+
 class MCPServer:
     """Zero-dependency, privacy-first local JSON-RPC 2.0 MCP server for pwned."""
 
@@ -476,10 +506,10 @@ class MCPServer:
 
         try:
             tool_result = handler(arguments)
-        except (ValueError, OSError, RuntimeError, HIBPError, ValidationError) as exc:
+        except _TOOL_CALL_ERRORS as exc:
             return _result_response(
                 req_id,
-                {"content": [{"type": "text", "text": str(exc)}], "isError": True},
+                {"content": [{"type": "text", "text": _tool_error_text(exc)}], "isError": True},
             )
 
         return _result_response(
