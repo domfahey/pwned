@@ -623,3 +623,15 @@ def test_account_range_malformed_suffix_is_not_clean(
     result = cli_runner.invoke(cli, ["account-range", EMAIL, "--fail-if-pwned"])
     assert result.exit_code == 1
     assert "schema" in result.stderr
+
+
+@pytest.mark.parametrize("command", [DOMAIN, ["stealer", *DOMAIN]])
+@pytest.mark.parametrize(("values", "code"), [([], 0), (["Demo"], 8)])
+def test_domain_exit_requires_findings(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, command: list[str], values: list[str], code: int
+) -> None:
+    data = {"empty": [], "other": values}
+    httpx_mock.add_response(json=data)
+    result = cli_runner.invoke(cli, [*command, "--json", "--fail-if-pwned"])
+    assert json.loads(result.stdout) == data
+    assert result.exit_code == code

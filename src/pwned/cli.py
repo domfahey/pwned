@@ -658,7 +658,7 @@ def domain_cmd(
         data,
         title=f"pwned Domain Alert: {domain}",
     )
-    if fail_if_pwned and data:
+    if fail_if_pwned and any(data.values()):
         sys.exit(int(ExitCode.FINDINGS))
 
 
@@ -832,7 +832,7 @@ def stealer_domain(ctx: click.Context, domain: str, fail_if_pwned: bool) -> None
         was_not_found=was_not_found,
         clean_message="Clean (no stealer log records found).",
     )
-    if fail_if_pwned and data:
+    if fail_if_pwned and any(data.values()):
         sys.exit(int(ExitCode.FINDINGS))
 
 
