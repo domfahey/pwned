@@ -161,6 +161,7 @@ class DataClassDescription(_HIBPBase):
 class BreachedAccountRangeResult(_HIBPBase):
     hash_suffix: str = Field(
         alias="hashSuffix",
+        pattern=r"^[0-9a-fA-F]{34}$",
         description="Remaining 34 hex characters of the SHA-1 email hash.",
     )
     websites: list[str] = Field(

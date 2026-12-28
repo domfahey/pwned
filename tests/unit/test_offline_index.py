@@ -838,5 +838,58 @@ class TestBloomFilter:
 
         monkeypatch.setattr("pwned.offline_index.os.replace", boom_replace)
         with pytest.raises(OSError, match="disk full"):
-            build_bloom_filter(dump, clean_dir / "fail.pwned-bloom")
+            build_bloom_filter(dump, clean_dir / "fail.pwned-bloom", overwrite=True)
         assert list(clean_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_index_publication_preserves_concurrent_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compact: bool
+) -> None:
+    import tempfile
+
+    source = _write_text_dump(tmp_path / "source.txt", [("A" * 40, 3)])
+    output = tmp_path / "index"
+    mkstemp = tempfile.mkstemp
+
+    def race(**kwargs: Any) -> tuple[int, str]:
+        output.write_bytes(b"other writer")
+        return mkstemp(**kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", race)
+    build = build_compact_index if compact else build_bloom_filter
+    with pytest.raises(FileExistsError):
+        build(source, output)
+    assert output.read_bytes() == b"other writer"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_binary_readers_reject_expanding_unicode(tmp_path: Path) -> None:
+    source = _write_text_dump(tmp_path / "source.txt", [("F" * 40, 3)])
+    compact = tmp_path / "compact"
+    bloom = tmp_path / "bloom"
+    build_compact_index(source, compact)
+    build_bloom_filter(source, bloom)
+    with CompactIndexReader(compact) as index, BloomFilterReader(bloom) as presence:
+        assert index.get_range("fffff") == {"F" * 35: 3}
+        for reader in (index, presence):
+            assert reader.lookup_hash("f" * 40) > 0
+            with pytest.raises(ValueError):
+                reader.lookup_hash("ﬀ" + "f" * 38)
+        with pytest.raises(ValueError):
+            index.get_range("ﬀfff")
+
+
+@pytest.mark.parametrize("expected", [2**61, 10**400])
+def test_bloom_size_must_fit_header_before_allocation(expected: int) -> None:
+    with pytest.raises(ValueError, match="64-bit"):
+        _compute_bloom_params(expected, 0.01)
+
+
+def test_index_long_destination_name(tmp_path: Path) -> None:
+    from pwned.offline_index import _atomic_open_binary
+
+    target = tmp_path / ("a" * 250)
+    with _atomic_open_binary(target, overwrite=False) as handle:
+        handle.write(b"index")
+    assert target.read_bytes() == b"index"

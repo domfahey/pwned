@@ -26,10 +26,12 @@ from pwned.cli_helpers import (
     CheckFailures,
     ExitCode,
     FileOrStoreError,
+    check_output_path,
     emit_text,
     get_cache,
     get_output_format,
     handle_errors,
+    read_stdin_line,
     render_output,
     require_api_key,
 )
@@ -51,8 +53,8 @@ from pwned.models import Breach, BreachedAccountRangeResult, EmailAlias, SearchR
 from pwned.monitor import load_monitor_config, run_monitor
 from pwned.notify import WEBHOOK_FORMATS, WebhookFormat, send_webhook_notification
 from pwned.offline import OfflinePasswordsClient
-from pwned.offline_download import download_offline_db
-from pwned.offline_index import build_bloom_filter, build_compact_index
+from pwned.offline_download import DEFAULT_INDEX_FILENAME, download_offline_db
+from pwned.offline_index import _PREFIX_FILE_RE, build_bloom_filter, build_compact_index
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 from pwned.reporting import generate_domain_report
 from pwned.server import DEFAULT_HOST, DEFAULT_PORT, create_range_server
@@ -144,7 +146,7 @@ def auth_set(api_key: str | None, from_stdin: bool, backend: str) -> None:
     if api_key is not None and from_stdin:
         raise click.UsageError("Cannot specify both API_KEY and --stdin.")
     if from_stdin:
-        key = sys.stdin.readline().rstrip("\r\n")
+        key = read_stdin_line().rstrip("\r\n")
         if not key:
             raise click.UsageError("No API key provided on stdin.")
     elif api_key is not None:
@@ -312,6 +314,7 @@ def search(
     fail_if_pwned: bool,
 ) -> None:
     """Search breaches, pastes, and optionally stealer logs for an account."""
+    check_output_path(ctx, save_baseline_path)
     with _authed_client(ctx) as client:
         result = client.search_account(
             account,
@@ -321,6 +324,7 @@ def search(
             include_stealer_logs=include_stealer_logs,
         )
     result = apply_baseline(result, baseline_path, save_baseline_path, diff_search_result)
+    check_output_path(ctx, save_baseline_path)
     render_output(ctx, result)
     _maybe_notify(
         notify_webhook,
@@ -758,6 +762,27 @@ def offline() -> None:
     """Manage local offline Pwned Passwords hash dumps."""
 
 
+def _check_stats_path(
+    ctx: click.Context, output: Path, *, directory: bool = False, index: Path | None = None
+) -> None:
+    report: Path | None = ctx.obj.get("outfile")
+    if report is None:
+        return
+    # Recheck after creation for case-insensitive filesystems and new parent directories.
+    report = report.parent.resolve() / report.name
+    if (
+        directory
+        and report.parent == output.resolve()
+        and (
+            _PREFIX_FILE_RE.fullmatch(report.name.lower())
+            or report.name.lower() == DEFAULT_INDEX_FILENAME
+        )
+    ):
+        raise click.UsageError("--outfile cannot replace an offline range or index.")
+    check_output_path(ctx, output)
+    check_output_path(ctx, index)
+
+
 @offline.command("download")
 @click.argument("output", type=click.Path(dir_okay=True, path_type=Path))
 @click.option(
@@ -841,6 +866,7 @@ def offline_download(
     """
     settings = ctx.obj["settings"]
     effective_ntlm = ntlm or mode == "ntlm"
+    _check_stats_path(ctx, output, directory=not single, index=etag_cache)
     try:
         stats = asyncio.run(
             download_offline_db(
@@ -859,6 +885,7 @@ def offline_download(
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
+    _check_stats_path(ctx, output, directory=not single, index=etag_cache)
     render_output(ctx, stats)
 
 
@@ -896,6 +923,7 @@ def offline_compact(
 ) -> None:
     """Compile a sorted text dump or per-prefix directory into a compact binary index."""
     resolved_ntlm: bool | None = True if ntlm else (None if mode is None else mode == "ntlm")
+    _check_stats_path(ctx, output)
     try:
         stats = build_compact_index(
             source,
@@ -907,6 +935,7 @@ def offline_compact(
         raise click.UsageError(str(exc)) from exc
     except OSError as exc:
         raise FileOrStoreError(str(exc)) from exc
+    _check_stats_path(ctx, output)
     render_output(ctx, stats)
 
 
@@ -959,6 +988,7 @@ def offline_build_bloom(
 ) -> None:
     """Build a compact probabilistic Bloom filter from an offline hash dump or index."""
     resolved_ntlm: bool | None = True if ntlm else (None if mode is None else mode == "ntlm")
+    _check_stats_path(ctx, output)
     try:
         stats = build_bloom_filter(
             source,
@@ -972,6 +1002,7 @@ def offline_build_bloom(
         raise click.UsageError(str(exc)) from exc
     except OSError as exc:
         raise FileOrStoreError(str(exc)) from exc
+    _check_stats_path(ctx, output)
     render_output(ctx, stats)
 
 
@@ -1018,6 +1049,7 @@ def domain_report(
     fail_if_pwned: bool,
 ) -> None:
     """Generate an aggregated breach exposure report for a verified domain."""
+    check_output_path(ctx, history_db)
     settings = ctx.obj["settings"]
     api_key = require_api_key(ctx)
     with HIBPClient(
@@ -1033,7 +1065,7 @@ def domain_report(
         )
     if report.catalog_warning:
         click.echo(f"Warning: {report.catalog_warning}", err=True)
-    render_output(ctx, report)
+    render_output(ctx, report, protect=history_db)
     _maybe_notify(
         notify_webhook,
         cast(WebhookFormat, webhook_format),
@@ -1121,6 +1153,8 @@ def monitor(
 
     settings = ctx.obj["settings"]
     api_key = require_api_key(ctx)
+    history_db = db_path if db_path is not None else config.db_path
+    check_output_path(ctx, history_db)
     root = ctx.find_root()
     format_explicit = any(
         root.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE
@@ -1152,7 +1186,7 @@ def monitor(
                 ),
                 pagerduty_routing_key_override=pagerduty_routing_key,
                 on_error=failures,
-                on_report=lambda data: render_output(ctx, data),
+                on_report=lambda data: render_output(ctx, data, protect=history_db),
             )
         except (ValidationError, BaselineError):
             raise

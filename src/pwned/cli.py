@@ -32,9 +32,12 @@ from pwned.cli_commands import _maybe_notify, register_extra_commands
 from pwned.cli_helpers import (
     CheckFailures,
     ExitCode,
+    FileOrStoreError,
+    check_output_path,
     emit_text,
     get_cache,
     get_output_format,
+    read_stdin_line,
     render_output,
     require_api_key,
 )
@@ -76,6 +79,7 @@ class _GlobalOptionGroup(click.Group):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         reordered: list[str] = []
         rest: list[str] = []
+        command: click.Command | None = self
         it = iter(args)
         for arg in it:
             if arg == "--":
@@ -93,6 +97,20 @@ class _GlobalOptionGroup(click.Group):
                 reordered.append(arg)
             else:
                 rest.append(arg)
+                if isinstance(command, click.Group) and not arg.startswith("-"):
+                    command = command.get_command(ctx, arg)
+                elif (
+                    command is not None
+                    and arg.startswith("-")
+                    and any(
+                        isinstance(param, click.Option) and not param.is_flag and arg in param.opts
+                        for param in command.params
+                    )
+                ):
+                    # Click consumes the next token literally, even "--" or a global flag.
+                    value = next(it, None)
+                    if value is not None:
+                        rest.append(value)
         return super().parse_args(ctx, reordered + rest)
 
 
@@ -179,9 +197,16 @@ def cli(
     ctx.obj["force"] = force
 
 
+def _read_batch_file(path: Path, **options: bool) -> list[str]:
+    try:
+        return load_input_file(path, **options)
+    except UnicodeDecodeError as exc:
+        raise FileOrStoreError(f"Invalid UTF-8 in batch file: {path}") from exc
+
+
 def _stdin_lines() -> Iterator[str]:
     """Yield stdin lines, dropping the UTF-8 BOM that may start the stream."""
-    for index, line in enumerate(sys.stdin):
+    for index, line in enumerate(iter(read_stdin_line, "")):
         yield line.removeprefix("\ufeff") if index == 0 else line
 
 
@@ -386,6 +411,7 @@ def _run_account_single(
     if needs_details and not no_truncate:
         data = [Breach(Name=breach.name) for breach in data]
     data = apply_baseline(data, baseline, save_baseline_path, diff_breaches)
+    check_output_path(ctx, save_baseline_path)
 
     _render_search_result(
         ctx,
@@ -505,6 +531,7 @@ def account(
     webhook_format: WebhookFormat,
 ) -> None:
     """Get breaches for an account (email or username). Requires API key."""
+    check_output_path(ctx, save_baseline_path)
     sources = sum([account is not None, input_file is not None, from_stdin])
     if sources == 0:
         raise click.UsageError("Must provide ACCOUNT, --file, or --stdin.")
@@ -543,7 +570,9 @@ def account(
         raise click.UsageError("Cannot combine breach filter/sort options with --file or --stdin.")
 
     accounts = (
-        load_input_file(input_file) if input_file is not None else parse_input_lines(_stdin_lines())
+        _read_batch_file(input_file)
+        if input_file is not None
+        else parse_input_lines(_stdin_lines())
     )
     if not accounts:
         raise click.UsageError("No accounts provided.")
@@ -564,6 +593,7 @@ def account(
             on_error=failures,
         )
     results = apply_baseline(results, baseline, save_baseline_path, diff_account_batch)
+    check_output_path(ctx, save_baseline_path)
     if stats:
         elapsed = time.monotonic() - start
         click.echo(
@@ -625,6 +655,7 @@ def domain_cmd(
     webhook_format: WebhookFormat,
 ) -> None:
     """Get breached email addresses for a domain. Requires API key."""
+    check_output_path(ctx, save_baseline_path)
     s = ctx.obj["settings"]
     api_key = require_api_key(ctx)
     was_not_found = False
@@ -635,6 +666,7 @@ def domain_cmd(
             data = {}
             was_not_found = True
     data = apply_baseline(data, baseline, save_baseline_path, diff_domain_breaches)
+    check_output_path(ctx, save_baseline_path)
     _render_search_result(
         ctx,
         data,
@@ -648,7 +680,7 @@ def domain_cmd(
         data,
         title=f"pwned Domain Alert: {domain}",
     )
-    if fail_if_pwned and data:
+    if fail_if_pwned and any(data.values()):
         sys.exit(int(ExitCode.FINDINGS))
 
 
@@ -822,7 +854,7 @@ def stealer_domain(ctx: click.Context, domain: str, fail_if_pwned: bool) -> None
         was_not_found=was_not_found,
         clean_message="Clean (no stealer log records found).",
     )
-    if fail_if_pwned and data:
+    if fail_if_pwned and any(data.values()):
         sys.exit(int(ExitCode.FINDINGS))
 
 
@@ -1074,7 +1106,7 @@ def password(
         raise click.UsageError(f"Cannot specify both {' and '.join(sources)}.")
 
     if input_file is not None:
-        passwords = load_input_file(
+        passwords = _read_batch_file(
             input_file,
             strip=False,
             ignore_comments=False,

@@ -154,7 +154,7 @@ Global flags are accepted before or after subcommands (`pwned --json --cache bre
 | `--format TEXT` | Output format: `text`, `json`, `jsonl`, `csv`, `table`, `sarif`, `markdown`, `html` |
 | `--json` | Shorthand for `--format json` |
 | `--markdown` | Shorthand for `--format markdown` |
-| `--outfile PATH` | Write formatted UTF-8 output atomically to a file |
+| `--outfile PATH` | Write UTF-8 output atomically. If both hard links and exclusive rename are unavailable, a new file may be visible while being written. |
 | `--force` | Overwrite an existing `--outfile` |
 | `--cache / --no-cache` | Cache public endpoints and password range lookups locally |
 | `--version` | Show CLI version and exit |

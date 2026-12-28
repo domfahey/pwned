@@ -603,3 +603,140 @@ def test_custom_wordlist_removes_only_one_bom(tmp_path: Path) -> None:
     path = tmp_path / "words.txt"
     path.write_text("\ufeff\ufeffword\nother\n", encoding="utf-8")
     assert load_custom_wordlist(path) == ["\ufeffword", "other"]
+
+
+@pytest.mark.parametrize("command", ["account", "password"])
+def test_invalid_batch_encoding(command: str, cli_runner: CliRunner, tmp_path: Path) -> None:
+    path = tmp_path / "batch.txt"
+    path.write_bytes(b"sensitive-input\n\xff")
+    result = cli_runner.invoke(cli, [command, "--file", str(path)])
+    assert result.exit_code == 7
+    assert "UTF-8" in result.stderr and path.name in result.stderr
+    assert "sensitive-input" not in result.output
+
+
+@pytest.mark.parametrize("suffix", ["a" * 33, "a" * 35, "ﬀ" + "a" * 32, "g" * 34])
+def test_account_range_malformed_suffix_is_not_clean(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, suffix: str
+) -> None:
+    httpx_mock.add_response(json=[{"hashSuffix": suffix, "websites": ["Demo"]}])
+    result = cli_runner.invoke(cli, ["account-range", EMAIL, "--fail-if-pwned"])
+    assert result.exit_code == 1
+    assert "schema" in result.stderr
+
+
+@pytest.mark.parametrize("command", [DOMAIN, ["stealer", *DOMAIN]])
+@pytest.mark.parametrize(("values", "code"), [([], 0), (["Demo"], 8)])
+def test_domain_exit_requires_findings(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, command: list[str], values: list[str], code: int
+) -> None:
+    data = {"empty": [], "other": values}
+    httpx_mock.add_response(json=data)
+    result = cli_runner.invoke(cli, [*command, "--json", "--fail-if-pwned"])
+    assert json.loads(result.stdout) == data
+    assert result.exit_code == code
+
+
+@pytest.mark.parametrize("args", [BATCH, ["password", "--stdin"], ["auth", "set", "--stdin"]])
+def test_invalid_stdin_is_a_file_error(cli_runner: CliRunner, args: list[str]) -> None:
+    result = cli_runner.invoke(cli, args, input=b"private\xff\n")
+    assert result.exit_code == 7
+    assert "stdin" in result.stderr
+    assert "private" not in result.output
+
+
+def test_stdin_rejects_surrogateescaped_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import StringIO
+
+    from pwned.cli import _stdin_lines
+    from pwned.cli_helpers import FileOrStoreError
+
+    monkeypatch.setattr("sys.stdin", StringIO("private\udcff\n"))
+    with pytest.raises(FileOrStoreError, match="stdin"):
+        list(_stdin_lines())
+
+
+@pytest.mark.parametrize("value", [b"[" * 3000 + b"]" * 3000, b"9" * 5000, b"\xff"])
+def test_monitor_toml_decoder_limits_are_config_errors(
+    cli_runner: CliRunner, tmp_path: Path, value: bytes
+) -> None:
+    config = tmp_path / "limits.toml"
+    config.write_bytes(b"accounts = " + value)
+    result = cli_runner.invoke(cli, ["monitor", "--config", str(config)])
+    assert result.exit_code == 7
+    assert config.name in result.stderr
+
+
+@pytest.mark.parametrize("command", ["compact", "build-bloom", "download"])
+def test_offline_stats_cannot_overwrite_dump(
+    cli_runner: CliRunner, tmp_path: Path, command: str
+) -> None:
+    source = tmp_path / "source"
+    source.write_text("A" * 40 + ":2\n")
+    output = tmp_path / "dump"
+    args = ["--single"] if command == "download" else [str(source)]
+    with patch("pwned.cli_commands.download_offline_db", return_value={"done": True}) as download:
+        result = cli_runner.invoke(
+            cli, ["offline", command, *args, "dump", "--outfile", str(output), "--force"]
+        )
+    assert result.exit_code == 2
+    assert "--outfile" in result.stderr
+    download.assert_not_called()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("name", ["abcde.txt", ".pwned-index.json"])
+def test_offline_stats_cannot_replace_range_or_index(cli_runner: CliRunner, name: str) -> None:
+    Path("ranges").mkdir()
+    with patch("pwned.cli_commands.download_offline_db", return_value={"done": True}) as download:
+        result = cli_runner.invoke(
+            cli, ["offline", "download", "ranges", "--outfile", f"ranges/{name}", "--force"]
+        )
+    assert result.exit_code == 2
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_monitor_report_cannot_replace_history(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, override: bool
+) -> None:
+    db = Path("history.db")
+    with ExposureHistoryStore(db):
+        pass
+    Path("pwned.toml").write_text('[monitor]\ndb = "history.db"\n' + MONITOR)
+    httpx_mock.add_response(json={"ops": ["Demo"]}, is_optional=True)
+    args = ["--db", str(db.absolute())] if override else []
+    result = cli_runner.invoke(cli, ["monitor", *args, "--outfile", str(db), "--force"])
+    assert db.read_bytes().startswith(b"SQLite format 3")
+    assert result.exit_code == 2
+    assert "--outfile" in result.stderr
+
+
+def test_domain_report_cannot_replace_history(cli_runner: CliRunner, httpx_mock: HTTPXMock) -> None:
+    db = Path("history.db")
+    with ExposureHistoryStore(db):
+        pass
+    httpx_mock.add_response(json={}, is_optional=True)
+    httpx_mock.add_response(json=[], is_optional=True)
+    result = cli_runner.invoke(
+        cli,
+        ["domain-report", "example.test", "--history-db", str(db), "--outfile", str(db), "--force"],
+    )
+    assert db.read_bytes().startswith(b"SQLite format 3")
+    assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("args", [ACCOUNT, BATCH, DOMAIN, ["search", EMAIL]])
+def test_report_cannot_replace_saved_baseline(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, args: list[str]
+) -> None:
+    for payload in ([{"Name": "Demo"}], []):
+        httpx_mock.add_response(json={} if args == DOMAIN else payload, is_optional=True)
+    result = cli_runner.invoke(
+        cli,
+        [*args, "--save-baseline", "snapshot", "--outfile", "snapshot", "--force"],
+        input=EMAIL,
+    )
+    assert result.exit_code == 2
+    assert "--outfile" in result.stderr
+    assert not Path("snapshot").exists()

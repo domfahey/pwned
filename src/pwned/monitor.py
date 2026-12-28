@@ -11,7 +11,7 @@ import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
@@ -108,6 +108,16 @@ class MonitorAccountTarget(_HIBPBase):
             or self.exclude_retired
         )
 
+    @field_validator("since")
+    @classmethod
+    def _validate_since(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                raise ValueError("Expected an ISO date such as 2025-01-31.") from None
+        return value
+
     @field_validator("email")
     @classmethod
     def _validate_email(cls, value: str) -> str:
@@ -203,10 +213,9 @@ def _expand_env_vars(value: str, *, field_name: str = "webhook_url") -> str:
 
 def load_monitor_config(path: Path) -> MonitorConfig:
     """Load and validate a declarative TOML monitoring configuration."""
-    raw_text = path.read_text(encoding="utf-8")
     try:
-        raw = tomllib.loads(raw_text)
-    except tomllib.TOMLDecodeError as exc:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid TOML in {path}: {exc}") from exc
 
     monitor_raw = raw.get("monitor", {})
@@ -366,6 +375,8 @@ def _legacy_account_values(
         scoped.add(email_path)
     candidates.update(scoped)
     if shared:
+        # Current breach-only files match the legacy glob but never hold pastes or logs.
+        scopes.difference_update(_account_breach_path(directory, sibling) for sibling in siblings)
         candidates.update(scopes)
         candidates.add(email_path)
 
@@ -745,7 +756,7 @@ def _check_domain_target(
     ):
         if not target.include_stealer_logs:
             return MonitorDomainResult(domain=target.domain, status="clean"), 0, True, []
-        prev_breaches = previous.get("breaches")
+        prev_breaches = previous.get("breaches", {})
         prev_logs = previous.get("stealer_logs")
         try:
             stealer_logs = client.get_stealer_logs_by_email_domain(target.domain)
@@ -767,10 +778,12 @@ def _check_domain_target(
                 [],
             )
         if pending is not None and path is not None:
+            if path in pending:
+                version = pending[path][0]
             pending[path] = (
                 version,
                 {
-                    "breaches": {} if prev_breaches is None else prev_breaches,
+                    "breaches": prev_breaches,
                     "stealer_logs": stealer_logs,
                     "latest_breach": latest_breach_marker,
                 },
@@ -855,12 +868,10 @@ def _check_domain_target(
                 snapshot["latest_breach"] = latest_breach_marker
             pending[path] = version, snapshot
         if previous is not None:
-            prev_breaches = previous.get("breaches")
-            prev_logs = previous.get("stealer_logs")
+            prev_breaches = previous.get("breaches", {})
+            prev_logs = previous.get("stealer_logs") if target.include_stealer_logs else None
             with baseline_file_errors(path):
-                new_aliases = diff_domain_breaches(
-                    domain_breaches, {} if prev_breaches is None else prev_breaches
-                )
+                new_aliases = diff_domain_breaches(domain_breaches, prev_breaches)
                 new_stealer_logs = diff_domain_breaches(
                     stealer_logs, {} if prev_logs is None else prev_logs
                 )

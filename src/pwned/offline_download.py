@@ -21,6 +21,7 @@ import httpx
 from pydantic import Field
 
 from pwned._parsers import _parse_range_response
+from pwned._publication import try_exclusive_rename
 from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
@@ -75,7 +76,7 @@ def _load_index(path: Path) -> tuple[dict[str, str], str | None]:
         return {}, None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}, None
     if not isinstance(raw, dict):
         return {}, None
@@ -107,21 +108,25 @@ def _retry_delay(attempt: int) -> float:
 
 @contextlib.contextmanager
 def _atomic_open(
-    target: Path, *, refresh: bool = False, original: os.stat_result | None = None
+    target: Path,
+    *,
+    refresh: bool = False,
+    exclusive: bool = False,
+    original: os.stat_result | None = None,
 ) -> Iterator[IO[str]]:
     """Write a sibling temp file and atomically publish it on success."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent,
-        prefix=f".{target.name}.",
+        prefix=".pwned-",
         suffix=".tmp",
     )
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             yield handle
-        if refresh and original is None:
-            _publish_new_shard(tmp_path, target)
+        if exclusive or (refresh and original is None):
+            _publish_new_shard(tmp_path, target, locked=refresh)
         else:
             if original is not None:
                 _check_refresh_file(target, original)
@@ -132,7 +137,7 @@ def _atomic_open(
         raise
 
 
-def _publish_new_shard(source: Path, destination: Path) -> None:
+def _publish_new_shard(source: Path, destination: Path, *, locked: bool = True) -> None:
     """Publish a new range without clobbering a file that appeared during download."""
     if os.name == "nt":
         os.rename(source, destination)
@@ -142,7 +147,12 @@ def _publish_new_shard(source: Path, destination: Path) -> None:
     except OSError as exc:
         if exc.errno not in {errno.EPERM, errno.ENOSYS, errno.ENOTSUP}:
             raise
-        _rename_without_replacement(source, destination)
+        if locked:
+            _rename_without_replacement(source, destination)
+        elif not try_exclusive_rename(source, destination):
+            # Single-file downloads need a lock only for the non-atomic fallback.
+            with _lock_directory_name(destination):
+                _rename_if_absent(source, destination)
     else:
         source.unlink()
 
@@ -154,10 +164,11 @@ def _merge_shards(
     end_prefix: int,
     *,
     ntlm: bool,
+    overwrite: bool,
 ) -> int:
     """Merge sorted shards into `output_path` atomically and return total hashes written."""
     hashes_written = 0
-    with _atomic_open(output_path) as handle:
+    with _atomic_open(output_path, exclusive=not overwrite) as handle:
         for prefix_int in range(start_prefix, end_prefix):
             prefix = f"{prefix_int:05X}"
             shard_path = work_dir / prefix[:2] / f"{prefix}.txt"
@@ -476,37 +487,8 @@ def _copy_directory_metadata(source: Path, staged: Path) -> None:
 
 def _rename_without_replacement(source: Path, destination: Path) -> None:
     """Move an entry only if its destination is still absent."""
-    if sys.platform == "win32":
-        os.rename(source, destination)
-        return
-
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    result: int
-    if sys.platform == "darwin" and (renamex := getattr(libc, "renamex_np", None)) is not None:
-        renamex.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-        result = renamex(os.fsencode(source), os.fsencode(destination), 4)  # RENAME_EXCL
-    elif sys.platform == "linux" and (renameat := getattr(libc, "renameat2", None)) is not None:
-        renameat.argtypes = (
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_uint,
-        )
-        # AT_FDCWD with absolute paths, using RENAME_NOREPLACE.
-        result = renameat(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
-    else:
+    if not try_exclusive_rename(source, destination):
         _rename_if_absent(source, destination)
-        return
-    if result:
-        error = ctypes.get_errno()
-        if error in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS}:
-            # The filesystem (NFS, FUSE, older ZFS) rejects the flag.
-            _rename_if_absent(source, destination)
-            return
-        raise OSError(error, os.strerror(error), destination)
 
 
 def _rename_if_absent(source: Path, destination: Path) -> None:
@@ -613,7 +595,7 @@ async def download_offline_db(
     """Download an offline HIBP Pwned Passwords dump compatible with ``OfflinePasswordsClient``.
 
     In single-file mode (``directory=False``), downloads 5-character hash range shards into a
-    resumable work directory (``.<output_path.name>.part``) and merges them in ascending
+    resumable work directory (normally ``.<output_path.name>.part``) and merges them in ascending
     lexicographical order into ``output_path`` using an atomic file replacement.
 
     In directory mode (``directory=True``), writes flat ``00000.txt``..``FFFFF.txt`` range files
@@ -697,6 +679,11 @@ async def _download_offline_db(
                 f"Output file already exists: {output_path} (use --overwrite to replace)"
             )
         index_path = etag_cache_path
+        if index_path is not None and (
+            index_path.resolve() == output_path.resolve()
+            or (output_path.exists() and index_path.exists() and index_path.samefile(output_path))
+        ):
+            raise ValueError("ETag index cannot replace the offline dump")
 
     requested_mode = "ntlm" if ntlm else "sha1"
     index_mode: str | None = requested_mode if directory else None
@@ -733,6 +720,15 @@ async def _download_offline_db(
     fingerprints = _inspect_refresh_ranges(output_path, prefixes, ntlm=ntlm) if refresh else None
     started = time.monotonic()
     work_dir = output_path.parent / f".{output_path.name}.part"
+    if not directory and len(os.fsencode(work_dir.name)) > 255:
+        # Preserve existing multibyte staging names on filesystems that accept them.
+        try:
+            work_dir.stat()
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENAMETOOLONG):
+                raise
+            digest = hashlib.sha256(os.fsencode(output_path.name)).hexdigest()
+            work_dir = output_path.parent / f".pwned-part-{digest}"
     if not directory and work_dir.exists():
         if not resume or force:
             shutil.rmtree(work_dir)
@@ -899,7 +895,9 @@ async def _download_offline_db(
             _save_etags(index_path, etags, mode=index_mode)
 
     if not directory:
-        hashes_written = _merge_shards(output_path, work_dir, start_prefix, end_prefix, ntlm=ntlm)
+        hashes_written = _merge_shards(
+            output_path, work_dir, start_prefix, end_prefix, ntlm=ntlm, overwrite=overwrite
+        )
         if index_path is None:
             # Without ETag revalidation, shards are no longer needed once merged.
             shutil.rmtree(work_dir)

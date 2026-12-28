@@ -44,7 +44,7 @@ _SHA1_RECORD_SIZE = _SHA1_DIGEST_LEN + _COUNT_STRUCT.size  # 24
 _NTLM_RECORD_SIZE = _NTLM_DIGEST_LEN + _COUNT_STRUCT.size  # 20
 _MAX_UINT32 = 0xFFFFFFFF
 
-_HEX_CHARS = frozenset("0123456789ABCDEF")
+_HEX_CHARS = frozenset("0123456789ABCDEFabcdef")
 _PREFIX_FILE_RE = re.compile(r"^[0-9A-Fa-f]{5}\.txt$")
 _INDEX_FILENAME = ".pwned-index.json"
 _INDEX_SNIFF_BYTES = 256
@@ -217,12 +217,12 @@ def _parse_hex_digest(hex_str: str, expected_hex_len: int) -> bytes:
 
 
 @contextlib.contextmanager
-def _atomic_open_binary(target: Path) -> Iterator[BinaryIO]:
-    """Open a sibling temp file for binary writes and atomically replace ``target`` on success."""
+def _atomic_open_binary(target: Path, *, overwrite: bool) -> Iterator[BinaryIO]:
+    """Publish a complete index, respecting overwrite at publication time."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent,
-        prefix=f".{target.name}.",
+        prefix=".pwned-",
         suffix=".tmp",
     )
     tmp_path = Path(tmp_name)
@@ -230,7 +230,13 @@ def _atomic_open_binary(target: Path) -> Iterator[BinaryIO]:
         with os.fdopen(fd, "wb") as handle:
             yield handle
             handle.flush()
-        os.replace(tmp_path, target)
+        if overwrite:
+            os.replace(tmp_path, target)
+        else:
+            # The downloader imports index metadata helpers at module load time.
+            from pwned.offline_download import _publish_new_shard
+
+            _publish_new_shard(tmp_path, target, locked=False)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
@@ -407,7 +413,7 @@ def build_compact_index(
     prefix_counts = [0] * PREFIX_COUNT
     record_count = 0
 
-    with _atomic_open_binary(output) as handle:
+    with _atomic_open_binary(output, overwrite=overwrite) as handle:
         handle.write(bytes(_COMPACT_RECORDS_OFFSET))
         for digest, count in records:
             prefix_int = (digest[0] << 12) | (digest[1] << 4) | (digest[2] >> 4)
@@ -529,7 +535,7 @@ class CompactIndexReader:
 
     def lookup_hash(self, normalized_hash: str) -> int:
         """Return the breach prevalence count for a full SHA-1 or NTLM hex hash (0 if absent)."""
-        normalized = normalized_hash.strip().upper()
+        normalized = normalized_hash.strip()
         target = _parse_hex_digest(normalized, self._hex_len)
         prefix_int = int(normalized[:5], 16)
         lo, hi = self._prefix_span(prefix_int)
@@ -551,7 +557,7 @@ class CompactIndexReader:
 
     def get_range(self, normalized_prefix: str) -> dict[str, int]:
         """Return uppercase hash suffixes -> positive breach counts for a 5-char hex prefix."""
-        prefix = normalized_prefix.strip().upper()
+        prefix = normalized_prefix.strip()
         if len(prefix) != 5 or any(ch not in _HEX_CHARS for ch in prefix):
             raise ValueError("Hash prefix must be exactly 5 hexadecimal characters")
         prefix_int = int(prefix, 16)
@@ -581,9 +587,13 @@ def _compute_bloom_params(expected_items: int, false_positive_rate: float) -> tu
         raise ValueError("false_positive_rate must be strictly between 0 and 1")
     if expected_items < 0:
         raise ValueError("expected_items must be non-negative")
+    if expected_items >= 1 << 64:
+        raise ValueError("expected_items exceeds the 64-bit Bloom item count")
     effective_n = max(1, expected_items)
     raw_bits = math.ceil(-(effective_n * math.log(false_positive_rate)) / (math.log(2.0) ** 2))
     bit_count = ((max(64, raw_bits) + 7) // 8) * 8
+    if bit_count >= 1 << 64:
+        raise ValueError("Bloom filter exceeds the 64-bit bit count in its header")
     num_hashes = max(1, min(32, round((bit_count / effective_n) * math.log(2.0))))
     return bit_count, num_hashes
 
@@ -694,7 +704,7 @@ def build_bloom_filter(
         item_count,
         0,
     )
-    with _atomic_open_binary(output) as handle:
+    with _atomic_open_binary(output, overwrite=overwrite) as handle:
         handle.write(header)
         handle.write(bits)
 
@@ -772,7 +782,7 @@ class BloomFilterReader:
 
     def might_contain_hash(self, normalized_hash: str) -> bool:
         """Return True if all Bloom bit positions are set (False guarantees absence)."""
-        normalized = normalized_hash.strip().upper()
+        normalized = normalized_hash.strip()
         digest = _parse_hex_digest(normalized, self._hex_len)
         mm = self._mm
         header_size = _BLOOM_HEADER_STRUCT.size

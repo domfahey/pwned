@@ -2771,3 +2771,98 @@ def test_account_baseline_missing_field_counts_as_nothing_seen(tmp_path: Path) -
     (path,) = tmp_path.glob("account_*_pastes.json")
     path.write_text("{}")
     assert run_monitor(config, client).new_exposures == 0
+
+
+@pytest.mark.parametrize("invalid", [None, {}, False, 0, ""])
+def test_domain_alias_requires_array(tmp_path: Path, invalid: Any) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, {"breaches": {"ops": invalid}})
+    original = path.read_bytes()
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target])
+    with pytest.raises(BaselineError, match=path.name):
+        run_monitor(config, client, save_baselines=True)
+    assert path.read_bytes() == original
+
+
+def test_domain_null_breaches_fails_closed(tmp_path: Path) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, {"breaches": None})
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    with pytest.raises(BaselineError, match=path.name):
+        run_monitor(
+            MonitorConfig(baseline_dir=tmp_path, domains=[target]), client, save_baselines=True
+        )
+    assert json.loads(path.read_text()) == {"breaches": None}
+
+
+def test_domain_breach_only_preserves_unused_damaged_logs(tmp_path: Path) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, {"breaches": {}, "stealer_logs": "damaged"})
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target])
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 1
+    assert json.loads(path.read_text())["stealer_logs"] == "damaged"
+    config = MonitorConfig(
+        baseline_dir=tmp_path,
+        domains=[MonitorDomainTarget(domain=target.domain, include_stealer_logs=True)],
+    )
+    client.get_stealer_logs_by_email_domain.return_value = {}
+    with pytest.raises(BaselineError, match=path.name):
+        run_monitor(config, client)
+
+
+def test_repeated_precheck_keeps_first_domain_version(tmp_path: Path) -> None:
+    target = MonitorDomainTarget(domain="example.com", include_stealer_logs=True)
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    client = Mock(spec=HIBPClient)
+    client.get_latest_breach.return_value = Breach(Name="Latest")
+    client.get_domain_breaches.return_value = {}
+    client.get_stealer_logs_by_email_domain.return_value = {}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target, target], smart_precheck=True)
+    run_monitor(config, client, save_baselines=True)
+    replacement = {**json.loads(path.read_text()), "stealer_logs": {"ops": ["new"]}}
+
+    def replace_once(domain: str) -> dict[str, list[str]]:
+        client.get_stealer_logs_by_email_domain.side_effect = None
+        save_baseline(path, replacement)
+        return {}
+
+    client.get_stealer_logs_by_email_domain.side_effect = replace_once
+    with pytest.raises(OSError, match="baseline changed"):
+        run_monitor(config, client, save_baselines=True)
+    assert json.loads(path.read_text()) == replacement
+
+
+@pytest.mark.parametrize("since", ["2025-02-29", "not-a-date", ""])
+def test_invalid_since_is_reported_during_config_loading(tmp_path: Path, since: str) -> None:
+    path = tmp_path / "dates.toml"
+    path.write_text(f'[[accounts]]\nemail = "alice@example.com"\nsince = "{since}"\n')
+    with pytest.raises(ValueError, match=r"dates\.toml.*accounts\.0\.since"):
+        load_monitor_config(path)
+
+
+def test_log_migration_skips_breach_only_snapshot_of_failed_sibling(tmp_path: Path) -> None:
+    first = MonitorAccountTarget(email="alice@example.com", domain="one.example")
+    second = first.model_copy(update={"domain": "two.example"})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[first, second])
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult()
+    run_monitor(config, client, save_baselines=True)
+
+    scope = first.model_dump_json(exclude={"truncate", "include_stealer_logs"})
+    path = tmp_path / f"account_{_account_hash(first.email)}_{_account_hash(scope)}.json"
+    path.write_text("{")
+    enabled = second.model_copy(update={"include_stealer_logs": True})
+    config = config.model_copy(update={"accounts": [first, enabled]})
+    client.search_account.side_effect = [HIBPError("offline"), SearchResult(stealer_logs=["new"])]
+    report = run_monitor(config, client, save_baselines=True)
+    assert report.accounts[0].status == "error"
+    assert report.accounts[1].new_stealer_logs == ["new"]
+    assert path.read_text() == "{"

@@ -326,3 +326,35 @@ def test_diff_search_result_accepts_missing_fields_and_null_stealer_logs(
 ) -> None:
     current = SearchResult(breaches=[Breach(Name="Adobe")], stealer_logs=["a.com"])
     assert diff_search_result(current, previous) == current
+
+
+@pytest.mark.parametrize("raw", ["[" * 20000 + "]" * 20000, "9" * 10000], ids=["deep", "huge"])
+def test_decoder_limits_preserve_baseline(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "saved.json"
+    path.write_text(raw)
+    with pytest.raises(BaselineError, match="saved.json"):
+        apply_baseline({"alice": ["A"]}, path, path, diff_domain_breaches)
+    assert path.read_text() == raw
+
+
+def test_in_place_domain_diff_saves_full_snapshot(tmp_path: Path) -> None:
+    path = tmp_path / "履歴.json"
+    save_baseline(path, {"空": ["A"], "gone": ["B"]})
+    current = {"空": ["C", "A"], "zoë": ["A", "B"]}
+    assert apply_baseline(current, path, path, diff_domain_breaches) == {
+        "空": ["C"],
+        "zoë": ["A", "B"],
+    }
+    assert load_baseline(path) == current
+    assert apply_baseline(current, path, path, diff_domain_breaches) == {}
+
+
+def test_relative_baseline_name_matching_field_still_identifies_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = Path("breaches")
+    save_baseline(path, {})
+    with pytest.raises(BaselineError, match="Invalid baseline breaches:"):
+        apply_baseline([Breach(Name="Demo")], path, path, diff_breaches)
+    assert load_baseline(path) == {}

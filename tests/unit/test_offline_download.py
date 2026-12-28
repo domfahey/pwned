@@ -1573,7 +1573,7 @@ class TestResumeAndETags:
     def test_windows_rollback_uses_exclusive_rename(self, tmp_path: Path) -> None:
         source, destination = tmp_path / "source", tmp_path / "destination"
         with (
-            patch.object(offline_download_module, "sys", platform="win32"),
+            patch("pwned._publication.sys", platform="win32"),
             patch.object(os, "rename") as rename,
         ):
             offline_download_module._rename_without_replacement(source, destination)
@@ -1582,7 +1582,7 @@ class TestResumeAndETags:
     def test_linux_rollback_rename_uses_exclusive_native_flag(self, tmp_path: Path) -> None:
         source, destination = tmp_path / "source", tmp_path / "destination"
         with (
-            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("pwned._publication.sys", platform="linux"),
             patch("ctypes.CDLL") as native,
         ):
             rename = native.return_value.renameat2
@@ -1606,7 +1606,7 @@ class TestResumeAndETags:
             native = SimpleNamespace(renameat2=Mock(return_value=-1))
 
         with (
-            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("pwned._publication.sys", platform="linux"),
             patch("ctypes.CDLL", return_value=native),
             patch("ctypes.get_errno", return_value=native_errno),
         ):
@@ -1629,7 +1629,7 @@ class TestResumeAndETags:
         source.write_text("source")
         native = SimpleNamespace(renameat2=Mock(return_value=-1))
         with (
-            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("pwned._publication.sys", platform="linux"),
             patch("ctypes.CDLL", return_value=native),
             patch("ctypes.get_errno", return_value=errno.EACCES),
             pytest.raises(PermissionError),
@@ -3218,3 +3218,90 @@ class TestRetriesErrorsAndConcurrency:
         assert output.read_text(encoding="utf-8") == "existing"
         assert list(tmp_path.glob("*.tmp")) == []
         assert list((output.parent / f".{output.name}.part").rglob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("data", [b"\xff", b"[" * 50_000, b"9" * 5000])
+def test_invalid_index_is_a_cache_miss(tmp_path: Path, data: bytes) -> None:
+    index = tmp_path / "tags.json"
+    index.write_bytes(data)
+    assert _load_index(index) == ({}, None)
+
+
+def test_index_cannot_replace_single_file_dump(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    target = tmp_path / "dump"
+    target.write_bytes(b"original")
+    httpx_mock.add_response(status_code=400, is_optional=True)
+    with pytest.raises(ValueError, match="ETag"):
+        asyncio.run(download_offline_db(target, end_prefix=1, etag_cache_path=target))
+    assert target.read_bytes() == b"original"
+    assert not httpx_mock.get_requests()
+
+
+def test_single_file_no_overwrite_at_publication(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    target = tmp_path / "dump"
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+
+    def concurrent_writer(done: int, total: int) -> None:
+        assert done == total
+        target.write_bytes(b"other writer")
+
+    with pytest.raises(FileExistsError):
+        asyncio.run(
+            download_offline_db(
+                target, end_prefix=1, overwrite=False, on_progress=concurrent_writer
+            )
+        )
+    assert target.read_bytes() == b"other writer"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows rename already refuses replacement")
+@pytest.mark.parametrize("competing_writer", [False, True])
+def test_single_file_locked_rename_fallback(
+    tmp_path: Path, httpx_mock: HTTPXMock, competing_writer: bool
+) -> None:
+    target = tmp_path / "dump"
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+
+    def on_progress(done: int, total: int) -> None:
+        if competing_writer:
+            target.write_bytes(b"other writer")
+
+    with (
+        patch("os.link", side_effect=PermissionError(errno.EPERM, "unsupported")),
+        patch.object(offline_download_module, "try_exclusive_rename", return_value=False),
+    ):
+        download = download_offline_db(
+            target, end_prefix=1, overwrite=False, on_progress=on_progress
+        )
+        if competing_writer:
+            with pytest.raises(FileExistsError):
+                asyncio.run(download)
+            assert target.read_bytes() == b"other writer"
+        else:
+            asyncio.run(download)
+            assert target.read_bytes() == b"00000" + b"A" * 35 + b":7\r\n"
+    assert not offline_download_module._directory_marker(target).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows rename already refuses replacement")
+def test_single_file_fallback_respects_publication_lock(tmp_path: Path) -> None:
+    target = tmp_path / "dump"
+    source = tmp_path / "staged"
+    source.write_bytes(b"new")
+    with (
+        offline_download_module._lock_directory_name(target),
+        patch("os.link", side_effect=OSError(errno.ENOTSUP, "unsupported")),
+        patch.object(offline_download_module, "try_exclusive_rename", return_value=False),
+        pytest.raises(OSError, match="Another offline download"),
+    ):
+        offline_download_module._publish_new_shard(source, target, locked=False)
+    assert not target.exists()
+    assert source.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("length", [245, 250])
+def test_dump_long_destination_name(tmp_path: Path, httpx_mock: HTTPXMock, length: int) -> None:
+    target = tmp_path / ("a" * length)
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+    asyncio.run(download_offline_db(target, end_prefix=1))
+    assert target.read_text().strip() == "00000" + "A" * 35 + ":7"

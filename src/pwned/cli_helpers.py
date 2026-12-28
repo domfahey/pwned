@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import sqlite3
 import sys
@@ -14,6 +15,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from pwned._publication import try_exclusive_rename
 from pwned.baseline import BaselineError
 from pwned.cache import ResponseCache
 from pwned.client import (
@@ -47,6 +49,17 @@ class FileOrStoreError(click.ClickException):
     """Click exception for local file, config, vault, or credential-store failures."""
 
     exit_code = int(ExitCode.FILE_OR_STORE_ERROR)
+
+
+def read_stdin_line() -> str:
+    try:
+        line = sys.stdin.readline()
+        # A shell pipe can pass undecodable bytes through as surrogate escapes.
+        if not line.isascii():
+            line.encode("utf-8")
+        return line
+    except UnicodeError:
+        raise FileOrStoreError("Invalid text encoding on stdin.") from None
 
 
 def _check_error_code(error: HIBPError) -> ExitCode:
@@ -132,8 +145,36 @@ def get_output_format(ctx: click.Context) -> OutputFormat:
     return fmt
 
 
+def _publish_new_output(source: Path, path: Path, payload: str) -> None:
+    if os.name == "nt":
+        os.rename(source, path)
+        return
+    try:
+        os.link(source, path)
+        return
+    except OSError as exc:
+        if exc.errno not in {errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+            raise
+    if try_exclusive_rename(source, path):
+        return
+
+    # A plain rename could overwrite a concurrent writer. Keep the exclusive
+    # descriptor instead, even though readers can see the write in progress.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    created = None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            created = os.fstat(fd)
+            handle.write(payload)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if created is not None and os.path.samestat(created, path.lstat()):
+                path.unlink()
+        raise
+
+
 def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
-    """Atomically write UTF-8 text to *path*, refusing to clobber unless *force* is set."""
+    """Write UTF-8 text to *path*, refusing to clobber unless *force* is set."""
     if path.is_dir():
         raise FileOrStoreError(f"Output path is a directory: {path}")
     if not path.parent.exists():
@@ -141,18 +182,37 @@ def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
     if path.exists() and not force:
         raise FileOrStoreError(f"Output file already exists: {path} (use --force to overwrite)")
     payload = f"{content}\n" if content and not content.endswith("\n") else content
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".pwned-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
-        os.replace(tmp_name, path)
-    except BaseException:
+        if force:
+            os.replace(tmp_name, path)
+            return
+        try:
+            _publish_new_output(Path(tmp_name), path, payload)
+        except FileExistsError as exc:
+            raise FileOrStoreError(
+                f"Output file already exists: {path} (use --force to overwrite)"
+            ) from exc
+    finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        raise
 
 
-def render_output(ctx: click.Context, data: Any) -> None:
+def check_output_path(ctx: click.Context, target: Path | None) -> None:
+    """Reject a report destination that would replace another command artifact."""
+    report: Path | None = ctx.obj.get("outfile")
+    if report is None or target is None:
+        return
+    if report.resolve() == target.resolve() or (
+        report.exists() and target.exists() and report.samefile(target)
+    ):
+        raise click.UsageError(f"--outfile conflicts with {target}.")
+
+
+def render_output(ctx: click.Context, data: Any, *, protect: Path | None = None) -> None:
+    check_output_path(ctx, protect)
     fmt = get_output_format(ctx)
     formatted = format_output(data, fmt=fmt)
     outfile: Path | None = ctx.obj.get("outfile")
