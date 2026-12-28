@@ -11,7 +11,6 @@ from pwned.client import REQUEST_TIMEOUT, HIBPError, RateLimitError, _parse_raw_
 from pwned.config import DEFAULT_USER_AGENT
 
 BASE_URL = "https://api.pwnedpasswords.com"
-_HEX_CHARS = frozenset("0123456789ABCDEF")
 
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
@@ -23,20 +22,22 @@ def _hash_password(password: str, *, ntlm: bool) -> str:
 
 def _validate_prefix(prefix: str) -> str:
     """Normalize and validate a 5-character hexadecimal hash prefix."""
-    normalized = prefix.strip().upper()
-    if len(normalized) != 5 or any(ch not in _HEX_CHARS for ch in normalized):
+    normalized = prefix.strip()
+    if len(normalized) != 5 or any(ch not in "0123456789abcdefABCDEF" for ch in normalized):
         raise ValueError("Hash prefix must be exactly 5 hexadecimal characters")
-    return normalized
+    return normalized.upper()
 
 
 def _validate_full_hash(hash_hex: str, *, ntlm: bool) -> str:
     """Normalize and validate a full SHA-1 (40-char) or NTLM (32-char) hex digest."""
-    normalized = hash_hex.strip().upper()
+    normalized = hash_hex.strip()
     expected_len = 32 if ntlm else 40
-    if len(normalized) != expected_len or any(ch not in _HEX_CHARS for ch in normalized):
+    if len(normalized) != expected_len or any(
+        ch not in "0123456789abcdefABCDEF" for ch in normalized
+    ):
         kind = "NTLM" if ntlm else "SHA-1"
         raise ValueError(f"{kind} hash must be exactly {expected_len} hexadecimal characters")
-    return normalized
+    return normalized.upper()
 
 
 def _validate_threshold(threshold: int) -> None:

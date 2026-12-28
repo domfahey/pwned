@@ -123,11 +123,13 @@ def _hash_password(password: str, *, ntlm: bool) -> str:
 def _validate_hash(hash_hex: str, *, ntlm: bool) -> str:
     """Normalize and validate a full SHA-1 (40-char) or NTLM (32-char) hex digest."""
     expected_len = _NTLM_HEX_LEN if ntlm else _SHA1_HEX_LEN
-    normalized = hash_hex.strip().upper()
-    if len(normalized) != expected_len or any(ch not in _HEX_CHARS for ch in normalized):
+    normalized = hash_hex.strip()
+    if len(normalized) != expected_len or any(
+        ch not in "0123456789abcdefABCDEF" for ch in normalized
+    ):
         kind = "NTLM" if ntlm else "SHA-1"
         raise ValueError(f"{kind} hash must be exactly {expected_len} hexadecimal characters")
-    return normalized
+    return normalized.upper()
 
 
 def _validate_threshold(threshold: int) -> None:

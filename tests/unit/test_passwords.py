@@ -12,6 +12,7 @@ from pytest_httpx import HTTPXMock
 from pwned.cache import ResponseCache
 from pwned.client import HIBPError, RateLimitError
 from pwned.config import DEFAULT_USER_AGENT
+from pwned.offline import _validate_hash
 from pwned.passwords import (
     BASE_URL,
     AsyncPwnedPasswordsClient,
@@ -20,6 +21,8 @@ from pwned.passwords import (
     _md4,
     _ntlm_hash,
     _parse_range_response,
+    _validate_full_hash,
+    _validate_prefix,
 )
 
 SHA1_PASSWORD = hashlib.sha1(b"password").hexdigest().upper()
@@ -907,3 +910,14 @@ def test_strict_range_rejects_unicode_expansion(width: int) -> None:
     malformed = valid[:-2] + "ﬀ"
     with pytest.raises(ValueError):
         _parse_range_response(f"{valid}:7\r\n{malformed}:1", suffix_length=width)
+
+
+@pytest.mark.parametrize("ntlm", [False, True])
+def test_non_hex_input_rejected_before_normalization(ntlm: bool) -> None:
+    digest = "A" * (30 if ntlm else 38) + "ﬀ"
+    with pytest.raises(ValueError, match="hexadecimal"):
+        _validate_full_hash(digest, ntlm=ntlm)
+    with pytest.raises(ValueError, match="hexadecimal"):
+        _validate_hash(digest, ntlm=ntlm)
+    with pytest.raises(ValueError, match="hexadecimal"):
+        _validate_prefix("abcﬀ")
