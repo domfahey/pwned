@@ -3818,3 +3818,41 @@ def test_global_ntlm_does_not_override_explicit_sha1_hash_type() -> None:
 
     asyncio.run(async_audit_entries(entries, _AsyncClient(), ntlm=True))  # type: ignore[arg-type]
     assert async_calls == expected
+
+
+@pytest.mark.parametrize("correlation", [False, True])
+def test_failed_vault_lookup_drains_siblings(correlation: bool) -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def lookup(value: str, **kwargs: bool) -> int:
+            if not correlation and "@" in value:
+                pytest.fail("Unexpected correlation")
+            if correlation and "@" not in value:
+                return 0
+            if value.startswith("first"):
+                await started.wait()
+                raise RuntimeError("lookup failed")
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        client = MagicMock()
+        client.check_password = lookup
+        client.get_account_breaches = lookup
+        entries = [
+            AuditEntry(name=s, username=f"{s}@example.com", password=s) for s in ("first", "second")
+        ]
+        with pytest.raises(RuntimeError, match="lookup failed"):
+            await asyncio.wait_for(
+                async_audit_entries(
+                    entries, client, check_breaches=correlation, hibp_client=client
+                ),
+                timeout=2,
+            )
+        assert stopped.is_set()
+
+    asyncio.run(run())

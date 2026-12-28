@@ -11,12 +11,12 @@ import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Literal, NamedTuple, TypedDict
+from typing import Any, Literal, NamedTuple, TypedDict
 from urllib.parse import urlparse
 
 from pydantic import Field
@@ -1217,6 +1217,19 @@ def _correlate_breaches_sync(
     )
 
 
+async def _audit_map[T, R](
+    lookup: Callable[[T], Coroutine[Any, Any, R]], items: Sequence[T]
+) -> list[R]:
+    tasks = [asyncio.create_task(lookup(item)) for item in items]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def _correlate_breaches_async(
     entries: Sequence[AuditEntry],
     *,
@@ -1274,7 +1287,7 @@ async def _correlate_breaches_async(
                     sorted(set(stealer_domains)),
                 )
 
-        email_results = await asyncio.gather(*(_fetch_email(email) for email in unique_emails))
+        email_results = await _audit_map(_fetch_email, unique_emails)
         for email, breach_names, stealer_domains in email_results:
             if breach_names:
                 account_breaches_by_email[email] = breach_names
@@ -1692,7 +1705,7 @@ async def async_audit_entries(
                 count = await client.check_password(secret, ntlm=ntlm, pad=pad)
             return key, count
 
-    results = await asyncio.gather(*(_check_one(key) for key in unique_keys))
+    results = await _audit_map(_check_one, unique_keys)
     counts = dict(results)
 
     breach_correlation = (
