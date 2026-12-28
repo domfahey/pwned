@@ -399,7 +399,7 @@ class TestWriteOutputFile:
         monkeypatch.setattr(os, "unlink", fail_unlink)
 
         with pytest.raises(RuntimeError, match="replace boom"):
-            write_output_file(target, "hello")
+            write_output_file(target, "hello", force=True)
 
         assert list(tmp_path.iterdir()) == []
 
@@ -575,3 +575,18 @@ class TestEmitText:
         result = cli_runner.invoke(cmd, color=True)
         assert result.exit_code == 0
         assert result.output == "Plain message\n"
+
+
+def test_concurrent_output_is_preserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "out.txt"
+    real_fdopen = os.fdopen
+
+    def race(*args: Any, **kwargs: Any) -> Any:
+        target.write_text("other writer")
+        return real_fdopen(*args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", race)
+    with pytest.raises(FileOrStoreError, match="already exists"):
+        write_output_file(target, "my report")
+    assert target.read_text() == "other writer"
+    assert list(tmp_path.iterdir()) == [target]

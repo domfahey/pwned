@@ -145,11 +145,21 @@ def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
-        os.replace(tmp_name, path)
-    except BaseException:
+        if force:
+            os.replace(tmp_name, path)
+            return
+        try:
+            if os.name == "nt":
+                os.rename(tmp_name, path)
+                return
+            os.link(tmp_name, path)
+        except FileExistsError as exc:
+            raise FileOrStoreError(
+                f"Output file already exists: {path} (use --force to overwrite)"
+            ) from exc
+    finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        raise
 
 
 def render_output(ctx: click.Context, data: Any) -> None:
