@@ -356,3 +356,13 @@ def test_clear_deletes_json_files_and_returns_count(tmp_path: Path) -> None:
 def test_clear_missing_directory_returns_zero(tmp_path: Path) -> None:
     cache = ResponseCache(cache_dir=tmp_path / "does-not-exist")
     assert cache.clear() == 0
+
+
+@pytest.mark.parametrize("expiry", ["NaN", "1e999"])
+def test_nonfinite_expiry_is_a_miss(tmp_path: Path, expiry: str) -> None:
+    cache = ResponseCache(tmp_path)
+    cache.set("key", b"stale")
+    path = cache._key_path("key")
+    envelope = json.loads(path.read_text())
+    path.write_text(json.dumps(envelope).replace(str(envelope["expires_at"]), expiry))
+    assert cache.get("key") is None

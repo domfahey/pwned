@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -70,6 +71,7 @@ class ResponseCache:
         if (
             isinstance(expires_at, bool)
             or not isinstance(expires_at, (int, float))
+            or (isinstance(expires_at, float) and not math.isfinite(expires_at))
             or not isinstance(payload, str)
             # Older custom URL keys could collide with the default service.
             or data.get("cache_version") != _CACHE_VERSION
