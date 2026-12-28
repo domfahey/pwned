@@ -306,5 +306,5 @@ Or run zero-install via `uvx`:
 
 - Transport: newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`protocolVersion: "2024-11-05"`).
 - Supported methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Vault parse failures from `audit_vault` (invalid CSV, undecodable UTF-8, corrupt ZIP archives, excessively nested JSON) return a normal tool result with `isError: true`. The stdio loop keeps running and answers later requests. Error text does not include vault file contents or passwords.
+- Vault parse failures from `audit_vault` (invalid CSV, undecodable UTF-8, corrupt ZIP archives or compressed members, excessively nested JSON) return a normal tool result with `isError: true`. The stdio loop keeps running and answers later requests. Error text does not include vault file contents or passwords.
 - Programmatic usage: import `MCPServer` and `serve_stdio` directly from `pwned`.

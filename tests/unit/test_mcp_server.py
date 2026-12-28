@@ -4,8 +4,10 @@ import csv
 import hashlib
 import io
 import json
+import lzma
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -949,6 +951,10 @@ def test_vault_parse_failures_are_tool_errors_and_stdio_continues(
         zipfile.LargeZipFile("zipfile too large s3cret-password"),
         UnicodeDecodeError("utf-8", b"s3cret-password", 0, 1, "invalid start byte"),
         RecursionError("maximum recursion depth exceeded s3cret-password"),
+        zlib.error("Error -3 while decompressing data: s3cret-password"),
+        lzma.LZMAError("Corrupt input data s3cret-password"),
+        EOFError("s3cret-password"),
+        KeyError("export.data s3cret-password"),
     ],
 )
 def test_audit_vault_parser_exceptions_do_not_echo_secrets(
@@ -970,6 +976,49 @@ def test_audit_vault_parser_exceptions_do_not_echo_secrets(
     text = error["result"]["content"][0]["text"]
     assert "s3cret-password" not in text
     assert reply["id"] == 2 and reply["result"] == {}
+
+
+def _write_corrupt_1pux(path: Path, compression: int) -> None:
+    payload = b'{"accounts":[],"password":"s3cret-password"}' + b"x" * 200
+    with zipfile.ZipFile(path, "w", compression=compression) as zf:
+        zf.writestr("export.data", payload)
+    raw = bytearray(path.read_bytes())
+    marker = b"export.data"
+    start = raw.find(marker) + len(marker)
+    raw[start : start + 8] = b"\x00" * 8
+    path.write_bytes(raw)
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_DEFLATED, zipfile.ZIP_LZMA])
+def test_corrupt_compressed_1pux_does_not_abort_stdio(tmp_path: Path, compression: int) -> None:
+    path = tmp_path / "vault.1pux"
+    _write_corrupt_1pux(path, compression)
+    error, reply = _stdio_audit_then_ping(
+        _offline_server(tmp_path),
+        {"source": "1password-1pux", "path": str(path)},
+    )
+    assert error["result"]["isError"] is True
+    text = error["result"]["content"][0]["text"]
+    assert "s3cret-password" not in text
+    assert reply["id"] == 2 and reply["result"] == {}
+
+
+def test_audit_vault_memory_error_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> list[AuditEntry]:
+        raise MemoryError
+
+    monkeypatch.setattr("pwned.mcp_server.load_export", _boom)
+    path = tmp_path / "vault.csv"
+    path.write_text("name,password\nok,x\n", encoding="utf-8")
+    with pytest.raises(MemoryError):
+        _call_tool(
+            _offline_server(tmp_path),
+            "audit_vault",
+            {"source": "csv", "path": str(path)},
+        )
 
 
 def test_serve_stdio_streams_and_default_stdio(monkeypatch: pytest.MonkeyPatch) -> None:

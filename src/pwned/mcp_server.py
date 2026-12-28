@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import csv
 import json
+import lzma
 import math
 import sys
 import zipfile
+import zlib
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from pwned.audit import ExportSource, audit_entries, load_custom_wordlist, load_export
 from pwned.baseline import (
@@ -23,7 +25,7 @@ from pwned.baseline import (
 )
 from pwned.batch import AccountBatchItem
 from pwned.cache import ResponseCache
-from pwned.client import HIBPClient, HIBPError
+from pwned.client import HIBPClient
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.formatting import serialize
 from pwned.models import Breach, SearchResult
@@ -278,31 +280,21 @@ def _get_positive_int(args: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
-# csv.Error and zipfile.BadZipFile are not ValueError/OSError/RuntimeError subclasses.
-# UnicodeDecodeError and RecursionError are, but vault parsers can still surface them
-# directly if a wrapper is missing. MemoryError is intentionally left uncaught.
-_TOOL_CALL_ERRORS = (
-    ValueError,
-    OSError,
-    RuntimeError,
-    HIBPError,
-    ValidationError,
-    csv.Error,
-    zipfile.BadZipFile,
-    zipfile.LargeZipFile,
-)
-
-
 def _tool_error_text(exc: Exception) -> str:
     """Return a tool error string that does not echo vault file contents or passwords."""
     if isinstance(exc, UnicodeDecodeError):
         return "Could not decode file as UTF-8."
     if isinstance(exc, csv.Error):
         return "Invalid CSV export."
-    if isinstance(exc, zipfile.BadZipFile | zipfile.LargeZipFile):
+    if isinstance(
+        exc,
+        zipfile.BadZipFile | zipfile.LargeZipFile | zlib.error | lzma.LZMAError | EOFError,
+    ):
         return "Invalid ZIP archive."
     if isinstance(exc, RecursionError):
         return "File is too deeply nested to parse."
+    if isinstance(exc, KeyError):
+        return "Vault archive is missing a required member."
     return str(exc)
 
 
@@ -506,7 +498,11 @@ class MCPServer:
 
         try:
             tool_result = handler(arguments)
-        except _TOOL_CALL_ERRORS as exc:
+        except MemoryError:
+            raise
+        except Exception as exc:
+            # Vault parsers can raise csv.Error, zip/decompression errors, KeyError,
+            # and other Exception subclasses that are not ValueError/OSError/RuntimeError.
             return _result_response(
                 req_id,
                 {"content": [{"type": "text", "text": _tool_error_text(exc)}], "isError": True},
