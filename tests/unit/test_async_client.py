@@ -750,3 +750,31 @@ class TestAsyncRetryJitter:
             mock_sleep.assert_awaited_once_with(5.0)
 
         asyncio.run(_run())
+
+
+@pytest.mark.parametrize("logs", [True, False])
+def test_failed_search_drains_pending_requests(logs: bool) -> None:
+    async def run() -> None:
+        pending: set[str] = set()
+        started = asyncio.Event()
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if "breachedaccount" in path:
+                await started.wait()
+                return httpx.Response(401)
+            pending.add(path)
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                pending.remove(path)
+            raise AssertionError
+
+        async with httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(respond)) as http:
+            client = AsyncHIBPClient(client=http)
+            with pytest.raises(UnauthorizedError):
+                await client.search_account("user@example.test", include_stealer_logs=logs)
+            assert not pending
+
+    asyncio.run(run())

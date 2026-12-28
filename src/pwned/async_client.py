@@ -284,14 +284,24 @@ class AsyncHIBPClient:
             breaches = await breaches_coro
             return SearchResult(breaches=breaches, pastes=[], stealer_logs=None)
 
-        pastes_coro = _empty_if_not_found(self.get_pastes(account))
+        breaches_task = asyncio.create_task(breaches_coro)
+        pastes_task = asyncio.create_task(_empty_if_not_found(self.get_pastes(account)))
+        tasks: list[asyncio.Task[Any]] = [breaches_task, pastes_task]
+        logs_task = None
         if include_stealer_logs:
-            breaches, pastes, stealer_logs = await asyncio.gather(
-                breaches_coro,
-                pastes_coro,
-                _empty_if_not_found(self.get_stealer_logs_by_email(account)),
+            logs_task = asyncio.create_task(
+                _empty_if_not_found(self.get_stealer_logs_by_email(account))
             )
-            return SearchResult(breaches=breaches, pastes=pastes, stealer_logs=stealer_logs)
-
-        breaches, pastes = await asyncio.gather(breaches_coro, pastes_coro)
-        return SearchResult(breaches=breaches, pastes=pastes, stealer_logs=None)
+            tasks.append(logs_task)
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        return SearchResult(
+            breaches=breaches_task.result(),
+            pastes=pastes_task.result(),
+            stealer_logs=logs_task.result() if logs_task is not None else None,
+        )
