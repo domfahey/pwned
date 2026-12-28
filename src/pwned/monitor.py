@@ -375,6 +375,8 @@ def _legacy_account_values(
         scoped.add(email_path)
     candidates.update(scoped)
     if shared:
+        # Current breach-only files match the legacy glob but never hold pastes or logs.
+        scopes.difference_update(_account_breach_path(directory, sibling) for sibling in siblings)
         candidates.update(scopes)
         candidates.add(email_path)
 

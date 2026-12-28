@@ -2846,3 +2846,23 @@ def test_invalid_since_is_reported_during_config_loading(tmp_path: Path, since: 
     path.write_text(f'[[accounts]]\nemail = "alice@example.com"\nsince = "{since}"\n')
     with pytest.raises(ValueError, match=r"dates\.toml.*accounts\.0\.since"):
         load_monitor_config(path)
+
+
+def test_log_migration_skips_breach_only_snapshot_of_failed_sibling(tmp_path: Path) -> None:
+    first = MonitorAccountTarget(email="alice@example.com", domain="one.example")
+    second = first.model_copy(update={"domain": "two.example"})
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[first, second])
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult()
+    run_monitor(config, client, save_baselines=True)
+
+    scope = first.model_dump_json(exclude={"truncate", "include_stealer_logs"})
+    path = tmp_path / f"account_{_account_hash(first.email)}_{_account_hash(scope)}.json"
+    path.write_text("{")
+    enabled = second.model_copy(update={"include_stealer_logs": True})
+    config = config.model_copy(update={"accounts": [first, enabled]})
+    client.search_account.side_effect = [HIBPError("offline"), SearchResult(stealer_logs=["new"])]
+    report = run_monitor(config, client, save_baselines=True)
+    assert report.accounts[0].status == "error"
+    assert report.accounts[1].new_stealer_logs == ["new"]
+    assert path.read_text() == "{"
