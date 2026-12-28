@@ -782,3 +782,72 @@ def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: An
     )
     with pytest.raises(HIBPError, match="GitHub issue notification failed:"):
         send_github_issue_notification(no_dedup_cfg, data)
+
+
+@pytest.mark.parametrize("stage", ["list", "create", "comment"])
+@pytest.mark.parametrize("raw", [b"bad", b"[" * 20000 + b"]" * 20000], ids=["invalid", "deep"])
+def test_github_bad_json_is_notification_error(httpx_mock: Any, stage: str, raw: bytes) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", dedup_title=stage != "create")
+    if stage == "comment":
+        httpx_mock.add_response(json=[{"title": "Alert", "number": 1}])
+    httpx_mock.add_response(content=raw)
+    with pytest.raises(HIBPError, match="GitHub"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
+
+
+@pytest.mark.parametrize(
+    ("comment", "payload"),
+    [(True, []), (False, []), (False, {}), (False, {"number": True}), (False, {"number": 2.5})],
+)
+def test_github_invalid_post_response(httpx_mock: Any, comment: bool, payload: Any) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", dedup_title=comment)
+    if comment:
+        httpx_mock.add_response(json=[{"title": "Alert", "number": 1}])
+    httpx_mock.add_response(json=payload)
+    with pytest.raises(HIBPError, match="GitHub"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
+
+
+def test_webhook_summary_stops_encoding_after_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = ["東京" * 20] * 10000
+    expected = json.dumps(rows, indent=2)[:1797] + "..."
+    original = json.JSONEncoder.iterencode
+    emitted = 0
+
+    def trace(self: json.JSONEncoder, data: Any, **kwargs: Any) -> Any:
+        nonlocal emitted
+        for chunk in original(self, data, **kwargs):
+            emitted += len(chunk)
+            yield chunk
+
+    monkeypatch.setattr(json.JSONEncoder, "iterencode", trace)
+    payload = build_webhook_payload(rows, fmt="slack")
+    assert payload["blocks"][1]["text"]["text"] == expected
+    assert emitted < 2200
+
+
+@pytest.mark.parametrize("invalid", [True, False, 0, -1])
+def test_github_dedup_skips_invalid_issue_numbers(httpx_mock: Any, invalid: int) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    httpx_mock.add_response(json=[{"title": "Alert", "number": n} for n in (invalid, 42)])
+    httpx_mock.add_response(json={})
+    result = send_github_issue_notification(cfg, ["exposure"], title="Alert")
+    assert httpx_mock.get_requests()[-1].url.path == "/repos/acme/test/issues/42/comments"
+    assert result is not None and result["number"] == 42
+
+
+def test_github_dedup_stops_on_repeated_full_page(httpx_mock: Any) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    page = [{"title": "Other", "number": n} for n in range(1, 101)]
+    for _ in range(2):
+        httpx_mock.add_response(method="GET", json=page)
+    with pytest.raises(HIBPError, match="repeated"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
+    assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("authority", ["example.test:bad", "example.test:65536", ":443", "[::1"])
+def test_webhook_rejects_malformed_authority_before_dispatch(authority: str) -> None:
+    with pytest.raises(ValueError, match="Invalid webhook URL"):
+        validate_webhook_url(f"https://{authority}/hook")
+    assert validate_webhook_url("https://[::1]:443/hook") == "https://[::1]:443/hook"

@@ -59,6 +59,8 @@ def build_domain_report(
 
     for alias, breaches in domain_breaches.items():
         unique_bnames = set(breaches)
+        if not unique_bnames:
+            continue
         alias_to_breaches[alias] = unique_bnames
         for bname in unique_bnames:
             breach_to_aliases.setdefault(bname, set()).add(alias)
@@ -82,7 +84,9 @@ def build_domain_report(
         if bname.lower() in catalog_map and catalog_map[bname.lower()].is_sensitive
     )
 
-    stealer_log_aliases = len(stealer_logs) if stealer_logs is not None else None
+    stealer_log_aliases = (
+        sum(bool(logs) for logs in stealer_logs.values()) if stealer_logs is not None else None
+    )
 
     # Build top_breaches
     top_breaches_list: list[BreachExposureSummary] = []
@@ -182,7 +186,7 @@ def generate_domain_report(
         domain_breaches = {}
 
     catalog: list[Breach] | None = []
-    if domain_breaches:
+    if any(domain_breaches.values()):
         try:
             catalog = client.get_breaches()
         except HIBPError:

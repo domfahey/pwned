@@ -33,9 +33,15 @@ def validate_webhook_url(url: str, *, allow_insecure_http: bool = False) -> str:
     cleaned = url.strip()
     if not cleaned:
         raise ValueError("Webhook URL cannot be empty.")
-    parsed = urlparse(cleaned)
-    if not parsed.netloc:
-        raise ValueError(f"Invalid webhook URL: {url}")
+    try:
+        parsed = urlparse(cleaned)
+        # urllib validates the port lazily. HTTPX also checks the encoded host.
+        _ = parsed.port
+        host = httpx.URL(cleaned).host
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("Invalid webhook URL.") from None
+    if not parsed.hostname or not host:
+        raise ValueError("Invalid webhook URL.")
     scheme = parsed.scheme.lower()
     if scheme == "https":
         return cleaned
@@ -110,11 +116,15 @@ def has_exposures(data: Any) -> bool:
 
 
 def _summarize_data(data: Any) -> str:
-    serialized = serialize(data)
-    text = json.dumps(serialized, indent=2)
-    if len(text) > 1800:
-        return text[:1797] + "..."
-    return text
+    parts: list[str] = []
+    remaining = 1800
+    for chunk in json.JSONEncoder(indent=2).iterencode(data):
+        if len(chunk) > remaining:
+            parts.append(chunk[:remaining])
+            return "".join(parts)[:1797] + "..."
+        parts.append(chunk)
+        remaining -= len(chunk)
+    return "".join(parts)
 
 
 def build_webhook_payload(
@@ -126,7 +136,8 @@ def build_webhook_payload(
     severity: PagerDutySeverity = "error",
     dedup_key: str | None = None,
 ) -> dict[str, Any]:
-    summary = _summarize_data(data)
+    serialized = serialize(data)
+    summary = _summarize_data(serialized)
     if fmt == "slack":
         return {
             "text": f"{title}: {summary}",
@@ -183,7 +194,7 @@ def build_webhook_payload(
                 "severity": severity,
                 "custom_details": {
                     "summary": summary,
-                    "data": serialize(data),
+                    "data": serialized,
                 },
             },
         }
@@ -194,7 +205,7 @@ def build_webhook_payload(
         "source": "pwned",
         "title": title,
         "summary": summary,
-        "data": serialize(data),
+        "data": serialized,
     }
 
 
@@ -381,10 +392,17 @@ def send_github_issue_notification(
     }
     issues_url = f"{base_url}/repos/{config.repo}/issues"
 
+    def decode_response(response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except (ValueError, RecursionError):
+            raise HIBPError("GitHub issue notification failed: invalid JSON response.") from None
+
     def _send(c: httpx.Client) -> dict[str, Any]:
         try:
             if config.dedup_title:
                 page = 1
+                previous_numbers: list[int] | None = None
                 while True:
                     params: dict[str, str] = {"state": "open", "per_page": "100"}
                     if config.labels:
@@ -393,7 +411,7 @@ def send_github_issue_notification(
                         params["page"] = str(page)
                     list_resp = c.get(issues_url, params=params, headers=headers)
                     list_resp.raise_for_status()
-                    existing = list_resp.json()
+                    existing = decode_response(list_resp)
                     if not isinstance(existing, list):
                         break
                     for item in existing:
@@ -401,7 +419,8 @@ def send_github_issue_notification(
                             isinstance(item, dict)
                             and "pull_request" not in item
                             and item.get("title") == title
-                            and isinstance(item.get("number"), int)
+                            and type(item.get("number")) is int
+                            and item["number"] > 0
                         ):
                             number = item["number"]
                             comment_resp = c.post(
@@ -410,7 +429,9 @@ def send_github_issue_notification(
                                 headers=headers,
                             )
                             comment_resp.raise_for_status()
-                            comment_data = comment_resp.json()
+                            comment_data = decode_response(comment_resp)
+                            if not isinstance(comment_data, dict):
+                                raise HIBPError("GitHub returned an invalid comment response.")
                             return {
                                 "action": "commented",
                                 "number": number,
@@ -418,6 +439,14 @@ def send_github_issue_notification(
                             }
                     if len(existing) < 100:
                         break
+                    numbers = [
+                        item["number"]
+                        for item in existing
+                        if isinstance(item, dict) and type(item.get("number")) is int
+                    ]
+                    if numbers == previous_numbers:
+                        raise HIBPError("GitHub returned a repeated issue page.")
+                    previous_numbers = numbers
                     page += 1
 
             create_resp = c.post(
@@ -426,10 +455,12 @@ def send_github_issue_notification(
                 headers=headers,
             )
             create_resp.raise_for_status()
-            issue_data = create_resp.json()
+            issue_data = decode_response(create_resp)
+            if not isinstance(issue_data, dict) or type(issue_data.get("number")) is not int:
+                raise HIBPError("GitHub returned an invalid issue response.")
             return {
                 "action": "created",
-                "number": int(issue_data["number"]),
+                "number": issue_data["number"],
                 "url": str(issue_data.get("html_url", "")),
             }
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:

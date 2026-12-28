@@ -263,3 +263,24 @@ def test_generate_domain_report_with_history_db(tmp_path: Path) -> None:
     report_without_db = generate_domain_report(client, "example.com")
     assert report_without_db.history_summary is None
     assert "history_summary" not in report_without_db.model_dump(exclude_unset=True)
+
+
+def test_empty_alias_lists_do_not_inflate_exposure_counts() -> None:
+    report = build_domain_report(
+        "example.com",
+        {"空": [], "bob": ["A", "A"], "zoë": []},
+        [Breach(Name="A", BreachDate=date.max)],
+        stealer_logs={"bob": [], "zoë": ["site"]},
+    )
+    assert report.total_exposed_aliases == report.total_exposures == 1
+    assert report.stealer_log_aliases == 1
+    assert report.most_recent_breach_date == date.max
+
+
+def test_no_catalog_lookup_for_aliases_without_breaches() -> None:
+    client = MagicMock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"空": [], "bob": []}
+    client.get_breaches.side_effect = HIBPError("unavailable")
+    report = generate_domain_report(client, "example.com")
+    assert report.catalog_warning is None
+    client.get_breaches.assert_not_called()

@@ -200,3 +200,13 @@ def test_compute_vault_risk_score_clamping_and_validation() -> None:
     )
     with pytest.raises(ValueError):
         compute_vault_risk_score(total_entries=-1, compromised_entries=0)
+
+
+def test_risk_score_rounds_after_combining_weights() -> None:
+    # (2*60 + 7*25 + 6*15) / 14 = 27.5, a tie rounded to even.
+    assert (
+        compute_vault_risk_score(
+            total_entries=14, compromised_entries=2, reused_entries=7, weak_entries=6
+        )
+        == 28
+    )

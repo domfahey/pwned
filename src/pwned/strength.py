@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Sequence
+from fractions import Fraction
 from typing import Any
 
 from pydantic import Field
@@ -224,8 +225,5 @@ def compute_vault_risk_score(
     r = min(reused_entries, total_entries)
     w = min(weak_entries, total_entries)
 
-    score_float = (
-        (c / total_entries) * 60.0 + (r / total_entries) * 25.0 + (w / total_entries) * 15.0
-    )
-    rounded = round(score_float)
+    rounded = round(Fraction(60 * c + 25 * r + 15 * w, total_entries))
     return max(0, min(100, rounded))

@@ -176,3 +176,22 @@ class TestSortBreaches:
     def test_invalid_sort_by_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="Unsupported sort key"):
             filter_breaches([], sort_by="invalid")  # type: ignore[arg-type]
+
+
+def test_boundary_order_is_stable_across_repeated_filters() -> None:
+    leap = date(2000, 2, 29)
+    records = [
+        _make_breach("missing", breach_date=None),
+        _make_breach("α", breach_date=date.min, pwn_count=10**100),
+        _make_breach("Ω", breach_date=leap, pwn_count=2**64),
+        _make_breach("β", breach_date=leap, pwn_count=2**64),
+        _make_breach("end", breach_date=date.max),
+    ]
+    for source in (records, records[::-1]):
+        ordered = filter_breaches(source, sort_by="date")
+        assert [b.name for b in ordered] == ["end", "β", "Ω", "α", "missing"]
+        assert filter_breaches(ordered, since=date.min.isoformat(), sort_by="date") == ordered[:-1]
+        assert filter_breaches(source, since=leap.isoformat(), sort_by="date") == ordered[:3]
+        ranked = filter_breaches(source, sort_by="pwn-count")
+        assert [b.name for b in ranked] == ["α", "β", "Ω", "end", "missing"]
+        assert filter_breaches(ranked, sort_by="pwn-count") == ranked
