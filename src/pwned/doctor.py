@@ -70,7 +70,7 @@ def _inspect_cache(cache_dir: Path) -> tuple[int, int]:
     for path in cache_dir.glob("*.json"):
         try:
             info = path.stat()
-        except FileNotFoundError:
+        except OSError:
             continue
         if stat.S_ISREG(info.st_mode):
             entries += 1

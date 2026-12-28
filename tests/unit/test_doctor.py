@@ -563,6 +563,16 @@ class TestRunDoctor:
         assert "mmap bloom failed" in {c.name: c for c in res_oserr.checks}["offline_db"].detail
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks may require elevated privileges")
+def test_cache_skips_symlink_loop(tmp_path: Path) -> None:
+    loop = tmp_path / "loop.json"
+    loop.symlink_to(loop.name)
+    (tmp_path / "valid.json").write_bytes(b"{}")
+
+    report = run_doctor(cache_dir=tmp_path, check_network=False, api_key_source="none")
+    assert (report.cache_entries, report.cache_bytes) == (1, 2)
+
+
 def test_cache_disappears_during_inspection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
