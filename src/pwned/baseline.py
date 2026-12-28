@@ -169,7 +169,7 @@ def diff_domain_breaches(current: Mapping[str, list[str]], previous: Any) -> dic
 
     result: dict[str, list[str]] = {}
     for alias, breaches in current.items():
-        raw_prev = previous.get(alias) or []
+        raw_prev = previous.get(alias, [])
         if not isinstance(raw_prev, list):
             raise BaselineError(f"Baseline breaches for alias {alias!r} must be a JSON array.")
         seen = {b for b in raw_prev if isinstance(b, str)}
