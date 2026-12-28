@@ -3924,7 +3924,7 @@ def test_csv_rejects_unterminated_field_instead_of_merging_rows(tmp_path: Path) 
         load_export(path, source="csv")
 
     path.write_bytes('name,password\r\na,"雪\r\n""two"""\r\n'.encode())
-    assert load_export(path, source="csv")[0].password == '雪\r\n"two"'
+    assert load_export(path, source="csv") == [AuditEntry("a", "", '雪\r\n"two"')]
 
 
 def test_1pux_corrupt_deflate_stream_reports_invalid_archive(tmp_path: Path) -> None:
