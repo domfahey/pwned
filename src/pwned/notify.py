@@ -381,6 +381,12 @@ def send_github_issue_notification(
     }
     issues_url = f"{base_url}/repos/{config.repo}/issues"
 
+    def decode_response(response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except (ValueError, RecursionError):
+            raise HIBPError("GitHub issue notification failed: invalid JSON response.") from None
+
     def _send(c: httpx.Client) -> dict[str, Any]:
         try:
             if config.dedup_title:
@@ -393,7 +399,7 @@ def send_github_issue_notification(
                         params["page"] = str(page)
                     list_resp = c.get(issues_url, params=params, headers=headers)
                     list_resp.raise_for_status()
-                    existing = list_resp.json()
+                    existing = decode_response(list_resp)
                     if not isinstance(existing, list):
                         break
                     for item in existing:
@@ -410,7 +416,7 @@ def send_github_issue_notification(
                                 headers=headers,
                             )
                             comment_resp.raise_for_status()
-                            comment_data = comment_resp.json()
+                            comment_data = decode_response(comment_resp)
                             return {
                                 "action": "commented",
                                 "number": number,
@@ -426,7 +432,7 @@ def send_github_issue_notification(
                 headers=headers,
             )
             create_resp.raise_for_status()
-            issue_data = create_resp.json()
+            issue_data = decode_response(create_resp)
             return {
                 "action": "created",
                 "number": int(issue_data["number"]),

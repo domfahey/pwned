@@ -782,3 +782,14 @@ def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: An
     )
     with pytest.raises(HIBPError, match="GitHub issue notification failed:"):
         send_github_issue_notification(no_dedup_cfg, data)
+
+
+@pytest.mark.parametrize("stage", ["list", "create", "comment"])
+@pytest.mark.parametrize("raw", [b"bad", b"[" * 20000 + b"]" * 20000], ids=["invalid", "deep"])
+def test_github_bad_json_is_notification_error(httpx_mock: Any, stage: str, raw: bytes) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", dedup_title=stage != "create")
+    if stage == "comment":
+        httpx_mock.add_response(json=[{"title": "Alert", "number": 1}])
+    httpx_mock.add_response(content=raw)
+    with pytest.raises(HIBPError, match="GitHub"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
