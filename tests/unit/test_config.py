@@ -531,9 +531,22 @@ class TestKeyringBackend:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = _make_fake_keyring({})
-        fake.get_password = lambda _s, _u: "stale-key"
+        # Another writer removed the key between the read and delete.
+        reads = iter(["stale-key", None])
+        fake.get_password = lambda _s, _u: next(reads)
         monkeypatch.setitem(sys.modules, "keyring", fake)
         assert clear_api_key_keyring() is False
+
+    def test_delete_failure_with_key_still_present(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = _make_fake_keyring({(KEYRING_SERVICE, KEYRING_USERNAME): "stored"})
+
+        def denied(_service: str, _username: str) -> None:
+            raise fake.errors.PasswordDeleteError("access denied")
+
+        fake.delete_password = denied
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        with pytest.raises(fake.errors.PasswordDeleteError, match="access denied"):
+            clear_api_key_keyring()
 
     def test_clear_api_key_keyring_reraises_unexpected_error(
         self, monkeypatch: pytest.MonkeyPatch

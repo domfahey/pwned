@@ -183,7 +183,11 @@ def clear_api_key_keyring() -> bool:
     try:
         kr.delete_password(KEYRING_SERVICE, KEYRING_USERNAME)
     except Exception as exc:
-        if isinstance(delete_error, type) and isinstance(exc, delete_error):
+        if (
+            isinstance(delete_error, type)
+            and isinstance(exc, delete_error)
+            and not kr.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        ):
             return False
         raise
     return True
