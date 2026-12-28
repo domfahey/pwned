@@ -3925,3 +3925,15 @@ def test_csv_rejects_unterminated_field_instead_of_merging_rows(tmp_path: Path) 
 
     path.write_bytes('name,password\r\na,"雪\r\n""two"""\r\n'.encode())
     assert load_export(path, source="csv")[0].password == '雪\r\n"two"'
+
+
+def test_1pux_corrupt_deflate_stream_reports_invalid_archive(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("export.data", '{"accounts":[]}')
+    data = bytearray(path.read_bytes())
+    # The compressed stream follows the local header and filename. Block type 3 is invalid.
+    data[data.index(b"export.data") + len(b"export.data")] |= 0b110
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive"):
+        load_export(path, source="1password-1pux")

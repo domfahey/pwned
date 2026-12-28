@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
+import zlib
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
@@ -513,7 +514,7 @@ def parse_1password_1pux(path: Path) -> list[AuditEntry]:
     try:
         with zipfile.ZipFile(path) as zf:
             raw_bytes = zf.read("export.data")
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, zlib.error) as exc:
         raise ValueError(f"Invalid 1PUX ZIP archive in {path}: {exc}") from exc
     except KeyError as exc:
         raise ValueError(f"1PUX archive {path} is missing 'export.data'.") from exc
