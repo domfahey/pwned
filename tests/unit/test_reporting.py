@@ -275,3 +275,12 @@ def test_empty_alias_lists_do_not_inflate_exposure_counts() -> None:
     assert report.total_exposed_aliases == report.total_exposures == 1
     assert report.stealer_log_aliases == 1
     assert report.most_recent_breach_date == date.max
+
+
+def test_no_catalog_lookup_for_aliases_without_breaches() -> None:
+    client = MagicMock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"空": [], "bob": []}
+    client.get_breaches.side_effect = HIBPError("unavailable")
+    report = generate_domain_report(client, "example.com")
+    assert report.catalog_warning is None
+    client.get_breaches.assert_not_called()

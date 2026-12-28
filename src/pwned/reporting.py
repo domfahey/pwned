@@ -186,7 +186,7 @@ def generate_domain_report(
         domain_breaches = {}
 
     catalog: list[Breach] | None = []
-    if domain_breaches:
+    if any(domain_breaches.values()):
         try:
             catalog = client.get_breaches()
         except HIBPError:
