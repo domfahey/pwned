@@ -9,7 +9,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from pwned.client import REQUEST_TIMEOUT, HIBPError
 from pwned.formatting import _is_str_list_mapping, format_output, serialize
@@ -265,6 +265,8 @@ def send_webhook_notification(
 class EmailNotifyConfig(_HIBPBase):
     """SMTP email notification configuration."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     host: str
     port: int = Field(default=587, ge=1, le=65535)
     from_addr: str
@@ -273,6 +275,7 @@ class EmailNotifyConfig(_HIBPBase):
     password: str | None = Field(default=None, repr=False)
     use_tls: bool = True
     use_ssl: bool = False
+    allow_insecure_auth: bool = False
 
     @field_validator("host", "from_addr")
     @classmethod
@@ -296,6 +299,17 @@ class EmailNotifyConfig(_HIBPBase):
             raise ValueError("use_tls and use_ssl cannot both be True.")
         if bool(self.username) != bool(self.password):
             raise ValueError("Both username and password must be provided together for SMTP auth.")
+        if (
+            self.username
+            and self.password
+            and not self.use_tls
+            and not self.use_ssl
+            and not self.allow_insecure_auth
+        ):
+            raise ValueError(
+                "SMTP authentication requires use_tls or use_ssl unless "
+                "allow_insecure_auth is True."
+            )
         return self
 
 
@@ -342,6 +356,8 @@ def send_email_notification(
 
 class GitHubIssueNotifyConfig(_HIBPBase):
     """GitHub issue creation/commenting notification configuration."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     repo: str
     token: str = Field(repr=False)

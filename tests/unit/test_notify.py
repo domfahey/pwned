@@ -410,6 +410,92 @@ def test_email_notify_config_validation_and_redaction() -> None:
         )
 
 
+def test_email_notify_config_hides_secrets_in_validation_errors() -> None:
+    smtp_cred = "SMTPSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        EmailNotifyConfig(
+            host="smtp.example.com",
+            from_addr="a@b.com",
+            to_addrs=["c@d.com"],
+            password=smtp_cred,
+        )
+    assert smtp_cred not in str(exc_info.value)
+    assert smtp_cred not in repr(exc_info.value)
+
+
+def test_email_notify_config_refuses_cleartext_smtp_auth() -> None:
+    smtp_cred = "smtp-cred-value"
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"SMTP authentication requires use_tls or use_ssl unless "
+            r"allow_insecure_auth is True\."
+        ),
+    ):
+        EmailNotifyConfig(
+            host="localhost",
+            port=25,
+            from_addr="alerts@example.com",
+            to_addrs=["sec@example.com"],
+            username="alerts",
+            password=smtp_cred,
+            use_tls=False,
+            use_ssl=False,
+        )
+
+    opted_in = EmailNotifyConfig(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password=smtp_cred,
+        use_tls=False,
+        use_ssl=False,
+        allow_insecure_auth=True,
+    )
+    assert opted_in.username == "alerts"
+    assert opted_in.password == smtp_cred
+    assert opted_in.use_tls is False
+    assert opted_in.use_ssl is False
+    assert opted_in.allow_insecure_auth is True
+
+    unauthenticated = EmailNotifyConfig(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        use_tls=False,
+        use_ssl=False,
+    )
+    assert unauthenticated.username is None
+    assert unauthenticated.password is None
+    assert unauthenticated.allow_insecure_auth is False
+
+    starttls = EmailNotifyConfig(
+        host="smtp.example.com",
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password=smtp_cred,
+        use_tls=True,
+        use_ssl=False,
+    )
+    assert starttls.use_tls is True
+
+    implicit_ssl = EmailNotifyConfig(
+        host="smtp.example.com",
+        port=465,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password=smtp_cred,
+        use_tls=False,
+        use_ssl=True,
+    )
+    assert implicit_ssl.use_ssl is True
+
+
 class _FakeSMTP:
     def __init__(
         self,
@@ -601,6 +687,14 @@ def test_github_issue_notify_config_validation_and_redaction() -> None:
 def test_github_repo_rejects_url_syntax(repo: str) -> None:
     with pytest.raises(ValidationError, match="GitHub repo"):
         GitHubIssueNotifyConfig(repo=repo, token="ghp_tok")
+
+
+def test_github_issue_notify_config_hides_token_in_validation_errors() -> None:
+    gh_cred = "GHSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        GitHubIssueNotifyConfig.model_validate({"token": gh_cred})
+    assert gh_cred not in str(exc_info.value)
+    assert gh_cred not in repr(exc_info.value)
 
 
 def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: Any) -> None:
