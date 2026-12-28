@@ -366,3 +366,18 @@ def test_nonfinite_expiry_is_a_miss(tmp_path: Path, expiry: str) -> None:
     envelope = json.loads(path.read_text())
     path.write_text(json.dumps(envelope).replace(str(envelope["expires_at"]), expiry))
     assert cache.get("key") is None
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ['"\\ud800"', "[" * 20000 + "]" * 20000, "9" * 10000],
+    ids=["surrogate", "deep", "huge"],
+)
+def test_unreadable_envelope_is_a_cache_miss(tmp_path: Path, bad_value: str) -> None:
+    cache = ResponseCache(tmp_path)
+    cache.set("key", b"original")
+    path = cache._key_path("key")
+    path.write_text(path.read_text().replace('"original"', bad_value))
+    assert cache.get("key") is None
+    cache.set("key", "新".encode())
+    assert cache.get("key") == "新".encode()

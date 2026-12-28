@@ -60,7 +60,7 @@ class ResponseCache:
         try:
             raw = path.read_text(encoding="utf-8")
             data = json.loads(raw)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             return None
 
         if not isinstance(data, dict):
@@ -81,7 +81,10 @@ class ResponseCache:
         if time.time() >= expires_at:
             return None
 
-        return payload.encode("utf-8")
+        try:
+            return payload.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
 
     def set(self, key: str, content: bytes) -> None:
         """Store UTF-8 payload bytes atomically with an expiration timestamp."""
