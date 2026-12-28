@@ -1572,14 +1572,18 @@ def _build_audit_summary(
 
 def _redact_rejected_accounts(summary: AuditSummary, rejected: AbstractSet[str]) -> AuditSummary:
     # Redact after scoring so username-dependent checks still use the original credentials.
-    pattern = re.compile("|".join(map(re.escape, sorted(rejected, key=len, reverse=True))), re.I)
+    # In display text, allow punctuation after an address but not another domain label.
+    addresses = "|".join(map(re.escape, sorted(rejected, key=len, reverse=True)))
+    local_chars = r"\w.!#$%&'*+/=?^_`{|}~-"
+    pattern = re.compile(rf"(?<![{local_chars}])(?:{addresses})(?![\w-]|\.[\w-])", re.I)
     data = summary.model_dump(exclude_unset=True)
     data["rejected_accounts"] = len(rejected)
     for key, findings in data.items():
         if key.endswith("findings"):
             for finding in findings:
-                for field_name in ("name", "username"):
-                    finding[field_name] = pattern.sub("[redacted]", finding[field_name])
+                finding["name"] = pattern.sub("[redacted]", finding["name"])
+                if _normalize_email(finding["username"]) in rejected:
+                    finding["username"] = "[redacted]"
     for group in data.get("reused_groups", []):
         group["entries"] = [pattern.sub("[redacted]", label) for label in group["entries"]]
     return AuditSummary.model_validate(data)

@@ -59,6 +59,11 @@ def test_detect_webhook_format() -> None:
     assert detect_webhook_format("https://webhook.site/abc-123") == "generic"
 
 
+def test_has_exposures_for_rejected_lookups_alone() -> None:
+    assert has_exposures({"findings": [], "rejected_accounts": 1})
+    assert not has_exposures({"findings": [], "rejected_accounts": 0})
+
+
 def test_has_exposures() -> None:
     assert not has_exposures([])
     assert not has_exposures([{"status": "safe"}])

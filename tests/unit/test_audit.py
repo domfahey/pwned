@@ -3627,6 +3627,61 @@ class TestBreachCorrelation:
         assert "breach_findings" in async_empty.model_dump(exclude_unset=True)
 
 
+@pytest.mark.parametrize(
+    ("rejected", "accepted"),
+    [
+        ("a@b", "ana@bob.com"),
+        ("admin@localhost", "admin@localhost.corp.com"),
+        ("a@example.com", "user+a@example.com"),
+    ],
+)
+def test_rejected_lookup_redacts_only_whole_addresses(rejected: str, accepted: str) -> None:
+    def lookup(email: str, *, truncate: bool = True) -> list[Breach]:
+        if email == rejected:
+            raise BadRequestError("Bad request")
+        return [Breach(Name="Demo")]
+
+    hibp = MagicMock(spec=HIBPClient)
+    hibp.get_account_breaches.side_effect = lookup
+    passwords = MagicMock(spec=PwnedPasswordsClient)
+    passwords.check_password.return_value = 7
+    entries = [
+        AuditEntry(
+            name=f"Login <{rejected}>.",
+            username=f" {rejected.upper()} ",
+            password="fixture",
+            has_lm_hash=True,
+            domains=("demo.test",),
+        ),
+        AuditEntry(name=accepted, username=accepted, password="fixture"),
+    ]
+    summary = audit_entries(
+        entries,
+        passwords,
+        check_reuse=True,
+        check_strength=True,
+        min_strength_score=4,
+        check_ad_hygiene=True,
+        custom_wordlist=["fixture"],
+        check_breaches=True,
+        breach_catalog=[Breach(Name="Demo", Domain="demo.test")],
+        hibp_client=hibp,
+    )
+    hidden = ("Login <[redacted]>.", "[redacted]")
+    for findings in (
+        summary.findings,
+        summary.strength_findings,
+        summary.wordlist_findings,
+        summary.breach_findings,
+    ):
+        assert {(f.name, f.username) for f in findings} == {hidden, (accepted, accepted)}
+    assert [(f.name, f.username) for f in summary.ad_findings] == [hidden]
+    assert summary.reused_groups[0].entries == [
+        "Login <[redacted]>. ( [redacted] )",
+        f"{accepted} ({accepted})",
+    ]
+
+
 @pytest.mark.parametrize("rejected", [set(), {"bob@example.com"}], ids=["accepted", "rejected"])
 def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: set[str]) -> None:
     entries = [
