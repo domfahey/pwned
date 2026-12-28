@@ -1136,3 +1136,13 @@ class TestRetryJitter:
         ):
             assert c.get_breaches() == []
         mock_sleep.assert_called_once_with(5.0)
+
+
+def test_nested_error_body_preserves_http_error(client: HIBPClient, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        status_code=403,
+        headers={"content-type": "application/json"},
+        content=b"[" * 10000 + b"]" * 10000,
+    )
+    with pytest.raises(ForbiddenError, match="Forbidden"):
+        client.get_breaches()

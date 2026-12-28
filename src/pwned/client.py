@@ -91,7 +91,7 @@ def _extract_error_message(resp: httpx.Response) -> str | None:
         return None
     try:
         body = resp.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         if content_type not in ("", "text/plain"):
             return None
         text = resp.text.strip()
