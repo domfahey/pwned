@@ -333,5 +333,17 @@ def test_decoder_limits_preserve_baseline(tmp_path: Path, raw: str) -> None:
     path = tmp_path / "saved.json"
     path.write_text(raw)
     with pytest.raises(BaselineError, match="saved.json"):
-        apply_baseline({}, path, path, diff_domain_breaches)
+        apply_baseline({"alice": ["A"]}, path, path, diff_domain_breaches)
     assert path.read_text() == raw
+
+
+def test_in_place_domain_diff_saves_full_snapshot(tmp_path: Path) -> None:
+    path = tmp_path / "履歴.json"
+    save_baseline(path, {"空": ["A"], "gone": ["B"]})
+    current = {"空": ["C", "A"], "zoë": ["A", "B"]}
+    assert apply_baseline(current, path, path, diff_domain_breaches) == {
+        "空": ["C"],
+        "zoë": ["A", "B"],
+    }
+    assert load_baseline(path) == current
+    assert apply_baseline(current, path, path, diff_domain_breaches) == {}
