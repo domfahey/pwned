@@ -1400,3 +1400,22 @@ def test_rendered_reports_retain_catalog_warning() -> None:
     for report in (domain, audit):
         assert warning in format_output(report, fmt="markdown")
         assert warning in format_output(report, fmt="html")
+
+
+def test_monitor_sarif_skips_empty_alias_findings() -> None:
+    report = MonitorReport(
+        accounts_checked=0,
+        domains_checked=1,
+        new_exposures=1,
+        domains=[
+            MonitorDomainResult(
+                domain="example.test",
+                status="pwned",
+                new_aliases={"empty": [], "actual": ["Demo"]},
+                new_stealer_logs={"空": []},
+            )
+        ],
+    )
+    results = json.loads(format_output(report, fmt="sarif"))["runs"][0]["results"]
+    assert len(results) == 1
+    assert "actual@example.test" in results[0]["message"]["text"]

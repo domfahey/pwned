@@ -284,6 +284,8 @@ def _sarif_monitor_results(report: dict[str, Any]) -> list[dict[str, Any]]:
     for domain in report.get("domains", []):
         for field, kind in (("new_aliases", "breaches"), ("new_stealer_logs", "stealer logs")):
             for alias, entries in domain.get(field, {}).items():
+                if not entries:
+                    continue
                 text = f"{alias}@{domain['domain']} exposed in {kind}: {', '.join(entries)}."
                 results.append(_sarif_result("HIBP003", "warning", text))
     return results
