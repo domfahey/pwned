@@ -563,6 +563,102 @@ class TestCompactIndex:
         with pytest.raises(ValueError, match="NTLM hashes.*SHA1 mode"):
             CompactIndexReader(compact_ntlm, ntlm=False)
 
+    @staticmethod
+    def _corrupt_jump(path: Path, prefix_int: int, value: int) -> None:
+        with path.open("r+b") as handle:
+            handle.seek(16 + prefix_int * 8)
+            handle.write(struct.pack("<Q", value))
+
+    def test_compact_reader_rejects_corrupt_jump_tables(self, tmp_path: Path) -> None:
+        a_hash = "AAAAA" + "0" * 35
+        b_hashes = ["BBBBB" + "0" * 35, "BBBBB" + "1" * 35]
+        c_hash = "CCCCC" + "0" * 35
+        dump = _write_text_dump(
+            tmp_path / "dump.txt", [(a_hash, 1), (b_hashes[0], 2), (b_hashes[1], 3), (c_hash, 4)]
+        )
+        a, b, c = 0xAAAAA, 0xBBBBB, 0xCCCCC
+
+        def fresh(name: str) -> Path:
+            out = tmp_path / f"{name}.pwned-bin"
+            build_compact_index(dump, out)
+            return out
+
+        # Endpoints must cover exactly the stored records.
+        bad_start = fresh("bad_start")
+        self._corrupt_jump(bad_start, 0, 1)
+        with pytest.raises(ValueError, match="Corrupt compact index"):
+            CompactIndexReader(bad_start)
+        bad_end = fresh("bad_end")
+        self._corrupt_jump(bad_end, PREFIX_COUNT, 3)
+        with pytest.raises(ValueError, match="Corrupt compact index"):
+            CompactIndexReader(bad_end)
+
+        # Offsets that stay in order can only be checked against the records, on lookup.
+        # Empty span for an occupied prefix.
+        empty = fresh("empty")
+        self._corrupt_jump(empty, b + 1, 1)
+        with CompactIndexReader(empty) as reader:
+            with pytest.raises(OSError, match="Corrupt compact index"):
+                reader.lookup_hash(b_hashes[1])
+            with pytest.raises(OSError, match="Corrupt compact index"):
+                reader.get_range("BBBBB")
+
+        # Reversed span.
+        reversed_span = fresh("reversed")
+        self._corrupt_jump(reversed_span, b + 1, 0)
+        with pytest.raises(ValueError, match="Corrupt compact index"):
+            CompactIndexReader(reversed_span)
+
+        # Span extending beyond the record count.
+        oversized = fresh("oversized")
+        self._corrupt_jump(oversized, c + 1, 10)
+        with pytest.raises(ValueError, match="Corrupt compact index"):
+            CompactIndexReader(oversized)
+
+        # Another prefix's records assigned to a bucket.
+        misplaced = fresh("misplaced")
+        for p in range(a + 1, b + 1):
+            self._corrupt_jump(misplaced, p, 3)
+        with (
+            CompactIndexReader(misplaced) as reader,
+            pytest.raises(OSError, match="Corrupt compact index"),
+        ):
+            reader.get_range("AAAAA")
+
+        # An intact index still answers correctly.
+        with CompactIndexReader(fresh("intact")) as reader:
+            assert reader.lookup_hash(b_hashes[1]) == 3
+            assert reader.get_range("BBBBB") == {"0" * 35: 2, "1" * 35: 3}
+            assert reader.get_range("00000") == {}
+            assert reader.lookup_hash("DDDDD" + "0" * 35) == 0
+
+    def test_build_rejects_case_variant_prefix_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = _write_range_dir(tmp_path / "dir", [("0000A" + "1" * 35, 1)])
+        # Simulate a case-sensitive filesystem holding both 0000A.txt and 0000a.txt.
+        lower = tmp_path / "other" / "0000a.txt"
+        lower.parent.mkdir()
+        lower.write_text("0" * 35 + ":2\n", encoding="utf-8")
+        real_iterdir = Path.iterdir
+
+        def iterdir(self: Path) -> Any:
+            entries = list(real_iterdir(self))
+            return iter([*entries, lower] if self == source else entries)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+        output = tmp_path / "out.pwned-bin"
+        with pytest.raises(ValueError, match="Duplicate prefix file"):
+            build_compact_index(source, output)
+        assert not output.exists()
+
+        # A Bloom filter does not need globally sorted records, so both files are usable.
+        bloom = tmp_path / "out.pwned-bloom"
+        assert build_bloom_filter(source, bloom).item_count == 2
+        with BloomFilterReader(bloom) as reader:
+            assert reader.lookup_hash("0000A" + "1" * 35) == 1
+            assert reader.lookup_hash("0000A" + "0" * 35) == 1
+
 
 class TestBloomFilter:
     def test_compute_bloom_params_and_positions(self) -> None:

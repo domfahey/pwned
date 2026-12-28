@@ -59,6 +59,11 @@ def test_detect_webhook_format() -> None:
     assert detect_webhook_format("https://webhook.site/abc-123") == "generic"
 
 
+def test_has_exposures_for_rejected_lookups_alone() -> None:
+    assert has_exposures({"findings": [], "rejected_accounts": 1})
+    assert not has_exposures({"findings": [], "rejected_accounts": 0})
+
+
 def test_has_exposures() -> None:
     assert not has_exposures([])
     assert not has_exposures([{"status": "safe"}])
@@ -181,6 +186,32 @@ def test_send_webhook_notification_errors(httpx_mock: Any) -> None:
     )
     with pytest.raises(HIBPError):
         send_webhook_notification(url, [{"status": "pwned"}])
+
+
+def test_webhook_errors_do_not_expose_url_secrets(httpx_mock: Any) -> None:
+    url = "https://hooks.slack.com/services/T0SECRET/B0SECRET/xoxSECRET?token=QSECRET"
+    httpx_mock.add_response(url=url, status_code=404)
+
+    with pytest.raises(HIBPError) as status_exc:
+        send_webhook_notification(url, [{"status": "pwned"}])
+    message = str(status_exc.value)
+    assert "404" in message
+    assert "hooks.slack.com" in message
+    assert "SECRET" not in message
+    assert status_exc.value.__cause__ is None
+    assert status_exc.value.__suppress_context__
+
+    httpx_mock.add_exception(
+        httpx.ConnectError(f"failed for {url}", request=httpx.Request("POST", url))
+    )
+    with pytest.raises(HIBPError) as request_exc:
+        send_webhook_notification(url, [{"status": "pwned"}])
+    message = str(request_exc.value)
+    assert "ConnectError" in message
+    assert "hooks.slack.com" in message
+    assert "SECRET" not in message
+    assert request_exc.value.__cause__ is None
+    assert request_exc.value.__suppress_context__
 
 
 def test_send_webhook_notification_with_client(httpx_mock: Any) -> None:
@@ -561,6 +592,15 @@ def test_github_issue_notify_config_validation_and_redaction() -> None:
 
     with pytest.raises(ValidationError):
         GitHubIssueNotifyConfig(repo="owner/repo", token="   ")
+
+
+@pytest.mark.parametrize(
+    "repo",
+    ["owner/repo?foo=1", "owner/repo#fragment", "owner/r%2Fname", "a?b/repo", "../repo", "a/."],
+)
+def test_github_repo_rejects_url_syntax(repo: str) -> None:
+    with pytest.raises(ValidationError, match="GitHub repo"):
+        GitHubIssueNotifyConfig(repo=repo, token="ghp_tok")
 
 
 def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: Any) -> None:

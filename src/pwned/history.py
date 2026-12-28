@@ -6,7 +6,7 @@ import sqlite3
 import warnings
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -176,6 +176,13 @@ class ExposureHistoryStore:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db_path = db_path
+        if str(db_path) != ":memory:":
+            # Create new stores owner-only; SQLite gives its -wal/-shm files the same mode.
+            # Any other failure must stop here, or SQLite could create a readable file.
+            # O_EXCL reports a dangling symlink as existing, so create its target instead.
+            with suppress(FileExistsError):
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                os.close(os.open(os.path.realpath(db_path), flags, 0o600))
         self._conn = sqlite3.connect(str(db_path), timeout=_BUSY_TIMEOUT)
         self._conn.row_factory = sqlite3.Row
         self._read_only = False

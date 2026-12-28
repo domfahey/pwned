@@ -4,6 +4,7 @@ import contextlib
 import itertools
 import math
 import mmap
+import operator
 import os
 import re
 import struct
@@ -245,6 +246,15 @@ def _list_prefix_files(directory: Path) -> list[tuple[int, Path]]:
     return files
 
 
+def _reject_duplicate_prefixes(prefix_files: list[tuple[int, Path]]) -> None:
+    """Case-variant names (0000A.txt / 0000a.txt) would form two unsorted runs of records."""
+    for (first, first_path), (second, second_path) in itertools.pairwise(prefix_files):
+        if first == second:
+            raise ValueError(
+                f"Duplicate prefix files for {first:05X}: {first_path.name} and {second_path.name}"
+            )
+
+
 def _resolve_directory_ntlm(
     directory: Path,
     prefix_files: list[tuple[int, Path]],
@@ -385,6 +395,7 @@ def build_compact_index(
     started = time.monotonic()
     if source_fmt == "directory":
         prefix_files = _list_prefix_files(source)
+        _reject_duplicate_prefixes(prefix_files)
         resolved_ntlm = _resolve_directory_ntlm(source, prefix_files, ntlm=ntlm)
         records = _iter_directory_records(prefix_files, ntlm=resolved_ntlm)
     else:
@@ -439,6 +450,18 @@ class CompactIndexReader:
             file_ntlm, record_count = _parse_compact_header(header, file_size)
             _check_reader_mode(file_ntlm, ntlm, kind="Compact index", path=self._path)
             mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            offsets = _JUMP_TABLE_STRUCT.unpack_from(mm, _JUMP_TABLE_OFFSET)
+            # Ordered offsets with these endpoints are also all within the record count.
+            if (
+                offsets[0] != 0
+                or offsets[-1] != record_count
+                or not all(map(operator.le, offsets, itertools.islice(offsets, 1, None)))
+            ):
+                mm.close()
+                raise ValueError(
+                    f"Corrupt compact index jump table: offsets must ascend from 0 "
+                    f"to the {record_count} entries in the header"
+                )
         except BaseException:
             handle.close()
             raise
@@ -484,12 +507,32 @@ class CompactIndexReader:
             pos = _COMPACT_RECORDS_OFFSET + idx * record_size
             yield mm[pos : pos + digest_len]
 
+    def _record_prefix(self, idx: int) -> int:
+        pos = _COMPACT_RECORDS_OFFSET + idx * self._record_size
+        b0, b1, b2 = self._mm[pos : pos + 3]
+        return (b0 << 12) | (b1 << 4) | (b2 >> 4)
+
+    def _prefix_span(self, prefix_int: int) -> tuple[int, int]:
+        """Return the jump-table span for a prefix, verifying it against stored digests."""
+        lo, hi = _JUMP_PAIR_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET + prefix_int * 8)
+        count = self._record_count
+        # Records are sorted, so a correct span is bounded by records of other prefixes.
+        valid = (
+            lo <= hi <= count
+            and (lo == hi or self._record_prefix(lo) == self._record_prefix(hi - 1) == prefix_int)
+            and (lo == 0 or self._record_prefix(lo - 1) < prefix_int)
+            and (hi == count or self._record_prefix(hi) > prefix_int)
+        )
+        if not valid:
+            raise OSError(f"Corrupt compact index jump table entry for prefix {prefix_int:05X}")
+        return lo, hi
+
     def lookup_hash(self, normalized_hash: str) -> int:
         """Return the breach prevalence count for a full SHA-1 or NTLM hex hash (0 if absent)."""
         normalized = normalized_hash.strip().upper()
         target = _parse_hex_digest(normalized, self._hex_len)
         prefix_int = int(normalized[:5], 16)
-        lo, hi = _JUMP_PAIR_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET + prefix_int * 8)
+        lo, hi = self._prefix_span(prefix_int)
 
         record_size = self._record_size
         digest_len = self._digest_len
@@ -512,7 +555,7 @@ class CompactIndexReader:
         if len(prefix) != 5 or any(ch not in _HEX_CHARS for ch in prefix):
             raise ValueError("Hash prefix must be exactly 5 hexadecimal characters")
         prefix_int = int(prefix, 16)
-        lo, hi = _JUMP_PAIR_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET + prefix_int * 8)
+        lo, hi = self._prefix_span(prefix_int)
 
         result: dict[str, int] = {}
         record_size = self._record_size

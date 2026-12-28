@@ -7,6 +7,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
@@ -15,7 +16,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import urlparse
 
 from pydantic import Field
@@ -31,7 +32,7 @@ from pwned._parsers import (
     parse_pwdump_records,
 )
 from pwned.async_client import AsyncHIBPClient
-from pwned.client import HIBPClient, HIBPError, NotFoundError
+from pwned.client import BadRequestError, HIBPClient, HIBPError, NotFoundError
 from pwned.models import Breach, NonNegativeInt, PasswordChecker, _HIBPBase
 from pwned.passwords import AsyncPwnedPasswordsClient, _hash_password
 from pwned.strength import compute_vault_risk_score, evaluate_password_strength
@@ -145,6 +146,7 @@ class AuditSummary(_HIBPBase):
     breach_findings: list[BreachCorrelationFinding] = Field(default_factory=list)
     breach_correlated_entries: NonNegativeInt = 0
     catalog_warning: str | None = None
+    rejected_accounts: NonNegativeInt = 0
 
 
 def extract_domain(raw_url: str) -> str | None:
@@ -592,7 +594,15 @@ def parse_keepass(path: Path, *, master_password: str) -> list[AuditEntry]:
             "uv pip install 'pwned[keepass]'"
         ) from exc
 
-    kp = PyKeePass(str(path), password=master_password)
+    try:
+        kp = PyKeePass(str(path), password=master_password)
+    except Exception as exc:
+        # pykeepass's CredentialsError subclasses Exception directly; map it for callers.
+        from pykeepass.exceptions import CredentialsError  # type: ignore[import-not-found]
+
+        if isinstance(exc, CredentialsError):
+            raise ValueError(f"Invalid KeePass master password or key file for {path}.") from None
+        raise
     entries: list[AuditEntry] = []
     for entry in kp.entries:
         password = entry.password
@@ -1006,7 +1016,13 @@ def load_export(
 
 
 _CheckKey = tuple[bool, Literal["sha1", "ntlm"] | None, str]
-_BreachCorrelation = tuple[list[BreachCorrelationFinding], int, str | None]
+
+
+class _BreachCorrelation(NamedTuple):
+    findings: list[BreachCorrelationFinding]
+    correlated_entries: int
+    warning: str | None
+    rejected_emails: AbstractSet[str]
 
 
 class _OptionalSummaryFields(TypedDict, total=False):
@@ -1043,7 +1059,7 @@ def _normalize_email(username: str) -> str | None:
     if "@" not in cleaned or any(ch.isspace() for ch in cleaned):
         return None
     local, _, domain = cleaned.partition("@")
-    if not local or not domain:
+    if not local or not domain or "@" in domain:
         return None
     return cleaned
 
@@ -1068,6 +1084,7 @@ def _collect_breach_findings(
     catalog: Sequence[Breach] | None,
     account_breaches_by_email: Mapping[str, list[str]],
     stealer_logs_by_email: Mapping[str, list[str]],
+    rejected_emails: AbstractSet[str],
 ) -> _BreachCorrelation:
     catalog_index = _index_breach_catalog(catalog or [])
     findings: list[BreachCorrelationFinding] = []
@@ -1126,10 +1143,18 @@ def _collect_breach_findings(
     findings.sort(
         key=lambda finding: (finding.source, finding.name, finding.username, finding.domain)
     )
-    warning = (
-        "Breach catalog unavailable. Site correlations are incomplete." if catalog is None else None
+    warnings: list[str] = []
+    if catalog is None:
+        warnings.append("Breach catalog unavailable. Site correlations are incomplete.")
+    if rejected_emails:
+        # This text reaches notification webhooks, so give a count and not the addresses.
+        warnings.append(
+            f"HIBP rejected lookups (HTTP 400) for {len(rejected_emails)} vault account(s). "
+            "Account correlations are incomplete."
+        )
+    return _BreachCorrelation(
+        findings, len(correlated_indices), " ".join(warnings) or None, rejected_emails
     )
-    return findings, len(correlated_indices), warning
 
 
 def _correlate_breaches_sync(
@@ -1152,6 +1177,8 @@ def _correlate_breaches_sync(
 
     account_breaches_by_email: dict[str, list[str]] = {}
     stealer_logs_by_email: dict[str, list[str]] = {}
+    # One rejected username must not abort the audit, but it was not checked either.
+    rejected_emails: set[str] = set()
     if hibp_client is not None and _client_has_api_key(hibp_client):
         unique_emails = list(
             dict.fromkeys(
@@ -1165,12 +1192,18 @@ def _correlate_breaches_sync(
                 breaches = hibp_client.get_account_breaches(email, truncate=True)
             except NotFoundError:
                 breaches = []
+            except BadRequestError:
+                rejected_emails.add(email)
+                breaches = []
             if breaches:
                 account_breaches_by_email[email] = sorted({b.name for b in breaches})
             if include_stealer_logs:
                 try:
                     stealer_domains = hibp_client.get_stealer_logs_by_email(email)
                 except NotFoundError:
+                    stealer_domains = []
+                except BadRequestError:
+                    rejected_emails.add(email)
                     stealer_domains = []
                 if stealer_domains:
                     stealer_logs_by_email[email] = sorted(set(stealer_domains))
@@ -1180,6 +1213,7 @@ def _correlate_breaches_sync(
         catalog=catalog,
         account_breaches_by_email=account_breaches_by_email,
         stealer_logs_by_email=stealer_logs_by_email,
+        rejected_emails=rejected_emails,
     )
 
 
@@ -1204,6 +1238,8 @@ async def _correlate_breaches_async(
 
     account_breaches_by_email: dict[str, list[str]] = {}
     stealer_logs_by_email: dict[str, list[str]] = {}
+    # One rejected username must not abort the audit, but it was not checked either.
+    rejected_emails: set[str] = set()
     if hibp_client is not None and _client_has_api_key(hibp_client):
         unique_emails = list(
             dict.fromkeys(
@@ -1220,11 +1256,17 @@ async def _correlate_breaches_async(
                     breaches = await active_client.get_account_breaches(email, truncate=True)
                 except NotFoundError:
                     breaches = []
+                except BadRequestError:
+                    rejected_emails.add(email)
+                    breaches = []
                 stealer_domains: list[str] = []
                 if include_stealer_logs:
                     try:
                         stealer_domains = await active_client.get_stealer_logs_by_email(email)
                     except NotFoundError:
+                        stealer_domains = []
+                    except BadRequestError:
+                        rejected_emails.add(email)
                         stealer_domains = []
                 return (
                     email,
@@ -1244,6 +1286,7 @@ async def _correlate_breaches_async(
         catalog=catalog,
         account_breaches_by_email=account_breaches_by_email,
         stealer_logs_by_email=stealer_logs_by_email,
+        rejected_emails=rejected_emails,
     )
 
 
@@ -1510,19 +1553,42 @@ def _build_audit_summary(
         extra["wordlist_findings"] = wordlist_findings
 
     if breach_correlation is not None:
-        breach_findings, breach_correlated_entries, warning = breach_correlation
-        if warning:
-            extra["catalog_warning"] = warning
-        extra["breach_findings"] = breach_findings
-        extra["breach_correlated_entries"] = breach_correlated_entries
+        if breach_correlation.warning:
+            extra["catalog_warning"] = breach_correlation.warning
+        extra["breach_findings"] = breach_correlation.findings
+        extra["breach_correlated_entries"] = breach_correlation.correlated_entries
 
-    return AuditSummary(
+    summary = AuditSummary(
         total_entries=len(entries),
         unique_passwords=len(counts),
         compromised_entries=len(findings),
         findings=findings,
         **extra,
     )
+    if breach_correlation and breach_correlation.rejected_emails:
+        return _redact_rejected_accounts(summary, breach_correlation.rejected_emails)
+    return summary
+
+
+def _redact_rejected_accounts(summary: AuditSummary, rejected: AbstractSet[str]) -> AuditSummary:
+    # Redact after scoring so username-dependent checks still use the original credentials.
+    # In display text, allow punctuation after an address but not another domain label.
+    addresses = "|".join(map(re.escape, sorted(rejected, key=len, reverse=True)))
+    local_chars = r"\w.!#$%&'*+/=?^_`{|}~-"
+    pattern = re.compile(rf"(?<![{local_chars}])(?:{addresses})(?![\w-]|\.[\w-])", re.I)
+    data = summary.model_dump(exclude_unset=True)
+    data["rejected_accounts"] = len(rejected)
+    for key, findings in data.items():
+        if key.endswith("findings"):
+            for finding in findings:
+                finding["name"] = pattern.sub("[redacted]", finding["name"])
+                if _normalize_email(finding["username"]) in rejected:
+                    finding["username"] = "[redacted]"
+                else:
+                    finding["username"] = pattern.sub("[redacted]", finding["username"])
+    for group in data.get("reused_groups", []):
+        group["entries"] = [pattern.sub("[redacted]", label) for label in group["entries"]]
+    return AuditSummary.model_validate(data)
 
 
 def audit_entries(
@@ -1552,7 +1618,7 @@ def audit_entries(
             if entry.is_hash:
                 counts[key] = client.check_hash(
                     entry.password,
-                    ntlm=(entry.hash_type == "ntlm" or ntlm),
+                    ntlm=_entry_is_ntlm(entry, ntlm),
                     pad=pad,
                 )
             else:
@@ -1619,7 +1685,7 @@ async def async_audit_entries(
             if is_hash:
                 count = await client.check_hash(
                     secret,
-                    ntlm=(hash_type == "ntlm" or ntlm),
+                    ntlm=(hash_type == "ntlm" or (hash_type is None and ntlm)),
                     pad=pad,
                 )
             else:

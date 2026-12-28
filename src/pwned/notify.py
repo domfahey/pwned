@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -90,6 +91,7 @@ def has_exposures(data: Any) -> bool:
                 or bool(serialized.get("ad_findings"))
                 or bool(serialized.get("wordlist_findings"))
                 or bool(serialized.get("breach_findings"))
+                or bool(serialized.get("rejected_accounts"))
             )
         if "new_exposures" in serialized:
             return int(serialized["new_exposures"]) > 0
@@ -228,8 +230,17 @@ def send_webhook_notification(
             resp = c.post(validated_url, json=payload)
             resp.raise_for_status()
             return resp
-        except (httpx.HTTPStatusError, httpx.RequestError) as e:
-            raise HIBPError(f"Webhook notification failed: {e}") from e
+        except httpx.HTTPStatusError as e:
+            # Webhook URLs embed credentials in the path/query; report only status and host.
+            raise HIBPError(
+                f"Webhook notification failed: HTTP {e.response.status_code} "
+                f"from {urlparse(validated_url).hostname}"
+            ) from None
+        except httpx.RequestError as e:
+            raise HIBPError(
+                f"Webhook notification failed: {type(e).__name__} "
+                f"contacting {urlparse(validated_url).hostname}"
+            ) from None
 
     if client is not None:
         _do_post(client)
@@ -332,7 +343,9 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     def _validate_repo(cls, value: str) -> str:
         cleaned = value.strip()
         parts = cleaned.split("/")
-        if len(parts) != 2 or not parts[0] or not parts[1] or any(ch.isspace() for ch in cleaned):
+        if len(parts) != 2 or any(
+            part in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts
+        ):
             raise ValueError("GitHub repo must be in 'owner/repo' format.")
         return cleaned
 

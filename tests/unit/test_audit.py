@@ -9,7 +9,7 @@ import sys
 import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import get_args
+from typing import Any, get_args
 from unittest.mock import MagicMock
 
 import httpx
@@ -55,7 +55,7 @@ from pwned.audit import (
     parse_protonpass_csv,
     parse_pwdump,
 )
-from pwned.client import ForbiddenError, HIBPClient, HIBPError, NotFoundError
+from pwned.client import BadRequestError, ForbiddenError, HIBPClient, HIBPError, NotFoundError
 from pwned.models import Breach
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient, _hash_password
 
@@ -335,6 +335,28 @@ class TestParseKeepass:
             AuditEntry(name="GitHub", username="alice", password="pw1"),
             AuditEntry(name="", username="", password="pw2"),
         ]
+
+    def test_wrong_master_password_raises_value_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kdbx = tmp_path / "vault.kdbx"
+        kdbx.write_bytes(b"fake")
+
+        class CredentialsError(Exception):  # pykeepass's own class subclasses Exception
+            pass
+
+        fake_module = ModuleType("pykeepass")
+        fake_module.PyKeePass = MagicMock(side_effect=CredentialsError)  # type: ignore[attr-defined]
+        fake_exceptions = ModuleType("pykeepass.exceptions")
+        fake_exceptions.CredentialsError = CredentialsError  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "pykeepass", fake_module)
+        monkeypatch.setitem(sys.modules, "pykeepass.exceptions", fake_exceptions)
+
+        with pytest.raises(ValueError, match="master password") as excinfo:
+            parse_keepass(kdbx, master_password="sentinel-master")
+        assert "sentinel-master" not in str(excinfo.value)
+        with pytest.raises(ValueError, match="master password"):
+            load_export(kdbx, source="keepass", master_password="sentinel-master")
 
 
 class TestLoadExport:
@@ -3603,3 +3625,196 @@ class TestBreachCorrelation:
         assert async_empty.breach_findings == []
         assert async_empty.breach_correlated_entries == 0
         assert "breach_findings" in async_empty.model_dump(exclude_unset=True)
+
+
+@pytest.mark.parametrize(
+    ("rejected", "accepted"),
+    [
+        ("a@b", "ana@bob.com"),
+        ("admin@localhost", "admin@localhost.corp.com"),
+        ("a@example.com", "user+a@example.com"),
+    ],
+)
+def test_rejected_lookup_redacts_only_whole_addresses(rejected: str, accepted: str) -> None:
+    def lookup(email: str, *, truncate: bool = True) -> list[Breach]:
+        if email == rejected:
+            raise BadRequestError("Bad request")
+        return [Breach(Name="Demo")]
+
+    hibp = MagicMock(spec=HIBPClient)
+    hibp.get_account_breaches.side_effect = lookup
+    passwords = MagicMock(spec=PwnedPasswordsClient)
+    passwords.check_password.return_value = 7
+    entries = [
+        AuditEntry(
+            name=f"Login <{rejected}>.",
+            username=f" {rejected.upper()} ",
+            password="fixture",
+            has_lm_hash=True,
+            domains=("demo.test",),
+        ),
+        AuditEntry(name=accepted, username=accepted, password="fixture"),
+    ]
+    summary = audit_entries(
+        entries,
+        passwords,
+        check_reuse=True,
+        check_strength=True,
+        min_strength_score=4,
+        check_ad_hygiene=True,
+        custom_wordlist=["fixture"],
+        check_breaches=True,
+        breach_catalog=[Breach(Name="Demo", Domain="demo.test")],
+        hibp_client=hibp,
+    )
+    hidden = ("Login <[redacted]>.", "[redacted]")
+    for findings in (
+        summary.findings,
+        summary.strength_findings,
+        summary.wordlist_findings,
+        summary.breach_findings,
+    ):
+        assert {(f.name, f.username) for f in findings} == {hidden, (accepted, accepted)}
+    assert [(f.name, f.username) for f in summary.ad_findings] == [hidden]
+    assert summary.reused_groups[0].entries == [
+        "Login <[redacted]>. ( [redacted] )",
+        f"{accepted} ({accepted})",
+    ]
+
+
+@pytest.mark.parametrize(
+    "username",
+    ["rejected@example.test (legacy)", "rejected@example.test.", "old: rejected@example.test"],
+)
+def test_rejected_address_inside_a_longer_username_is_redacted(username: str) -> None:
+    def lookup(email: str, *, truncate: bool = True) -> list[Breach]:
+        if email == "rejected@example.test":
+            raise BadRequestError("Bad request")
+        return []
+
+    hibp = MagicMock(spec=HIBPClient)
+    hibp.get_account_breaches.side_effect = lookup
+    passwords = MagicMock(spec=PwnedPasswordsClient)
+    passwords.check_password.return_value = 7
+    entries = [
+        AuditEntry(name="Work", username="rejected@example.test", password="fixture"),
+        AuditEntry(name="Old", username=username, password="fixture"),
+    ]
+    summary = audit_entries(
+        entries, passwords, check_reuse=True, check_breaches=True, hibp_client=hibp
+    )
+    dumped = summary.model_dump_json()
+    assert "rejected@example.test" not in dumped
+    old = next(f for f in summary.findings if f.name == "Old")
+    assert old.username == username.replace("rejected@example.test", "[redacted]")
+
+
+@pytest.mark.parametrize("rejected", [set(), {"bob@example.com"}], ids=["accepted", "rejected"])
+def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: set[str]) -> None:
+    entries = [
+        AuditEntry(name="Malformed", username="a@b@c", password="pw-1"),
+        AuditEntry(name="Bob", username="bob@example.com", password="pw-2"),
+        AuditEntry(name="Good", username="alice@example.com", password="pw-3"),
+    ]
+    requested: list[str] = []
+
+    def lookup(email: str) -> list[Breach]:
+        requested.append(email)
+        if email in rejected:
+            raise BadRequestError("Bad request")
+        return [Breach(Name="Adobe")]
+
+    def stealer(email: str) -> list[str]:
+        requested.append(email)
+        if email in rejected:
+            raise BadRequestError("Bad request")
+        return ["shop.test"]
+
+    class _SyncHIBP:
+        api_key = "test-key"
+
+        def get_account_breaches(self, email: str, *, truncate: bool = True) -> list[Breach]:
+            return lookup(email)
+
+        def get_stealer_logs_by_email(self, email: str) -> list[str]:
+            return stealer(email)
+
+    class _AsyncHIBP:
+        api_key = "test-key"
+
+        async def get_account_breaches(self, email: str, *, truncate: bool = True) -> list[Breach]:
+            return lookup(email)
+
+        async def get_stealer_logs_by_email(self, email: str) -> list[str]:
+            return stealer(email)
+
+    class _AsyncPW:
+        async def check_password(
+            self, password: str, *, ntlm: bool = False, pad: bool = True
+        ) -> int:
+            return 0
+
+    sync_pw = MagicMock(spec=PwnedPasswordsClient)
+    sync_pw.check_password.return_value = 0
+    options: dict[str, Any] = {
+        "check_breaches": True,
+        "breach_catalog": [],
+        "include_stealer_logs": True,
+    }
+    sync_summary = audit_entries(
+        entries,
+        sync_pw,
+        hibp_client=_SyncHIBP(),  # type: ignore[arg-type]
+        **options,
+    )
+    async_summary = asyncio.run(
+        async_audit_entries(
+            entries,
+            _AsyncPW(),  # type: ignore[arg-type]
+            hibp_client=_AsyncHIBP(),  # type: ignore[arg-type]
+            **options,
+        )
+    )
+    assert sync_summary == async_summary
+    # A malformed username is not an email address, so it is never sent.
+    assert set(requested) == {"bob@example.com", "alice@example.com"}
+    names = ["Good"] if rejected else ["Bob", "Good"]
+    assert [(f.source, f.name) for f in sync_summary.breach_findings] == [
+        (source, name) for source in ("account_breach", "stealer_log") for name in names
+    ]
+    assert sync_summary.breach_correlated_entries == len(names)
+    assert sync_summary.rejected_accounts == len(rejected)
+    if rejected:
+        # The warning is sent to notification webhooks, so it must not name vault accounts.
+        assert sync_summary.catalog_warning == (
+            "HIBP rejected lookups (HTTP 400) for 1 vault account(s). "
+            "Account correlations are incomplete."
+        )
+    else:
+        assert sync_summary.catalog_warning is None
+
+
+def test_global_ntlm_does_not_override_explicit_sha1_hash_type() -> None:
+    sha1_hash = _sha1_upper("typed-sha1")
+    untyped_hash = _ntlm_upper("untyped")
+    entries = [
+        AuditEntry(name="Typed", username="u1", password=sha1_hash, is_hash=True, hash_type="sha1"),
+        AuditEntry(name="Untyped", username="u2", password=untyped_hash, is_hash=True),
+    ]
+    expected = {sha1_hash: False, untyped_hash: True}
+
+    sync_client = MagicMock(spec=PwnedPasswordsClient)
+    sync_client.check_hash.return_value = 0
+    audit_entries(entries, sync_client, ntlm=True)
+    sync_calls = {c.args[0]: c.kwargs["ntlm"] for c in sync_client.check_hash.call_args_list}
+    assert sync_calls == expected
+
+    async_calls: dict[str, bool] = {}
+
+    class _AsyncClient:
+        async def check_hash(self, hash_hex: str, *, ntlm: bool = False, pad: bool = False) -> int:
+            async_calls[hash_hex] = ntlm
+            return 0
+
+    asyncio.run(async_audit_entries(entries, _AsyncClient(), ntlm=True))  # type: ignore[arg-type]
+    assert async_calls == expected

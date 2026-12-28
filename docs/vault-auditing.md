@@ -81,7 +81,7 @@ pwned audit vault.json \
   - Plaintext vaults report `exact` and full `casefold()` `case_insensitive` matches.
   - Pre-hashed `pwdump` / SHA-1 dumps cannot be case-folded directly, so they report exact digest matches (`exact`) and common capitalization variants (`lower`, `upper`, `capitalize`, `title`) explicitly as `case_variant` — list any custom mixed-case organizational variants directly in your wordlist file for guaranteed hash coverage.
 - For `--format sarif`, emits `HIBP005` (`ADCredentialHygiene`) and `HIBP006` (`BannedWordlistPassword`) alongside `HIBP002` (`CompromisedPassword`).
-- With `--fail-if-pwned`, exits with code `8` if compromised entries, AD hygiene findings, custom wordlist matches, or breach correlation findings are found.
+- With `--fail-if-pwned`, exits with code `8` if compromised entries, AD hygiene findings, custom wordlist matches, breach correlation findings, or rejected account lookups occur.
 
 ### Live Unix `pass` / `gopass` Store Audit (Zero Plaintext Exports)
 ```bash
@@ -129,7 +129,8 @@ pwned audit Work --source 1password-cli \
   - Reported in `AuditSummary.breach_findings` (`BreachCorrelationFinding`) and `breach_correlated_entries` without exposing plaintext passwords.
   - `--format markdown` and `--format html` render dedicated breach correlation tables alongside compromised, reused, weak, AD hygiene, and banned-wordlist tables.
   - `--format sarif` emits rule **`HIBP007`** (`VaultBreachCorrelation`).
-  - `--fail-if-pwned` exits with code **`8`** when breach correlation findings exist (as well as compromised passwords, AD hygiene findings, or custom wordlist matches).
+  - If HIBP rejects an account or stealer-log lookup with HTTP 400, the audit continues and sends any configured webhook even if there are no findings. The report counts distinct affected accounts in `rejected_accounts` and redacts their addresses from findings and reuse labels.
+  - `--fail-if-pwned` exits with code **`8`** for rejected lookups or breach correlation findings (as well as compromised passwords, AD hygiene findings, or custom wordlist matches).
 
 ## Reuse Detection & Strength Scoring
 

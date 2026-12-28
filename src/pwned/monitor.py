@@ -19,7 +19,7 @@ from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
 import httpx
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 
 from pwned.baseline import (
     BaselineError,
@@ -286,14 +286,22 @@ def load_monitor_config(path: Path) -> MonitorConfig:
             resolved_db = path.parent / resolved_db
         monitor_data["db_path"] = resolved_db
 
-    config = MonitorConfig.model_validate(
-        {
-            **monitor_data,
-            "notify": notify_data,
-            "accounts": accounts_raw,
-            "domains": domains_raw,
-        }
-    )
+    try:
+        config = MonitorConfig.model_validate(
+            {
+                **monitor_data,
+                "notify": notify_data,
+                "accounts": accounts_raw,
+                "domains": domains_raw,
+            }
+        )
+    except ValidationError as exc:
+        # Pydantic's message echoes input values, which may hold env-expanded secrets.
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
+            for err in exc.errors(include_input=False, include_url=False, include_context=False)
+        )
+        raise ValueError(f"Invalid monitor config in {path}: {details}") from None
     if not config.accounts and not config.domains:
         raise ValueError("Monitor config must define at least one account or domain target.")
     return config
@@ -315,10 +323,12 @@ def _load_account_snapshot(path: Path) -> dict[str, Any]:
     return snapshot
 
 
-def _account_field(snapshot: dict[str, Any], field: str, path: Path, default: Any = None) -> Any:
+def _account_field(snapshot: dict[str, Any], field: str, path: Path) -> Any:
     """Check shape here: account diffs mix fields from several files, so they cannot name one."""
-    value = snapshot.get(field, default)
-    if value and not isinstance(value, list):
+    value = snapshot.get(field, [])
+    if value is None and field == "stealer_logs":
+        return []
+    if not isinstance(value, list):
         raise BaselineError(f"Baseline {field} in {path} must be a JSON array.")
     return value
 
@@ -378,7 +388,7 @@ def _legacy_account_values(
         for field in eligible:
             if field == "stealer_logs" and snapshot.get(field) is None:
                 continue
-            value = _account_field(snapshot, field, path, [])
+            value = _account_field(snapshot, field, path)
             if field not in timestamps:
                 previous[field] = value
                 timestamps[field] = timestamp
@@ -466,7 +476,7 @@ def _diff_account(
             active = full.get("active_breaches")
             if not isinstance(active, list) or not all(isinstance(name, str) for name in active):
                 raise BaselineError(f"Invalid active breaches in {full_path}")
-            known = _breach_names(previous.get("breaches") or [])
+            known = _breach_names(previous.get("breaches", []))
             previous["breaches"] = [{"Name": name} for name in known.intersection(active)]
 
     # Keep the union seen by sibling targets, even if their responses differ.

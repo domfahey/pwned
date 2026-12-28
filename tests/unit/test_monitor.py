@@ -2263,7 +2263,7 @@ email = "alice@example.com"
 """.strip(),
         encoding="utf-8",
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"notify\.github_issue\.token"):
         load_monitor_config(bad_gh_tok)
 
     # Missing env var in notify.github_issue.token
@@ -2711,6 +2711,22 @@ def test_malformed_account_baseline_error_names_the_file(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
+    "value", [{}, "", 0, False, None], ids=["dict", "str", "zero", "false", "null"]
+)
+def test_falsey_malformed_account_baseline_field_fails_closed(tmp_path: Path, value: Any) -> None:
+    config = MonitorConfig(
+        baseline_dir=tmp_path, accounts=[MonitorAccountTarget(email="alice@example.com")]
+    )
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    run_monitor(config, client, save_baselines=True)
+    (path,) = tmp_path.glob("account_*_pastes.json")
+    path.write_text(json.dumps({"pastes": value}))
+    with pytest.raises(BaselineError, match=f"Baseline pastes in {re.escape(str(path))} "):
+        run_monitor(config, client)
+
+
+@pytest.mark.parametrize(
     ("snapshot", "message"),
     [
         pytest.param([], "Baseline domain snapshot in {path} must", id="not-an-object"),
@@ -2743,3 +2759,15 @@ def test_malformed_legacy_account_baseline_error_names_the_file(tmp_path: Path) 
     config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
     with pytest.raises(BaselineError, match=f"Baseline pastes in {re.escape(str(legacy))} "):
         run_monitor(config, client)
+
+
+def test_account_baseline_missing_field_counts_as_nothing_seen(tmp_path: Path) -> None:
+    config = MonitorConfig(
+        baseline_dir=tmp_path, accounts=[MonitorAccountTarget(email="alice@example.com")]
+    )
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(breaches=[Breach(Name="Demo")])
+    run_monitor(config, client, save_baselines=True)
+    (path,) = tmp_path.glob("account_*_pastes.json")
+    path.write_text("{}")
+    assert run_monitor(config, client).new_exposures == 0

@@ -4,12 +4,14 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
 from click.testing import CliRunner
 from pytest_httpx import HTTPXMock
 
+from pwned.audit import load_custom_wordlist
 from pwned.cli import cli
 from pwned.history import ExposureHistoryStore
 
@@ -76,6 +78,21 @@ def test_same_file_baseline_reports_change_once(
     for expected in (8, 0):
         result = cli_runner.invoke(cli, args + flags, input=EMAIL + "\n")
         assert result.exit_code == expected, result.output
+
+
+@pytest.mark.parametrize("options", [[], ["--format", "text"], ["--no-cache"]])
+def test_monitor_explicit_defaults_override_toml(
+    cli_runner: CliRunner, api: HTTPXMock, options: list[str]
+) -> None:
+    Path("pwned.toml").write_text('[monitor]\nformat = "json"\ncache = true\n' + MONITOR)
+    with patch("pwned.cli_commands.ResponseCache") as cache:
+        result = cli_runner.invoke(cli, ["monitor", *options])
+    assert result.exit_code == 0, result.output
+    assert cache.call_count == (0 if "--no-cache" in options else 1)
+    if "--format" in options:
+        assert "new_exposures: 1" in result.stdout
+    else:
+        assert json.loads(result.stdout)["new_exposures"] == 1
 
 
 def test_monitor_keeps_account_scopes_separate(cli_runner: CliRunner, api: HTTPXMock) -> None:
@@ -325,6 +342,65 @@ def test_catalog_failure_warns_without_losing_results(
     assert "warning" in result.stderr.lower()
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_rejected_only_audit_notifies_and_honors_fail_flag(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, fail: bool
+) -> None:
+    Path("data.csv").write_text("name,username,password\nDemo,rejected@example.test,fixture\n")
+    Path("dump").write_text("A" * 40 + ":7\n")
+    httpx_mock.add_response(method="GET", status_code=400)
+    httpx_mock.add_response(method="POST", is_optional=True)
+    args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
+    if fail:
+        args.append("--fail-if-pwned")
+    result = cli_runner.invoke(
+        cli, [*args, "--json", "--notify-webhook", "https://hooks.example.test/events"]
+    )
+    assert result.exit_code == (8 if fail else 0), result.exception
+    summary = json.loads(result.stdout)
+    assert summary["breach_correlated_entries"] == 0
+    assert summary["rejected_accounts"] == 1
+    assert "HTTP 400" in result.stderr
+    assert "rejected@example.test" not in result.output
+    [post] = httpx_mock.get_requests(method="POST")
+    assert b"HTTP 400" in post.content
+    assert b"rejected@example.test" not in post.content
+
+
+def test_rejected_audit_account_stays_out_of_notification(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock
+) -> None:
+    Path("data.csv").write_text(
+        "name,username,password\n"
+        "Rejected,rejected@example.test,fixture\n"
+        "Exposed,help@example.test,fixture\n"
+    )
+    Path("dump").write_text(hashlib.sha1(b"fixture").hexdigest().upper() + ":7\n")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200)
+        if "rejected" in request.url.path:
+            return httpx.Response(400)
+        return httpx.Response(200, json=[{"Name": "Demo"}])
+
+    httpx_mock.add_callback(respond, is_reusable=True)
+    args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
+    result = cli_runner.invoke(
+        cli,
+        [*args, "--check-reuse", "--json", "--notify-webhook", "https://hooks.example.test/events"],
+    )
+    assert result.exit_code == 0, result.exception
+    assert json.loads(result.stdout)["compromised_entries"] == 2
+    [post] = httpx_mock.get_requests(method="POST")
+    payload = post.content.decode()
+    assert "help@example.test" in payload
+    assert "incomplete" in payload
+    assert "rejected@example.test" not in payload
+    assert "for 1 vault account(s)" in result.stderr
+    assert "rejected@example.test" not in result.output
+
+
 def test_invalid_csv_is_file_error(cli_runner: CliRunner) -> None:
     Path("data.csv").write_text("name,password\n" + "a" * (csv.field_size_limit() + 1) + ",x\n")
     result = cli_runner.invoke(cli, ["audit", "data.csv", "--source", "csv"])
@@ -469,3 +545,61 @@ def test_monitor_retries_failed_output_without_advancing_state(
         assert data["new_exposures"] == data["history_summary"]["new_in_latest_run"] == expected
     if failure == "webhook":
         assert len(api.get_requests(method="POST")) == 2
+
+
+def _sha1_upper(value: str) -> str:
+    return hashlib.sha1(value.encode()).hexdigest().upper()
+
+
+@pytest.mark.parametrize("source", ["--file", "--stdin"])
+def test_password_batch_ignores_leading_utf8_bom(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, tmp_path: Path, source: str
+) -> None:
+    pwned = _sha1_upper("password")
+    later = _sha1_upper("\ufeffsecond")
+    requested: list[str] = []
+
+    def ranges(request: httpx.Request) -> httpx.Response:
+        prefix = request.url.path.rsplit("/", 1)[-1]
+        requested.append(prefix)
+        return httpx.Response(200, text=f"{pwned[5:]}:9" if prefix == pwned[:5] else "")
+
+    httpx_mock.add_callback(ranges, is_reusable=True)
+    body = "\ufeffpassword\n\ufeffsecond\n"
+    args = ["password", "--json", "--fail-if-pwned"]
+    if source == "--file":
+        path = tmp_path / "passwords.txt"
+        path.write_text(body, encoding="utf-8")
+        result = cli_runner.invoke(cli, [*args, "--file", str(path)])
+    else:
+        result = cli_runner.invoke(cli, [*args, "--stdin"], input=body)
+
+    assert sorted(requested) == sorted([pwned[:5], later[:5]])
+    assert [r["status"] for r in json.loads(result.stdout)] == ["pwned", "clean"]
+    assert result.exit_code == 8
+
+
+@pytest.mark.parametrize("source", ["--file", "--stdin"])
+def test_account_batch_ignores_leading_utf8_bom(
+    cli_runner: CliRunner, api: HTTPXMock, tmp_path: Path, source: str
+) -> None:
+    body = f"\ufeff{EMAIL}\n"
+    args = ["account", "--rpm", "1000", "--json", "--fail-if-pwned"]
+    if source == "--file":
+        path = tmp_path / "accounts.txt"
+        path.write_text(body, encoding="utf-8")
+        result = cli_runner.invoke(cli, [*args, "--file", str(path)])
+    else:
+        result = cli_runner.invoke(cli, [*args, "--stdin"], input=body)
+
+    paths = [request.url.raw_path.decode() for request in api.get_requests()]
+    assert len(paths) == 1
+    assert paths[0].startswith("/api/v3/breachedaccount/ops%40example.test")
+    assert [r["account"] for r in json.loads(result.stdout)] == [EMAIL]
+    assert result.exit_code == 8
+
+
+def test_custom_wordlist_removes_only_one_bom(tmp_path: Path) -> None:
+    path = tmp_path / "words.txt"
+    path.write_text("\ufeff\ufeffword\nother\n", encoding="utf-8")
+    assert load_custom_wordlist(path) == ["\ufeffword", "other"]

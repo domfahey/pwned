@@ -17,7 +17,12 @@ from pwned.cache import ResponseCache
 from pwned.client import REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import _HIBPBase
-from pwned.offline import OfflinePasswordsClient, _find_line_start, _read_directory_range
+from pwned.offline import (
+    _HEX_BYTES,
+    OfflinePasswordsClient,
+    _find_line_start,
+    _read_directory_range,
+)
 from pwned.offline_index import CompactIndexReader, OfflineFormat
 from pwned.passwords import PwnedPasswordsClient, _validate_prefix
 
@@ -119,9 +124,31 @@ def _check_offline_mode(*, configured_ntlm: bool, requested_ntlm: bool) -> None:
         )
 
 
-def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
+def _line_hash(raw_line: bytes, hash_len: int) -> bytes | None:
+    """Return the uppercase hash that starts a dump line, or None if it is not a valid hash."""
+    normalized = raw_line.partition(b":")[0].strip().upper()
+    if len(normalized) != hash_len or not _HEX_BYTES.fullmatch(normalized):
+        return None
+    return normalized
+
+
+def _record_hash(raw_line: bytes, hash_len: int) -> bytes | None:
+    """Return the hash of a well-formed ``HASH:COUNT`` line, the only kind trusted for ordering."""
+    raw_count = raw_line.partition(b":")[2].strip()
+    # int() alone also accepts signs and underscores.
+    if not raw_count.isdigit():
+        return None
+    try:
+        int(raw_count)
+    except ValueError:  # Longer than Python's integer conversion limit.
+        return None
+    return _line_hash(raw_line, hash_len)
+
+
+def _read_file_range(file_handle: BinaryIO, prefix: str, *, ntlm: bool) -> dict[str, int]:
     """Binary-search a sorted single-file HIBP dump and return all suffixes matching ``prefix``."""
     target = prefix.encode("ascii")
+    hash_len = len(prefix) + (_NTLM_SUFFIX_LEN if ntlm else _SHA1_SUFFIX_LEN)
     file_size = os.fstat(file_handle.fileno()).st_size
     low = 0
     high = file_size
@@ -130,24 +157,31 @@ def _read_file_range(file_handle: BinaryIO, prefix: str) -> dict[str, int]:
         mid = (low + high) // 2
         line_start = _find_line_start(file_handle, mid)
         file_handle.seek(line_start)
-        raw_line = file_handle.readline()
-        line_end = file_handle.tell()
-        line_prefix = raw_line.strip()[:5].upper()
-        if line_prefix < target:
-            low = line_end
+        # A malformed or blank probe gives no ordering information. Scan to the next
+        # usable row, keeping the original probe as the upper bound if needed.
+        while file_handle.tell() < high and (raw_line := file_handle.readline()):
+            record_hash = _record_hash(raw_line, hash_len)
+            if record_hash is not None:
+                break
+        else:
+            high = line_start
+            continue
+        if record_hash[:5] < target:
+            low = file_handle.tell()
         else:
             high = line_start
 
     file_handle.seek(low)
     matching_lines: list[str] = []
-    while True:
-        raw_line = file_handle.readline()
-        if not raw_line:
+    while raw_line := file_handle.readline():
+        line_hash = _line_hash(raw_line, hash_len)
+        if line_hash is None:
+            continue
+        if line_hash[:5] == target:
+            line_text = raw_line.decode("utf-8", errors="ignore").strip()
+            matching_lines.append(line_text[5:])
+        elif _record_hash(raw_line, hash_len) is not None:
             break
-        line_text = raw_line.decode("utf-8", errors="ignore").strip()
-        if line_text[:5].upper() != prefix:
-            break
-        matching_lines.append(line_text[5:])
 
     return _parse_range_response("\n".join(matching_lines))
 
@@ -227,7 +261,7 @@ class _OfflineFileBackend:
     def get_range(self, prefix: str, *, ntlm: bool) -> dict[str, int]:
         _check_offline_mode(configured_ntlm=self._ntlm, requested_ntlm=ntlm)
         with self._lock:
-            return _read_file_range(self._file, prefix)
+            return _read_file_range(self._file, prefix, ntlm=self._ntlm)
 
     def close(self) -> None:
         self._file.close()
@@ -455,22 +489,27 @@ class PwnedRangeServer:
         self._httpd = _RangeThreadingHTTPServer((host, port), self)
 
         self._backend: _RangeBackend
-        if offline_path is not None:
-            if offline_format == "directory":
-                self._backend = _OfflineDirectoryBackend(validated)
-            elif offline_format == "compact":
-                self._backend = _OfflineCompactBackend(offline_path, ntlm=ntlm)
+        try:
+            if offline_path is not None:
+                if offline_format == "directory":
+                    self._backend = _OfflineDirectoryBackend(validated)
+                elif offline_format == "compact":
+                    self._backend = _OfflineCompactBackend(offline_path, ntlm=ntlm)
+                else:
+                    self._backend = _OfflineFileBackend(offline_path, ntlm=ntlm)
             else:
-                self._backend = _OfflineFileBackend(offline_path, ntlm=ntlm)
-        else:
-            self._backend = _UpstreamProxyBackend(
-                user_agent=user_agent,
-                timeout=timeout,
-                cache=cache,
-                proxy=proxy,
-                upstream_pad=upstream_pad,
-                http_client=http_client,
-            )
+                self._backend = _UpstreamProxyBackend(
+                    user_agent=user_agent,
+                    timeout=timeout,
+                    cache=cache,
+                    proxy=proxy,
+                    upstream_pad=upstream_pad,
+                    http_client=http_client,
+                )
+        except BaseException:
+            # The server references self, so the bound socket would otherwise outlive us.
+            self._httpd.server_close()
+            raise
 
     @property
     def server_address(self) -> tuple[str, int]:

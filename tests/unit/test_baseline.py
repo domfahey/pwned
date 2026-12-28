@@ -198,6 +198,12 @@ def test_diff_search_result_invalid_previous_type_raises_value_error(previous: A
     [
         ({"pastes": "not-a-list"}, SearchResult()),
         ({"stealer_logs": "not-a-list"}, SearchResult(stealer_logs=["a.com"])),
+        ({"breaches": {}}, SearchResult(breaches=[Breach(Name="Adobe")])),
+        ({"breaches": 0}, SearchResult()),
+        ({"pastes": ""}, SearchResult()),
+        ({"stealer_logs": False}, SearchResult(stealer_logs=["a.com"])),
+        ({"breaches": None}, SearchResult(breaches=[Breach(Name="Adobe")])),
+        ({"pastes": None}, SearchResult()),
     ],
 )
 def test_diff_search_result_invalid_nested_types_raise_value_error(
@@ -289,9 +295,10 @@ def test_diff_domain_breaches_invalid_previous_type_raises_value_error(previous:
         diff_domain_breaches({"admin": ["Adobe"]}, previous)
 
 
-def test_diff_domain_breaches_invalid_alias_value_raises_value_error() -> None:
-    with pytest.raises(ValueError):
-        diff_domain_breaches({"admin": ["Adobe"]}, {"admin": "not-a-list"})
+@pytest.mark.parametrize("value", ["not-a-list", None, {}, 0, "", False])
+def test_diff_domain_breaches_invalid_alias_value_raises_baseline_error(value: Any) -> None:
+    with pytest.raises(BaselineError, match="alias 'admin' must be a JSON array"):
+        diff_domain_breaches({"admin": ["Adobe"]}, {"admin": value})
 
 
 def test_apply_baseline_names_the_file_with_the_wrong_shape(tmp_path: Path) -> None:
@@ -311,3 +318,11 @@ def test_baseline_file_errors_does_not_repeat_a_path_already_named(tmp_path: Pat
     with pytest.raises(BaselineError) as excinfo, baseline_file_errors(path):
         raise BaselineError(message)
     assert str(excinfo.value) == message
+
+
+@pytest.mark.parametrize("previous", [{}, {"stealer_logs": None}], ids=["missing", "null-logs"])
+def test_diff_search_result_accepts_missing_fields_and_null_stealer_logs(
+    previous: dict[str, Any],
+) -> None:
+    current = SearchResult(breaches=[Breach(Name="Adobe")], stealer_logs=["a.com"])
+    assert diff_search_result(current, previous) == current

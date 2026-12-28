@@ -23,6 +23,7 @@ from pwned.server import (
     PwnedRangeServer,
     ServerHealth,
     ServerMetrics,
+    _read_file_range,
     create_range_server,
 )
 
@@ -947,6 +948,26 @@ class TestServerLifecycleAndLogging:
         # Idempotent close after context exit
         server.close()
 
+    def test_backend_failure_closes_listening_socket(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import pwned.server as server_module
+
+        created: list[Any] = []
+        real_init = server_module._RangeThreadingHTTPServer.__init__
+
+        def record_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            real_init(self, *args, **kwargs)
+            created.append(self)
+
+        def fail_backend(**kwargs: Any) -> None:
+            raise RuntimeError("backend failed")
+
+        monkeypatch.setattr(server_module._RangeThreadingHTTPServer, "__init__", record_init)
+        monkeypatch.setattr(server_module, "_UpstreamProxyBackend", fail_backend)
+        with pytest.raises(RuntimeError, match="backend failed"):
+            PwnedRangeServer(host="127.0.0.1", port=0)
+        (httpd,) = created
+        assert httpd.socket.fileno() == -1
+
     def test_access_log_toggle(
         self,
         tmp_path: Path,
@@ -974,3 +995,83 @@ class TestServerLifecycleAndLogging:
             assert client.get("/healthz").status_code == 200
         err_output = capsys.readouterr().err
         assert "GET /healthz" in err_output
+
+
+class TestReadFileRangeMalformedLines:
+    @staticmethod
+    def _read(tmp_path: Path, body: str, prefix: str, *, ntlm: bool = False) -> dict[str, int]:
+        dump = tmp_path / "dump.txt"
+        dump.write_text(body, encoding="utf-8")
+        with dump.open("rb") as handle:
+            return _read_file_range(handle, prefix, ntlm=ntlm)
+
+    def test_junk_probe_does_not_hide_later_range(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\nGARBAGE\n" + "B" * 40 + ":2\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+
+    def test_blank_lines_do_not_truncate_range(self, tmp_path: Path) -> None:
+        suffixes = ["0" * 35, "1" * 35, "2" * 35]
+        body = "".join(
+            [
+                "A" * 40 + ":1\n",
+                "BBBBB" + suffixes[0] + ":1\n\n",
+                "BBBBB" + suffixes[1] + ":2\n\n\n",
+                "BBBBB" + suffixes[2] + ":3\n",
+                "C" * 40 + ":4\n",
+            ]
+        )
+        assert self._read(tmp_path, body, "BBBBB") == {
+            suffixes[0]: 1,
+            suffixes[1]: 2,
+            suffixes[2]: 3,
+        }
+        assert self._read(tmp_path, body, "CCCCC") == {"C" * 35: 4}
+
+    @pytest.mark.parametrize(
+        "junk",
+        [
+            "FFFFF:1",
+            "F" * 32 + ":1",
+            "F" * 41 + ":1",
+            "F" * 40 + ":12x",
+            "F" * 40 + ":",
+            "F" * 40 + ":-1",
+            "F" * 40 + ":+1",
+            "F" * 40 + ":1_0",
+        ],
+        ids=[
+            "short",
+            "ntlm-width",
+            "too-long",
+            "bad-count",
+            "empty-count",
+            "negative-count",
+            "plus-signed-count",
+            "underscore-count",
+        ],
+    )
+    def test_malformed_hex_probe_does_not_hide_later_range(self, tmp_path: Path, junk: str) -> None:
+        body = "A" * 40 + f":1\n{junk}\n" + "B" * 40 + ":2\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+
+    def test_malformed_count_does_not_end_matching_range(self, tmp_path: Path) -> None:
+        first = "BBBBB" + "0" * 35
+        last = "BBBBB" + "1" * 35
+        body = "A" * 40 + f":1\n{first}:1\n" + "F" * 40 + f":-1\n{last}:2\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"0" * 35: 1, "1" * 35: 2}
+
+    def test_zero_count_record_still_orders_search(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\n" + "B" * 40 + ":0\n" + "C" * 40 + ":2\n"
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+        assert self._read(tmp_path, body, "BBBBB") == {}
+        assert self._read(tmp_path, body, "CCCCC") == {"C" * 35: 2}
+
+    def test_matching_record_with_signed_count_is_still_reported(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\n" + "B" * 40 + ":+2\n" + "C" * 40 + ":3\n"
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
+
+    def test_ntlm_dump_ignores_sha1_width_probe(self, tmp_path: Path) -> None:
+        body = "A" * 32 + ":1\n" + "F" * 40 + ":1\n" + "B" * 32 + ":2\n"
+        assert self._read(tmp_path, body, "BBBBB", ntlm=True) == {"B" * 27: 2}
