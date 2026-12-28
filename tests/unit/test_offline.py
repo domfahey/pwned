@@ -978,17 +978,46 @@ def test_binary_replacement_after_text_detection_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import pwned.offline as offline
+    from pwned.offline_index import detect_offline_format
 
     dump = _write_dump(tmp_path / "dump", [("A" * 40, 7)])
     replacement = tmp_path / "replacement"
     build_bloom_filter(dump, replacement)
-    detect = offline.detect_offline_format
 
     def replace_after_detection(path: Path) -> str:
-        result = detect(path)
+        result = detect_offline_format(path)
         replacement.replace(path)
         return result
 
     monkeypatch.setattr(offline, "detect_offline_format", replace_after_detection)
     with pytest.raises(OSError, match="format"), OfflinePasswordsClient(dump) as client:
         client.check_hash("A" * 40)
+
+
+def test_simultaneous_text_lookups_do_not_share_seek_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    digest = "A" * 40
+    dump = _write_dump(tmp_path / "dump", [(digest, 7)])
+    reading = Event()
+    other_done = Event()
+    with OfflinePasswordsClient(dump) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        assert client._file is not None
+        readline = client._file.readline
+
+        def pause_first_read() -> bytes:
+            if not reading.is_set():
+                reading.set()
+                # Give the second lookup a chance to consume the first lookup's row.
+                other_done.wait(timeout=0.25)
+            return readline()
+
+        monkeypatch.setattr(client._file, "readline", pause_first_read)
+        first = pool.submit(client.check_hash, digest)
+        assert reading.wait(timeout=5)
+        second = pool.submit(client.check_hash, digest)
+        second.add_done_callback(lambda _: other_done.set())
+        assert (first.result(), second.result()) == (7, 7)

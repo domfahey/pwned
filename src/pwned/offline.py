@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import stat
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
@@ -214,6 +215,7 @@ class OfflinePasswordsClient:
                 if _detect_directory_mode(self._directory_path) != mode:
                     raise OSError(_DIRECTORY_UNAVAILABLE)
             else:
+                self._file_lock = threading.Lock()
                 self._file = self._path.open("rb")
                 try:
                     if self._file.read(4) in (COMPACT_MAGIC, BLOOM_MAGIC):
@@ -286,7 +288,11 @@ class OfflinePasswordsClient:
             )
             return counts.get(normalized_hash[5:], 0)
 
-        file_handle = self._file
+        with self._file_lock:
+            return self._lookup_text(self._file, normalized_hash)
+
+    @staticmethod
+    def _lookup_text(file_handle: BinaryIO, normalized_hash: str) -> int:
         target = normalized_hash.encode("ascii")
         file_size = os.fstat(file_handle.fileno()).st_size
         low = 0
