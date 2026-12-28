@@ -314,6 +314,7 @@ def search(
     fail_if_pwned: bool,
 ) -> None:
     """Search breaches, pastes, and optionally stealer logs for an account."""
+    check_output_path(ctx, save_baseline_path)
     with _authed_client(ctx) as client:
         result = client.search_account(
             account,
@@ -323,6 +324,7 @@ def search(
             include_stealer_logs=include_stealer_logs,
         )
     result = apply_baseline(result, baseline_path, save_baseline_path, diff_search_result)
+    check_output_path(ctx, save_baseline_path)
     render_output(ctx, result)
     _maybe_notify(
         notify_webhook,

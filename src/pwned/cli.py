@@ -33,6 +33,7 @@ from pwned.cli_helpers import (
     CheckFailures,
     ExitCode,
     FileOrStoreError,
+    check_output_path,
     emit_text,
     get_cache,
     get_output_format,
@@ -395,6 +396,7 @@ def _run_account_single(
     if needs_details and not no_truncate:
         data = [Breach(Name=breach.name) for breach in data]
     data = apply_baseline(data, baseline, save_baseline_path, diff_breaches)
+    check_output_path(ctx, save_baseline_path)
 
     _render_search_result(
         ctx,
@@ -514,6 +516,7 @@ def account(
     webhook_format: WebhookFormat,
 ) -> None:
     """Get breaches for an account (email or username). Requires API key."""
+    check_output_path(ctx, save_baseline_path)
     sources = sum([account is not None, input_file is not None, from_stdin])
     if sources == 0:
         raise click.UsageError("Must provide ACCOUNT, --file, or --stdin.")
@@ -575,6 +578,7 @@ def account(
             on_error=failures,
         )
     results = apply_baseline(results, baseline, save_baseline_path, diff_account_batch)
+    check_output_path(ctx, save_baseline_path)
     if stats:
         elapsed = time.monotonic() - start
         click.echo(
@@ -636,6 +640,7 @@ def domain_cmd(
     webhook_format: WebhookFormat,
 ) -> None:
     """Get breached email addresses for a domain. Requires API key."""
+    check_output_path(ctx, save_baseline_path)
     s = ctx.obj["settings"]
     api_key = require_api_key(ctx)
     was_not_found = False
@@ -646,6 +651,7 @@ def domain_cmd(
             data = {}
             was_not_found = True
     data = apply_baseline(data, baseline, save_baseline_path, diff_domain_breaches)
+    check_output_path(ctx, save_baseline_path)
     _render_search_result(
         ctx,
         data,

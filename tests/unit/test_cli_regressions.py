@@ -724,3 +724,19 @@ def test_domain_report_cannot_replace_history(cli_runner: CliRunner, httpx_mock:
     )
     assert db.read_bytes().startswith(b"SQLite format 3")
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("args", [ACCOUNT, BATCH, DOMAIN, ["search", EMAIL]])
+def test_report_cannot_replace_saved_baseline(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, args: list[str]
+) -> None:
+    for payload in ([{"Name": "Demo"}], []):
+        httpx_mock.add_response(json={} if args == DOMAIN else payload, is_optional=True)
+    result = cli_runner.invoke(
+        cli,
+        [*args, "--save-baseline", "snapshot", "--outfile", "snapshot", "--force"],
+        input=EMAIL,
+    )
+    assert result.exit_code == 2
+    assert "--outfile" in result.stderr
+    assert not Path("snapshot").exists()
