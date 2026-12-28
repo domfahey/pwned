@@ -10,6 +10,8 @@ from typing import BinaryIO
 from pwned._parsers import _md4, _parse_range_response
 from pwned.offline_index import (
     _PREFIX_FILE_RE,
+    BLOOM_MAGIC,
+    COMPACT_MAGIC,
     BloomFilterReader,
     CompactIndexReader,
     OfflineFormat,
@@ -214,6 +216,9 @@ class OfflinePasswordsClient:
             else:
                 self._file = self._path.open("rb")
                 try:
+                    if self._file.read(4) in (COMPACT_MAGIC, BLOOM_MAGIC):
+                        raise OSError("Offline dump format changed during open; reopen the dump")
+                    self._file.seek(0)
                     mode = _sample_mode(self._file, suffixes=False)
                 except BaseException:
                     self._file.close()

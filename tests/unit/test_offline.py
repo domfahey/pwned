@@ -972,3 +972,23 @@ def test_invalid_count_cannot_direct_binary_search(tmp_path: Path, bad_count: st
     dump.write_text("A" * 40 + ":1\n" + "F" * 40 + f":{bad_count}\n" + "B" * 40 + ":7\n")
     with OfflinePasswordsClient(dump) as client:
         assert client.check_hash("B" * 40) == 7
+
+
+def test_binary_replacement_after_text_detection_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwned.offline as offline
+
+    dump = _write_dump(tmp_path / "dump", [("A" * 40, 7)])
+    replacement = tmp_path / "replacement"
+    build_bloom_filter(dump, replacement)
+    detect = offline.detect_offline_format
+
+    def replace_after_detection(path: Path) -> str:
+        result = detect(path)
+        replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(offline, "detect_offline_format", replace_after_detection)
+    with pytest.raises(OSError, match="format"), OfflinePasswordsClient(dump) as client:
+        client.check_hash("A" * 40)
