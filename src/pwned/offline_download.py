@@ -21,6 +21,7 @@ import httpx
 from pydantic import Field
 
 from pwned._parsers import _parse_range_response
+from pwned._publication import try_exclusive_rename
 from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
@@ -476,37 +477,8 @@ def _copy_directory_metadata(source: Path, staged: Path) -> None:
 
 def _rename_without_replacement(source: Path, destination: Path) -> None:
     """Move an entry only if its destination is still absent."""
-    if sys.platform == "win32":
-        os.rename(source, destination)
-        return
-
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    result: int
-    if sys.platform == "darwin" and (renamex := getattr(libc, "renamex_np", None)) is not None:
-        renamex.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-        result = renamex(os.fsencode(source), os.fsencode(destination), 4)  # RENAME_EXCL
-    elif sys.platform == "linux" and (renameat := getattr(libc, "renameat2", None)) is not None:
-        renameat.argtypes = (
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_uint,
-        )
-        # AT_FDCWD with absolute paths, using RENAME_NOREPLACE.
-        result = renameat(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
-    else:
+    if not try_exclusive_rename(source, destination):
         _rename_if_absent(source, destination)
-        return
-    if result:
-        error = ctypes.get_errno()
-        if error in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS}:
-            # The filesystem (NFS, FUSE, older ZFS) rejects the flag.
-            _rename_if_absent(source, destination)
-            return
-        raise OSError(error, os.strerror(error), destination)
 
 
 def _rename_if_absent(source: Path, destination: Path) -> None:

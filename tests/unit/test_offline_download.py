@@ -1573,7 +1573,7 @@ class TestResumeAndETags:
     def test_windows_rollback_uses_exclusive_rename(self, tmp_path: Path) -> None:
         source, destination = tmp_path / "source", tmp_path / "destination"
         with (
-            patch.object(offline_download_module, "sys", platform="win32"),
+            patch("pwned._publication.sys", platform="win32"),
             patch.object(os, "rename") as rename,
         ):
             offline_download_module._rename_without_replacement(source, destination)
@@ -1582,7 +1582,7 @@ class TestResumeAndETags:
     def test_linux_rollback_rename_uses_exclusive_native_flag(self, tmp_path: Path) -> None:
         source, destination = tmp_path / "source", tmp_path / "destination"
         with (
-            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("pwned._publication.sys", platform="linux"),
             patch("ctypes.CDLL") as native,
         ):
             rename = native.return_value.renameat2
@@ -1606,7 +1606,7 @@ class TestResumeAndETags:
             native = SimpleNamespace(renameat2=Mock(return_value=-1))
 
         with (
-            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("pwned._publication.sys", platform="linux"),
             patch("ctypes.CDLL", return_value=native),
             patch("ctypes.get_errno", return_value=native_errno),
         ):
@@ -1629,7 +1629,7 @@ class TestResumeAndETags:
         source.write_text("source")
         native = SimpleNamespace(renameat2=Mock(return_value=-1))
         with (
-            patch.object(offline_download_module, "sys", platform="linux"),
+            patch("pwned._publication.sys", platform="linux"),
             patch("ctypes.CDLL", return_value=native),
             patch("ctypes.get_errno", return_value=errno.EACCES),
             pytest.raises(PermissionError),

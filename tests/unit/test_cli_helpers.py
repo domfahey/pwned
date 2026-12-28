@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -328,6 +329,76 @@ class TestWriteOutputFile:
 
         assert exc_info.value.exit_code == int(ExitCode.FILE_OR_STORE_ERROR)
         assert exc_info.value.message == f"Output directory does not exist: {missing_parent}"
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows uses exclusive rename")
+    @pytest.mark.parametrize("native", [True, False])
+    @pytest.mark.parametrize("error", [errno.ENOTSUP, errno.EPERM])
+    @pytest.mark.parametrize("race", [False, True])
+    def test_output_without_hard_links(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: int, race: bool, native: bool
+    ) -> None:
+        target = tmp_path / "out.txt"
+
+        def unsupported(src: str, dst: Path) -> None:
+            if race:
+                dst.write_text("other writer")
+            raise OSError(error, "links unavailable")
+
+        if not native:
+            monkeypatch.setattr("pwned.cli_helpers.try_exclusive_rename", lambda *_: False)
+        monkeypatch.setattr(os, "link", unsupported)
+        if race:
+            with pytest.raises(FileOrStoreError, match="already exists"):
+                write_output_file(target, "héllo")
+            assert target.read_text() == "other writer"
+        else:
+            write_output_file(target, "héllo")
+            assert target.read_text() == "héllo\n"
+        assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows uses exclusive rename")
+    def test_failed_link_cleans_up_without_force(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail_link(src: str, dst: Path) -> None:
+            raise OSError(errno.EIO, "link failed")
+
+        monkeypatch.setattr(os, "link", fail_link)
+        with pytest.raises(OSError, match="link failed"):
+            write_output_file(tmp_path / "out.txt", "hello")
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows uses exclusive rename")
+    @pytest.mark.parametrize("replaced", [False, True])
+    def test_exclusive_write_failure_cleanup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    ) -> None:
+        target = tmp_path / "out.txt"
+        real_fdopen = os.fdopen
+
+        def unsupported(src: Path, dst: Path) -> None:
+            raise OSError(errno.ENOTSUP, "links unavailable")
+
+        def fail_write(data: str) -> None:
+            if replaced:
+                target.unlink()
+                target.write_text("other writer")
+            raise OSError("write failed")
+
+        def fdopen(*args: Any, **kwargs: Any) -> Any:
+            handle = real_fdopen(*args, **kwargs)
+            if target.exists():
+                handle.write = fail_write
+            return handle
+
+        monkeypatch.setattr(os, "link", unsupported)
+        monkeypatch.setattr("pwned.cli_helpers.try_exclusive_rename", lambda *_: False)
+        monkeypatch.setattr(os, "fdopen", fdopen)
+        with pytest.raises(OSError, match="write failed"):
+            write_output_file(target, "report")
+        if replaced:
+            assert target.read_text() == "other writer"
+        assert list(tmp_path.iterdir()) == ([target] if replaced else [])
 
     def test_cleans_up_temp_file_on_replace_failure(
         self,

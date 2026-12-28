@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import sqlite3
 import sys
@@ -14,6 +15,7 @@ from typing import Any
 import click
 from pydantic import ValidationError
 
+from pwned._publication import try_exclusive_rename
 from pwned.baseline import BaselineError
 from pwned.cache import ResponseCache
 from pwned.client import (
@@ -132,8 +134,36 @@ def get_output_format(ctx: click.Context) -> OutputFormat:
     return fmt
 
 
+def _publish_new_output(source: Path, path: Path, payload: str) -> None:
+    if os.name == "nt":
+        os.rename(source, path)
+        return
+    try:
+        os.link(source, path)
+        return
+    except OSError as exc:
+        if exc.errno not in {errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+            raise
+    if try_exclusive_rename(source, path):
+        return
+
+    # A plain rename could overwrite a concurrent writer. Keep the exclusive
+    # descriptor instead, even though readers can see the write in progress.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    created = None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            created = os.fstat(fd)
+            handle.write(payload)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if created is not None and os.path.samestat(created, path.lstat()):
+                path.unlink()
+        raise
+
+
 def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
-    """Atomically write UTF-8 text to *path*, refusing to clobber unless *force* is set."""
+    """Write UTF-8 text to *path*, refusing to clobber unless *force* is set."""
     if path.is_dir():
         raise FileOrStoreError(f"Output path is a directory: {path}")
     if not path.parent.exists():
@@ -149,10 +179,7 @@ def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
             os.replace(tmp_name, path)
             return
         try:
-            if os.name == "nt":
-                os.rename(tmp_name, path)
-                return
-            os.link(tmp_name, path)
+            _publish_new_output(Path(tmp_name), path, payload)
         except FileExistsError as exc:
             raise FileOrStoreError(
                 f"Output file already exists: {path} (use --force to overwrite)"
