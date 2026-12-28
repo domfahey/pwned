@@ -1361,3 +1361,19 @@ def test_csv_record_boundaries_round_trip() -> None:
 )
 def test_long_decimal_reference(digits: str, expected: str) -> None:
     assert strip_html(f"<b>&#{digits};</b> &amp; &#66;") == f"{expected} & B"
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        ["breaches", "pastes"],
+        ["total_entries", "findings"],
+        ["domain", "top_breaches", "data_classes"],
+        ["accounts_checked", "domains_checked"],
+    ],
+)
+def test_aliases_named_like_report_fields_preserve_all_findings(aliases: list[str]) -> None:
+    data = {alias: ["Adobe"] for alias in aliases}
+    data["élise"] = ["LinkedIn"]
+    for output in (format_output(data, fmt="markdown"), format_output(data, fmt="html")):
+        assert "élise" in output and "LinkedIn" in output
