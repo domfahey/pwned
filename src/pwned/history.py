@@ -549,7 +549,7 @@ class ExposureHistoryStore:
                 ((run_id, *key, new[key], resolved[key]) for key in new.keys() | resolved.keys()),
             )
 
-        summary = self.get_trend_summary()
+            summary = self.get_trend_summary()
         return HistorySyncResult(
             run_id=run_id,
             new_exposures=new_count,

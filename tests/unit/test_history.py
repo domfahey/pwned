@@ -3,7 +3,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1078,3 +1079,21 @@ def test_clean_commit_supersedes_other_connections_preview(tmp_path: Path) -> No
             first.record_snapshot(**pending, started_after_run_id=version)
         assert first.list_exposures(include_resolved=True) == []
         assert first.get_trend_summary().total_runs == 1
+
+
+def test_snapshot_summary_matches_own_commit(tmp_path: Path) -> None:
+    path = tmp_path / "concurrent.db"
+
+    class InterleavedStore(ExposureHistoryStore):
+        @contextmanager
+        def transaction(self) -> Iterator[None]:
+            with super().transaction():
+                yield
+            # Schedule the other writer immediately after the first commit.
+            second.record_snapshot(**_snapshot_args(False))
+
+    with ExposureHistoryStore(path) as second, InterleavedStore(path) as first:
+        result = first.record_snapshot(**_snapshot_args(True))
+        assert result.summary.active_exposures == result.active_exposures == 1
+        assert result.summary.new_in_latest_run == result.new_exposures == 1
+        assert second.get_trend_summary().active_exposures == 0
