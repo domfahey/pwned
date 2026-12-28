@@ -110,11 +110,15 @@ def has_exposures(data: Any) -> bool:
 
 
 def _summarize_data(data: Any) -> str:
-    serialized = serialize(data)
-    text = json.dumps(serialized, indent=2)
-    if len(text) > 1800:
-        return text[:1797] + "..."
-    return text
+    parts: list[str] = []
+    remaining = 1800
+    for chunk in json.JSONEncoder(indent=2).iterencode(data):
+        if len(chunk) > remaining:
+            parts.append(chunk[:remaining])
+            return "".join(parts)[:1797] + "..."
+        parts.append(chunk)
+        remaining -= len(chunk)
+    return "".join(parts)
 
 
 def build_webhook_payload(
@@ -126,7 +130,8 @@ def build_webhook_payload(
     severity: PagerDutySeverity = "error",
     dedup_key: str | None = None,
 ) -> dict[str, Any]:
-    summary = _summarize_data(data)
+    serialized = serialize(data)
+    summary = _summarize_data(serialized)
     if fmt == "slack":
         return {
             "text": f"{title}: {summary}",
@@ -183,7 +188,7 @@ def build_webhook_payload(
                 "severity": severity,
                 "custom_details": {
                     "summary": summary,
-                    "data": serialize(data),
+                    "data": serialized,
                 },
             },
         }
@@ -194,7 +199,7 @@ def build_webhook_payload(
         "source": "pwned",
         "title": title,
         "summary": summary,
-        "data": serialize(data),
+        "data": serialized,
     }
 
 

@@ -806,3 +806,21 @@ def test_github_invalid_post_response(httpx_mock: Any, comment: bool, payload: A
     httpx_mock.add_response(json=payload)
     with pytest.raises(HIBPError, match="GitHub"):
         send_github_issue_notification(cfg, ["exposure"], title="Alert")
+
+
+def test_webhook_summary_stops_encoding_after_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = ["東京" * 20] * 10000
+    expected = json.dumps(rows, indent=2)[:1797] + "..."
+    original = json.JSONEncoder.iterencode
+    emitted = 0
+
+    def trace(self: json.JSONEncoder, data: Any, **kwargs: Any) -> Any:
+        nonlocal emitted
+        for chunk in original(self, data, **kwargs):
+            emitted += len(chunk)
+            yield chunk
+
+    monkeypatch.setattr(json.JSONEncoder, "iterencode", trace)
+    payload = build_webhook_payload(rows, fmt="slack")
+    assert payload["blocks"][1]["text"]["text"] == expected
+    assert emitted < 2200
