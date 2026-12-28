@@ -603,3 +603,13 @@ def test_custom_wordlist_removes_only_one_bom(tmp_path: Path) -> None:
     path = tmp_path / "words.txt"
     path.write_text("\ufeff\ufeffword\nother\n", encoding="utf-8")
     assert load_custom_wordlist(path) == ["\ufeffword", "other"]
+
+
+@pytest.mark.parametrize("command", ["account", "password"])
+def test_invalid_batch_encoding(command: str, cli_runner: CliRunner, tmp_path: Path) -> None:
+    path = tmp_path / "batch.txt"
+    path.write_bytes(b"sensitive-input\n\xff")
+    result = cli_runner.invoke(cli, [command, "--file", str(path)])
+    assert result.exit_code == 7
+    assert "UTF-8" in result.stderr and path.name in result.stderr
+    assert "sensitive-input" not in result.output

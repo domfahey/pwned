@@ -32,6 +32,7 @@ from pwned.cli_commands import _maybe_notify, register_extra_commands
 from pwned.cli_helpers import (
     CheckFailures,
     ExitCode,
+    FileOrStoreError,
     emit_text,
     get_cache,
     get_output_format,
@@ -177,6 +178,13 @@ def cli(
     ctx.obj["use_cache"] = use_cache
     ctx.obj["outfile"] = outfile
     ctx.obj["force"] = force
+
+
+def _read_batch_file(path: Path, **options: bool) -> list[str]:
+    try:
+        return load_input_file(path, **options)
+    except UnicodeDecodeError as exc:
+        raise FileOrStoreError(f"Invalid UTF-8 in batch file: {path}") from exc
 
 
 def _stdin_lines() -> Iterator[str]:
@@ -543,7 +551,9 @@ def account(
         raise click.UsageError("Cannot combine breach filter/sort options with --file or --stdin.")
 
     accounts = (
-        load_input_file(input_file) if input_file is not None else parse_input_lines(_stdin_lines())
+        _read_batch_file(input_file)
+        if input_file is not None
+        else parse_input_lines(_stdin_lines())
     )
     if not accounts:
         raise click.UsageError("No accounts provided.")
@@ -1074,7 +1084,7 @@ def password(
         raise click.UsageError(f"Cannot specify both {' and '.join(sources)}.")
 
     if input_file is not None:
-        passwords = load_input_file(
+        passwords = _read_batch_file(
             input_file,
             strip=False,
             ignore_comments=False,
