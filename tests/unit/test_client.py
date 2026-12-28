@@ -1210,7 +1210,15 @@ def test_partial_json_response_is_not_a_complete_catalog(
 
 @pytest.mark.parametrize("raw", ["1_0", "+42", "１２", "-0"])
 def test_invalid_retry_seconds_are_not_reported_as_valid(raw: str) -> None:
-    response = httpx.Response(429, headers={"Retry-After": raw.encode()})
+    response = httpx.Response(429, headers={b"Retry-After": raw.encode()})
     assert _parse_raw_retry_after(response) is None
     if raw != "-0":
         assert _parse_retry_after(response) == 2
+
+
+def test_retry_delay_handles_decimal_headers_beyond_integer_limit() -> None:
+    huge = httpx.Response(429, headers={"Retry-After": "9" * 5000})
+    padded = httpx.Response(429, headers={"Retry-After": "0" * 5000 + "7"})
+    assert _parse_retry_after(huge) == MAX_RETRY_AFTER
+    assert _parse_retry_after(padded) == 7
+    assert _parse_raw_retry_after(padded) == 7

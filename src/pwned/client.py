@@ -112,8 +112,13 @@ def _parse_retry_after(resp: httpx.Response) -> int:
     raw = resp.headers.get("retry-after", "").strip(" \t")
     if re.fullmatch(r"-[0-9]+", raw):
         return 0
-    seconds = _parse_raw_retry_after(resp)
-    return 2 if seconds is None else min(seconds, MAX_RETRY_AFTER)
+    if not raw.isascii() or not raw.isdecimal():
+        return 2
+    # Bound conversion even when the header exceeds Python's integer digit limit.
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_RETRY_AFTER)):
+        return MAX_RETRY_AFTER
+    return min(int(digits), MAX_RETRY_AFTER)
 
 
 def _parse_raw_retry_after(resp: httpx.Response) -> int | None:
@@ -122,7 +127,7 @@ def _parse_raw_retry_after(resp: httpx.Response) -> int | None:
     if not raw.isascii() or not raw.isdecimal():
         return None
     try:
-        return int(raw)
+        return int(raw.lstrip("0") or "0")
     except ValueError:
         return None
 
