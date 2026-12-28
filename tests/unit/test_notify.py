@@ -844,3 +844,10 @@ def test_github_dedup_stops_on_repeated_full_page(httpx_mock: Any) -> None:
     with pytest.raises(HIBPError, match="repeated"):
         send_github_issue_notification(cfg, ["exposure"], title="Alert")
     assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("authority", ["example.test:bad", "example.test:65536", ":443", "[::1"])
+def test_webhook_rejects_malformed_authority_before_dispatch(authority: str) -> None:
+    with pytest.raises(ValueError, match="Invalid webhook URL"):
+        validate_webhook_url(f"https://{authority}/hook")
+    assert validate_webhook_url("https://[::1]:443/hook") == "https://[::1]:443/hook"

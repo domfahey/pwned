@@ -33,9 +33,15 @@ def validate_webhook_url(url: str, *, allow_insecure_http: bool = False) -> str:
     cleaned = url.strip()
     if not cleaned:
         raise ValueError("Webhook URL cannot be empty.")
-    parsed = urlparse(cleaned)
-    if not parsed.netloc:
-        raise ValueError(f"Invalid webhook URL: {url}")
+    try:
+        parsed = urlparse(cleaned)
+        # urllib validates the port lazily. HTTPX also checks the encoded host.
+        _ = parsed.port
+        host = httpx.URL(cleaned).host
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("Invalid webhook URL.") from None
+    if not parsed.hostname or not host:
+        raise ValueError("Invalid webhook URL.")
     scheme = parsed.scheme.lower()
     if scheme == "https":
         return cleaned
