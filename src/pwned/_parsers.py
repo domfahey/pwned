@@ -22,8 +22,15 @@ class _HTMLStripper(HTMLParser):
         return "".join(self._parts)
 
 
+def _bounded_decimal_reference(match: re.Match[str]) -> str:
+    # Avoid Python's integer digit limit. Unicode ends at U+10FFFF (seven digits).
+    digits = match[0].lstrip("0") or "0"
+    return digits if len(digits) <= 7 else "1114112"
+
+
 def strip_html(text: str) -> str:
     """Strip HTML tags and decode character references."""
+    text = re.sub(r"(?<=&#)[0-9]{8,}", _bounded_decimal_reference, text)
     stripper = _HTMLStripper()
     try:
         stripper.feed(text)

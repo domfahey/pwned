@@ -1352,3 +1352,12 @@ def test_csv_record_boundaries_round_trip() -> None:
         ["value"],
         *([cell] for cell in cells),
     ]
+
+
+@pytest.mark.parametrize(
+    ("digits", "expected"),
+    [("0" * 10000 + "65", "A"), ("9" * 10000, "�")],
+    ids=["leading-zeros", "out-of-range"],
+)
+def test_long_decimal_reference(digits: str, expected: str) -> None:
+    assert strip_html(f"<b>&#{digits};</b> &amp; &#66;") == f"{expected} & B"
