@@ -11,7 +11,7 @@ import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
@@ -1064,9 +1064,17 @@ def _normalize_email(username: str) -> str | None:
     return cleaned
 
 
-def _domain_candidates(domain: str) -> tuple[str, ...]:
-    parts = domain.split(".")
-    return tuple(".".join(parts[idx:]) for idx in range(len(parts) - 1))
+def _domain_candidates(domain: str, max_length: int) -> Iterator[str]:
+    """Yield most-specific suffixes first, skipping those longer than any catalog key."""
+    start = 0
+    if len(domain) > max_length:
+        boundary = domain.find(".", len(domain) - max_length - 1)
+        if boundary < 0:
+            return
+        start = boundary + 1
+    while (dot := domain.find(".", start)) >= 0:
+        yield domain[start:]
+        start = dot + 1
 
 
 def _index_breach_catalog(catalog: Sequence[Breach]) -> dict[str, list[str]]:
@@ -1087,6 +1095,7 @@ def _collect_breach_findings(
     rejected_emails: AbstractSet[str],
 ) -> _BreachCorrelation:
     catalog_index = _index_breach_catalog(catalog or [])
+    max_length = max(map(len, catalog_index), default=0)
     findings: list[BreachCorrelationFinding] = []
     correlated_indices: set[int] = set()
 
@@ -1096,7 +1105,7 @@ def _collect_breach_findings(
             normalized = extract_domain(raw_domain)
             if normalized is None:
                 continue
-            for candidate in _domain_candidates(normalized):
+            for candidate in _domain_candidates(normalized, max_length):
                 breach_names = catalog_index.get(candidate)
                 if breach_names is not None:
                     if candidate not in matched_domains:

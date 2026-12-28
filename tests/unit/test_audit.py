@@ -3899,3 +3899,19 @@ def test_deep_vault_json_is_an_export_error(tmp_path: Path, archive: bool) -> No
         path.write_text(malformed, encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid .*JSON"):
         (parse_1password_1pux if archive else parse_bitwarden_json)(path)
+
+
+def test_long_hostname_correlation_skips_impossible_suffixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = {"example.com": ["Example"], "auth.example.com": ["Portal"]}
+    index = MagicMock(wraps=catalog)
+    index.__iter__.return_value = iter(catalog)
+    monkeypatch.setattr("pwned.audit._index_breach_catalog", lambda _: index)
+    host = "a." * 2000 + "auth.example.com"
+    entry = AuditEntry(name="test", username="name", password="pw", domains=(host,))
+    client = MagicMock()
+    client.check_password.return_value = 0
+    summary = audit_entries([entry], client, check_breaches=True, breach_catalog=[])
+    assert [f.domain for f in summary.breach_findings or []] == ["auth.example.com"]
+    assert index.get.call_count == 1
