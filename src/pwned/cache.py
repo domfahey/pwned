@@ -124,6 +124,7 @@ class ResponseCache:
         removed = 0
         for path in self.cache_dir.glob("*.json"):
             if path.is_file():
-                path.unlink()
-                removed += 1
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+                    removed += 1
         return removed

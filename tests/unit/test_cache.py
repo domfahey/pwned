@@ -381,3 +381,24 @@ def test_unreadable_envelope_is_a_cache_miss(tmp_path: Path, bad_value: str) -> 
     assert cache.get("key") is None
     cache.set("key", "新".encode())
     assert cache.get("key") == "新".encode()
+
+
+def test_concurrent_clear_counts_only_own_deletions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = ResponseCache(tmp_path)
+    cache.set("one", b"1")
+    cache.set("two", b"2")
+    original = Path.unlink
+    raced = False
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        nonlocal raced
+        if not raced:
+            raced = True
+            original(path)  # A second clearer wins the first deletion.
+        original(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert cache.clear() == 1
+    assert cache.clear() == 0
