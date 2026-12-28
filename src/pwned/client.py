@@ -153,6 +153,8 @@ def _build_headers(api_key: str | None, user_agent: str) -> dict[str, str]:
 
 def _raise_for_error_response(resp: httpx.Response) -> None:
     """Raise the appropriate HIBPError subclass for an HTTP error response."""
+    if resp.status_code == 206:
+        raise HIBPError("HTTP 206: unexpected partial response")
     if resp.status_code == 400:
         detail = _extract_error_message(resp)
         msg = f"HTTP 400: {detail}" if detail else "HTTP 400"

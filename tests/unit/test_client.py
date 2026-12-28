@@ -1184,3 +1184,25 @@ def test_malformed_catalog_does_not_poison_cache(tmp_path: Path, httpx_mock: HTT
     httpx_mock.add_response(json={})
     httpx_mock.add_response(json=["Emails"])
     asyncio.run(check_async())
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_partial_json_response_is_not_a_complete_catalog(
+    httpx_mock: HTTPXMock, is_async: bool
+) -> None:
+    httpx_mock.add_response(
+        status_code=206, json=["Emails"], headers={"Content-Range": "items 0-0/2"}
+    )
+    cache = ResponseCache()
+
+    async def check() -> None:
+        async with AsyncHIBPClient(cache=cache) as client:
+            await client.get_data_classes()
+
+    with pytest.raises(HIBPError, match="HTTP 206"):
+        if is_async:
+            asyncio.run(check())
+        else:
+            with HIBPClient(cache=cache) as client:
+                client.get_data_classes()
+    assert cache.get("/dataclasses") is None
