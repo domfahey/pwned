@@ -1584,6 +1584,8 @@ def _redact_rejected_accounts(summary: AuditSummary, rejected: AbstractSet[str])
                 finding["name"] = pattern.sub("[redacted]", finding["name"])
                 if _normalize_email(finding["username"]) in rejected:
                     finding["username"] = "[redacted]"
+                else:
+                    finding["username"] = pattern.sub("[redacted]", finding["username"])
     for group in data.get("reused_groups", []):
         group["entries"] = [pattern.sub("[redacted]", label) for label in group["entries"]]
     return AuditSummary.model_validate(data)

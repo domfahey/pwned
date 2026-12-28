@@ -3682,6 +3682,33 @@ def test_rejected_lookup_redacts_only_whole_addresses(rejected: str, accepted: s
     ]
 
 
+@pytest.mark.parametrize(
+    "username",
+    ["rejected@example.test (legacy)", "rejected@example.test.", "old: rejected@example.test"],
+)
+def test_rejected_address_inside_a_longer_username_is_redacted(username: str) -> None:
+    def lookup(email: str, *, truncate: bool = True) -> list[Breach]:
+        if email == "rejected@example.test":
+            raise BadRequestError("Bad request")
+        return []
+
+    hibp = MagicMock(spec=HIBPClient)
+    hibp.get_account_breaches.side_effect = lookup
+    passwords = MagicMock(spec=PwnedPasswordsClient)
+    passwords.check_password.return_value = 7
+    entries = [
+        AuditEntry(name="Work", username="rejected@example.test", password="fixture"),
+        AuditEntry(name="Old", username=username, password="fixture"),
+    ]
+    summary = audit_entries(
+        entries, passwords, check_reuse=True, check_breaches=True, hibp_client=hibp
+    )
+    dumped = summary.model_dump_json()
+    assert "rejected@example.test" not in dumped
+    old = next(f for f in summary.findings if f.name == "Old")
+    assert old.username == username.replace("rejected@example.test", "[redacted]")
+
+
 @pytest.mark.parametrize("rejected", [set(), {"bob@example.com"}], ids=["accepted", "rejected"])
 def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: set[str]) -> None:
     entries = [
