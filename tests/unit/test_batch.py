@@ -1213,3 +1213,21 @@ def test_async_worker_count_is_bounded_and_order_is_stable() -> None:
         ]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_large_positive_batch_rpm_preserves_order(is_async: bool) -> None:
+    accounts = ["b@example.com", "a@example.com"]
+    rpm = 10**310
+    if is_async:
+        client = AsyncMock()
+        client.get_account_breaches.return_value = []
+        sleep = AsyncMock()
+        results = asyncio.run(async_batch_check_accounts(accounts, client, rpm=rpm, sleep=sleep))
+    else:
+        client = MagicMock()
+        client.get_account_breaches.return_value = []
+        sleep = MagicMock()
+        results = batch_check_accounts(accounts, client, rpm=rpm, sleep=sleep)
+    assert [item.account for item in results] == accounts
+    sleep.assert_called_once_with(6e-309)

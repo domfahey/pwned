@@ -165,7 +165,7 @@ def batch_check_accounts(
     """Check a sequence of accounts for breaches with optional RPM pacing."""
     total = len(accounts)
     effective_rpm = _resolve_rpm(client, rpm, auto_rpm=auto_rpm, total=total)
-    delay = 60.0 / effective_rpm if effective_rpm is not None else 0.0
+    delay = 60 / effective_rpm if effective_rpm is not None else 0.0
     results: list[AccountBatchItem] = []
     for idx, account in enumerate(accounts, start=1):
         if idx > 1 and delay > 0.0:
@@ -238,7 +238,7 @@ async def async_batch_check_accounts(
     """Check a sequence of accounts asynchronously with optional RPM pacing."""
     total = len(accounts)
     effective_rpm = await _async_resolve_rpm(client, rpm, auto_rpm=auto_rpm, total=total)
-    delay = 60.0 / effective_rpm if effective_rpm is not None else 0.0
+    delay = 60 / effective_rpm if effective_rpm is not None else 0.0
     results: list[AccountBatchItem] = []
     for idx, account in enumerate(accounts, start=1):
         if idx > 1 and delay > 0.0:
