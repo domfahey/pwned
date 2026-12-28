@@ -109,22 +109,22 @@ def _extract_error_message(resp: httpx.Response) -> str | None:
 
 def _parse_retry_after(resp: httpx.Response) -> int:
     """Parse and clamp Retry-After seconds to 0..MAX_RETRY_AFTER, defaulting to 2."""
-    try:
-        return max(0, min(int(resp.headers.get("retry-after", "2")), MAX_RETRY_AFTER))
-    except ValueError:
-        return 2
+    raw = resp.headers.get("retry-after", "").strip(" \t")
+    if re.fullmatch(r"-[0-9]+", raw):
+        return 0
+    seconds = _parse_raw_retry_after(resp)
+    return 2 if seconds is None else min(seconds, MAX_RETRY_AFTER)
 
 
 def _parse_raw_retry_after(resp: httpx.Response) -> int | None:
     """Return parsed non-negative Retry-After seconds if present and valid, else None."""
-    raw = resp.headers.get("retry-after")
-    if raw is None:
+    raw = resp.headers.get("retry-after", "").strip(" \t")
+    if not raw.isascii() or not raw.isdecimal():
         return None
     try:
-        value = int(raw)
+        return int(raw)
     except ValueError:
         return None
-    return value if value >= 0 else None
 
 
 def _validate_retry_jitter(retry_jitter: float) -> float:

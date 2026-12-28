@@ -1206,3 +1206,11 @@ def test_partial_json_response_is_not_a_complete_catalog(
             with HIBPClient(cache=cache) as client:
                 client.get_data_classes()
     assert cache.get("/dataclasses") is None
+
+
+@pytest.mark.parametrize("raw", ["1_0", "+42", "１２", "-0"])
+def test_invalid_retry_seconds_are_not_reported_as_valid(raw: str) -> None:
+    response = httpx.Response(429, headers={"Retry-After": raw.encode()})
+    assert _parse_raw_retry_after(response) is None
+    if raw != "-0":
+        assert _parse_retry_after(response) == 2
