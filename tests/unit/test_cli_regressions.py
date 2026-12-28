@@ -342,6 +342,31 @@ def test_catalog_failure_warns_without_losing_results(
     assert "warning" in result.stderr.lower()
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_rejected_only_audit_notifies_and_honors_fail_flag(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, fail: bool
+) -> None:
+    Path("data.csv").write_text("name,username,password\nDemo,rejected@example.test,fixture\n")
+    Path("dump").write_text("A" * 40 + ":7\n")
+    httpx_mock.add_response(method="GET", status_code=400)
+    httpx_mock.add_response(method="POST", is_optional=True)
+    args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
+    if fail:
+        args.append("--fail-if-pwned")
+    result = cli_runner.invoke(
+        cli, [*args, "--json", "--notify-webhook", "https://hooks.example.test/events"]
+    )
+    assert result.exit_code == (8 if fail else 0), result.exception
+    summary = json.loads(result.stdout)
+    assert summary["breach_correlated_entries"] == 0
+    assert summary["rejected_accounts"] == 1
+    assert "HTTP 400" in result.stderr
+    assert "rejected@example.test" not in result.output
+    [post] = httpx_mock.get_requests(method="POST")
+    assert b"HTTP 400" in post.content
+    assert b"rejected@example.test" not in post.content
+
+
 def test_rejected_audit_account_stays_out_of_notification(
     cli_runner: CliRunner, httpx_mock: HTTPXMock
 ) -> None:
@@ -350,7 +375,7 @@ def test_rejected_audit_account_stays_out_of_notification(
         "Rejected,rejected@example.test,fixture\n"
         "Exposed,help@example.test,fixture\n"
     )
-    Path("dump").write_text("A" * 40 + ":7\n")
+    Path("dump").write_text(hashlib.sha1(b"fixture").hexdigest().upper() + ":7\n")
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
@@ -362,16 +387,18 @@ def test_rejected_audit_account_stays_out_of_notification(
     httpx_mock.add_callback(respond, is_reusable=True)
     args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
     result = cli_runner.invoke(
-        cli, [*args, "--json", "--notify-webhook", "https://hooks.example.test/events"]
+        cli,
+        [*args, "--check-reuse", "--json", "--notify-webhook", "https://hooks.example.test/events"],
     )
     assert result.exit_code == 0, result.exception
+    assert json.loads(result.stdout)["compromised_entries"] == 2
     [post] = httpx_mock.get_requests(method="POST")
     payload = post.content.decode()
     assert "help@example.test" in payload
     assert "incomplete" in payload
     assert "rejected@example.test" not in payload
     assert "for 1 vault account(s)" in result.stderr
-    assert "rejected@example.test" not in result.stderr
+    assert "rejected@example.test" not in result.output
 
 
 def test_invalid_csv_is_file_error(cli_runner: CliRunner) -> None:

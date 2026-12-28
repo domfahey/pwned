@@ -584,7 +584,7 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
     "--fail-if-found",
     "fail_if_pwned",
     is_flag=True,
-    help="Exit with code 8 if compromised, banned-wordlist, AD hygiene, or breach findings exist.",
+    help="Exit 8 for compromised, wordlist, AD or breach findings, or rejected account lookups.",
 )
 @click.pass_context
 @handle_errors
@@ -739,6 +739,7 @@ def audit(
         or summary.wordlist_matches > 0
         or bool(summary.ad_findings)
         or summary.breach_correlated_entries > 0
+        or summary.rejected_accounts > 0
     ):
         sys.exit(int(ExitCode.FINDINGS))
 

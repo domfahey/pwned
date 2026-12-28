@@ -7,6 +7,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
@@ -15,7 +16,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import urlparse
 
 from pydantic import Field
@@ -145,6 +146,7 @@ class AuditSummary(_HIBPBase):
     breach_findings: list[BreachCorrelationFinding] = Field(default_factory=list)
     breach_correlated_entries: NonNegativeInt = 0
     catalog_warning: str | None = None
+    rejected_accounts: NonNegativeInt = 0
 
 
 def extract_domain(raw_url: str) -> str | None:
@@ -1014,7 +1016,13 @@ def load_export(
 
 
 _CheckKey = tuple[bool, Literal["sha1", "ntlm"] | None, str]
-_BreachCorrelation = tuple[list[BreachCorrelationFinding], int, str | None]
+
+
+class _BreachCorrelation(NamedTuple):
+    findings: list[BreachCorrelationFinding]
+    correlated_entries: int
+    warning: str | None
+    rejected_emails: AbstractSet[str]
 
 
 class _OptionalSummaryFields(TypedDict, total=False):
@@ -1144,7 +1152,9 @@ def _collect_breach_findings(
             f"HIBP rejected lookups (HTTP 400) for {len(rejected_emails)} vault account(s). "
             "Account correlations are incomplete."
         )
-    return findings, len(correlated_indices), " ".join(warnings) or None
+    return _BreachCorrelation(
+        findings, len(correlated_indices), " ".join(warnings) or None, rejected_emails
+    )
 
 
 def _correlate_breaches_sync(
@@ -1543,19 +1553,36 @@ def _build_audit_summary(
         extra["wordlist_findings"] = wordlist_findings
 
     if breach_correlation is not None:
-        breach_findings, breach_correlated_entries, warning = breach_correlation
-        if warning:
-            extra["catalog_warning"] = warning
-        extra["breach_findings"] = breach_findings
-        extra["breach_correlated_entries"] = breach_correlated_entries
+        if breach_correlation.warning:
+            extra["catalog_warning"] = breach_correlation.warning
+        extra["breach_findings"] = breach_correlation.findings
+        extra["breach_correlated_entries"] = breach_correlation.correlated_entries
 
-    return AuditSummary(
+    summary = AuditSummary(
         total_entries=len(entries),
         unique_passwords=len(counts),
         compromised_entries=len(findings),
         findings=findings,
         **extra,
     )
+    if breach_correlation and breach_correlation.rejected_emails:
+        return _redact_rejected_accounts(summary, breach_correlation.rejected_emails)
+    return summary
+
+
+def _redact_rejected_accounts(summary: AuditSummary, rejected: AbstractSet[str]) -> AuditSummary:
+    # Redact after scoring so username-dependent checks still use the original credentials.
+    pattern = re.compile("|".join(map(re.escape, sorted(rejected, key=len, reverse=True))), re.I)
+    data = summary.model_dump(exclude_unset=True)
+    data["rejected_accounts"] = len(rejected)
+    for key, findings in data.items():
+        if key.endswith("findings"):
+            for finding in findings:
+                for field_name in ("name", "username"):
+                    finding[field_name] = pattern.sub("[redacted]", finding[field_name])
+    for group in data.get("reused_groups", []):
+        group["entries"] = [pattern.sub("[redacted]", label) for label in group["entries"]]
+    return AuditSummary.model_validate(data)
 
 
 def audit_entries(

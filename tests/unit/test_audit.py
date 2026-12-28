@@ -3701,6 +3701,7 @@ def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: se
         (source, name) for source in ("account_breach", "stealer_log") for name in names
     ]
     assert sync_summary.breach_correlated_entries == len(names)
+    assert sync_summary.rejected_accounts == len(rejected)
     if rejected:
         # The warning is sent to notification webhooks, so it must not name vault accounts.
         assert sync_summary.catalog_warning == (

@@ -91,6 +91,7 @@ def has_exposures(data: Any) -> bool:
                 or bool(serialized.get("ad_findings"))
                 or bool(serialized.get("wordlist_findings"))
                 or bool(serialized.get("breach_findings"))
+                or bool(serialized.get("rejected_accounts"))
             )
         if "new_exposures" in serialized:
             return int(serialized["new_exposures"]) > 0
