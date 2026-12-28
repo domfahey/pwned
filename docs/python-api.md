@@ -158,24 +158,33 @@ with (
 ## Framework Password Validators (Pydantic / FastAPI / Django)
 
 ```python
-from typing import Annotated
-from pydantic import AfterValidator, BaseModel
+from pydantic import BaseModel
 from pwned import (
+    SafePassword,
     async_validate_password_not_pwned,
-    make_password_validator,
+    make_safe_password,
     validate_password_not_pwned,
 )
 
-# Pydantic v2 / FastAPI request model
-SafePassword = Annotated[str, AfterValidator(make_password_validator(threshold=1, pad=True))]
-
+# Pydantic v2 / FastAPI request model. The field is a SecretStr; validation
+# errors omit the submitted password from the message, errors(), and 422 bodies.
 class SignupRequest(BaseModel):
     email: str
     password: SafePassword
 
+# Optional: customize the breach threshold or inject a client.
+StrictPassword = make_safe_password(threshold=1, pad=True)
+
+class StrictSignupRequest(BaseModel):
+    email: str
+    password: StrictPassword
+
 # Direct sync or async validation (raises ValueError if breached)
 validate_password_not_pwned("my-candidate-password", threshold=1)
 # await async_validate_password_not_pwned("my-candidate-password", threshold=1)
+
+# Read the accepted password with get_secret_value()
+# SignupRequest(email="a@example.com", password="...").password.get_secret_value()
 ```
 
 For Django forms or `AUTH_PASSWORD_VALIDATORS`, wrap `validate_password_not_pwned(password)` and re-raise `ValueError` as `django.core.exceptions.ValidationError`. See [Have I Been Pwned's NIST SP 800-63B guidance](https://haveibeenpwned.com/NIST) for compromised-password screening compliance details.

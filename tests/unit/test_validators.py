@@ -7,14 +7,16 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from pydantic import AfterValidator, BaseModel, ValidationError
+from pydantic import AfterValidator, BaseModel, SecretStr, ValidationError, create_model
 from pytest_httpx import HTTPXMock
 
 from pwned.client import HIBPError
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 from pwned.validators import (
+    SafePassword,
     async_validate_password_not_pwned,
     make_password_validator,
+    make_safe_password,
     validate_password_not_pwned,
 )
 
@@ -318,3 +320,117 @@ class TestMakePasswordValidator:
 
         with pytest.raises(HIBPError, match="network down"):
             FailClosedModel(password="offline-fail")
+
+
+def _assert_password_hidden(exc: ValidationError, plaintext: str) -> None:
+    assert plaintext not in str(exc)
+    assert plaintext not in str(exc.errors())
+    assert plaintext not in str(exc.errors(include_input=True))
+    assert plaintext not in exc.json()
+
+
+def _signup_model(password_type: type[SafePassword]) -> type[BaseModel]:
+    return create_model("SignupModel", password=(password_type, ...))
+
+
+def _model_password(model: BaseModel) -> SecretStr:
+    password = model.model_dump()["password"]
+    assert isinstance(password, SecretStr)
+    return password
+
+
+class TestSafePassword:
+    @pytest.mark.parametrize("bad_threshold", [0, -1])
+    def test_make_safe_password_validates_threshold_eagerly(self, bad_threshold: int) -> None:
+        with pytest.raises(ValueError, match="threshold"):
+            make_safe_password(threshold=bad_threshold)
+
+    def test_clean_password_returns_secret_str(self) -> None:
+        checker = _FakeChecker(count=0)
+        model_cls = _signup_model(make_safe_password(client=checker))
+        model = model_cls.model_validate({"password": "correct-horse-battery"})
+        password = _model_password(model)
+        assert password.get_secret_value() == "correct-horse-battery"
+        assert "correct-horse-battery" not in repr(model)
+        assert "correct-horse-battery" not in model.model_dump_json()
+        assert checker.calls == [("correct-horse-battery", False, True)]
+
+    def test_accepts_secret_str_input(self) -> None:
+        checker = _FakeChecker(count=0)
+        model_cls = _signup_model(make_safe_password(client=checker))
+        model = model_cls.model_validate({"password": SecretStr("correct-horse-battery")})
+        assert _model_password(model).get_secret_value() == "correct-horse-battery"
+
+    def test_clean_password_that_looks_redacted_is_accepted(self) -> None:
+        checker = _FakeChecker(count=0)
+        model_cls = _signup_model(make_safe_password(client=checker))
+        model = model_cls.model_validate({"password": "**********"})
+        assert _model_password(model).get_secret_value() == "**********"
+
+    def test_pwned_password_is_omitted_from_validation_errors(self) -> None:
+        plaintext = "unique-pwned-password-xyz"
+        checker = _FakeChecker(count=1500)
+        model_cls = _signup_model(
+            make_safe_password(threshold=2, ntlm=True, pad=False, client=checker)
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            model_cls.model_validate({"password": plaintext})
+        _assert_password_hidden(exc_info.value, plaintext)
+        assert "Password has appeared 1,500 times in data breaches." in str(exc_info.value)
+        assert checker.calls == [(plaintext, True, False)]
+
+    def test_pwned_secret_str_input_is_omitted_from_validation_errors(self) -> None:
+        plaintext = "unique-pwned-password-xyz"
+        checker = _FakeChecker(count=3)
+        model_cls = _signup_model(make_safe_password(client=checker))
+        with pytest.raises(ValidationError) as exc_info:
+            model_cls.model_validate({"password": SecretStr(plaintext)})
+        _assert_password_hidden(exc_info.value, plaintext)
+
+    def test_json_body_pwned_password_is_omitted_from_validation_errors(self) -> None:
+        plaintext = "unique-pwned-password-xyz"
+        checker = _FakeChecker(count=9)
+        model_cls = _signup_model(make_safe_password(client=checker))
+        with pytest.raises(ValidationError) as exc_info:
+            model_cls.model_validate_json(f'{{"password":"{plaintext}"}}')
+        _assert_password_hidden(exc_info.value, plaintext)
+
+    def test_fail_open_accepts_password_when_lookup_fails(self) -> None:
+        checker = _FakeChecker(error=HIBPError("network down"))
+        model_cls = _signup_model(make_safe_password(fail_open=True, client=checker))
+        model = model_cls.model_validate({"password": "offline-ok"})
+        assert _model_password(model).get_secret_value() == "offline-ok"
+
+    def test_fail_closed_reraises_lookup_errors(self) -> None:
+        checker = _FakeChecker(error=HIBPError("network down"))
+        model_cls = _signup_model(make_safe_password(fail_open=False, client=checker))
+        with pytest.raises(HIBPError, match="network down"):
+            model_cls.model_validate({"password": "offline-fail"})
+
+    def test_json_schema_marks_password_write_only(self) -> None:
+        model_cls = _signup_model(SafePassword)
+        schema = model_cls.model_json_schema()
+        assert schema["properties"]["password"]["format"] == "password"
+        assert schema["properties"]["password"]["writeOnly"] is True
+
+    def test_default_type_uses_range_lookup(self, httpx_mock: HTTPXMock) -> None:
+        clean = "clean-safe-password"
+        pwned = "unique-pwned-password-xyz"
+        clean_prefix, _ = _sha1_parts(clean)
+        pwned_prefix, pwned_suffix = _sha1_parts(pwned)
+        httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{clean_prefix}", text="")
+        httpx_mock.add_response(
+            url=f"{PWNED_PW_BASE}/range/{pwned_prefix}",
+            text=f"{pwned_suffix}:4\r\n",
+        )
+
+        class SignupForm(BaseModel):
+            password: SafePassword
+
+        model = SignupForm.model_validate({"password": clean})
+        assert model.password.get_secret_value() == clean
+
+        with pytest.raises(ValidationError) as exc_info:
+            SignupForm.model_validate({"password": pwned})
+        _assert_password_hidden(exc_info.value, pwned)
+        assert "Password has appeared 4 times in data breaches." in str(exc_info.value)

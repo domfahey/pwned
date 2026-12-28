@@ -169,8 +169,10 @@ from pwned.strength import (
     evaluate_password_strength,
 )
 from pwned.validators import (
+    SafePassword,
     async_validate_password_not_pwned,
     make_password_validator,
+    make_safe_password,
     validate_password_not_pwned,
 )
 
@@ -259,6 +261,7 @@ __all__ = [
     "RateLimitError",
     "ResponseCache",
     "ReuseGroup",
+    "SafePassword",
     "SearchResult",
     "ServerBackendKind",
     "ServerHealth",
@@ -313,6 +316,7 @@ __all__ = [
     "load_monitor_config",
     "load_settings",
     "make_password_validator",
+    "make_safe_password",
     "parse_1password_cli",
     "parse_bitwarden_cli",
     "parse_dashlane_csv",
