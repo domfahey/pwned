@@ -587,9 +587,13 @@ def _compute_bloom_params(expected_items: int, false_positive_rate: float) -> tu
         raise ValueError("false_positive_rate must be strictly between 0 and 1")
     if expected_items < 0:
         raise ValueError("expected_items must be non-negative")
+    if expected_items >= 1 << 64:
+        raise ValueError("expected_items exceeds the 64-bit Bloom item count")
     effective_n = max(1, expected_items)
     raw_bits = math.ceil(-(effective_n * math.log(false_positive_rate)) / (math.log(2.0) ** 2))
     bit_count = ((max(64, raw_bits) + 7) // 8) * 8
+    if bit_count >= 1 << 64:
+        raise ValueError("Bloom filter exceeds the 64-bit bit count in its header")
     num_hashes = max(1, min(32, round((bit_count / effective_n) * math.log(2.0))))
     return bit_count, num_hashes
 

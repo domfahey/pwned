@@ -878,3 +878,9 @@ def test_binary_readers_reject_expanding_unicode(tmp_path: Path) -> None:
                 reader.lookup_hash("ﬀ" + "f" * 38)
         with pytest.raises(ValueError):
             index.get_range("ﬀfff")
+
+
+@pytest.mark.parametrize("expected", [2**61, 10**400])
+def test_bloom_size_must_fit_header_before_allocation(expected: int) -> None:
+    with pytest.raises(ValueError, match="64-bit"):
+        _compute_bloom_params(expected, 0.01)
