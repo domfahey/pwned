@@ -2798,3 +2798,21 @@ def test_domain_null_breaches_fails_closed(tmp_path: Path) -> None:
             MonitorConfig(baseline_dir=tmp_path, domains=[target]), client, save_baselines=True
         )
     assert json.loads(path.read_text()) == {"breaches": None}
+
+
+def test_domain_breach_only_preserves_unused_damaged_logs(tmp_path: Path) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, {"breaches": {}, "stealer_logs": "damaged"})
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target])
+    assert run_monitor(config, client, save_baselines=True).new_exposures == 1
+    assert json.loads(path.read_text())["stealer_logs"] == "damaged"
+    config = MonitorConfig(
+        baseline_dir=tmp_path,
+        domains=[MonitorDomainTarget(domain=target.domain, include_stealer_logs=True)],
+    )
+    client.get_stealer_logs_by_email_domain.return_value = {}
+    with pytest.raises(BaselineError, match=path.name):
+        run_monitor(config, client)

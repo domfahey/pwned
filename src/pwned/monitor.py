@@ -856,7 +856,7 @@ def _check_domain_target(
             pending[path] = version, snapshot
         if previous is not None:
             prev_breaches = previous.get("breaches", {})
-            prev_logs = previous.get("stealer_logs")
+            prev_logs = previous.get("stealer_logs") if target.include_stealer_logs else None
             with baseline_file_errors(path):
                 new_aliases = diff_domain_breaches(domain_breaches, prev_breaches)
                 new_stealer_logs = diff_domain_breaches(
