@@ -2838,3 +2838,11 @@ def test_repeated_precheck_keeps_first_domain_version(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="baseline changed"):
         run_monitor(config, client, save_baselines=True)
     assert json.loads(path.read_text()) == replacement
+
+
+@pytest.mark.parametrize("since", ["2025-02-29", "not-a-date", ""])
+def test_invalid_since_is_reported_during_config_loading(tmp_path: Path, since: str) -> None:
+    path = tmp_path / "dates.toml"
+    path.write_text(f'[[accounts]]\nemail = "alice@example.com"\nsince = "{since}"\n')
+    with pytest.raises(ValueError, match=r"dates\.toml.*accounts\.0\.since"):
+        load_monitor_config(path)

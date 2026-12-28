@@ -11,7 +11,7 @@ import tomllib
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
@@ -107,6 +107,16 @@ class MonitorAccountTarget(_HIBPBase):
             or self.verified_only
             or self.exclude_retired
         )
+
+    @field_validator("since")
+    @classmethod
+    def _validate_since(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                raise ValueError("Expected an ISO date such as 2025-01-31.") from None
+        return value
 
     @field_validator("email")
     @classmethod
