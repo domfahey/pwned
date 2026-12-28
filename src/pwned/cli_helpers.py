@@ -182,7 +182,7 @@ def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
     if path.exists() and not force:
         raise FileOrStoreError(f"Output file already exists: {path} (use --force to overwrite)")
     payload = f"{content}\n" if content and not content.endswith("\n") else content
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".pwned-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)

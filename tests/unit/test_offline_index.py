@@ -861,7 +861,7 @@ def test_index_publication_preserves_concurrent_output(
     with pytest.raises(FileExistsError):
         build(source, output)
     assert output.read_bytes() == b"other writer"
-    assert not list(tmp_path.glob(".index.*.tmp"))
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_binary_readers_reject_expanding_unicode(tmp_path: Path) -> None:
@@ -884,3 +884,12 @@ def test_binary_readers_reject_expanding_unicode(tmp_path: Path) -> None:
 def test_bloom_size_must_fit_header_before_allocation(expected: int) -> None:
     with pytest.raises(ValueError, match="64-bit"):
         _compute_bloom_params(expected, 0.01)
+
+
+def test_index_long_destination_name(tmp_path: Path) -> None:
+    from pwned.offline_index import _atomic_open_binary
+
+    target = tmp_path / ("a" * 250)
+    with _atomic_open_binary(target, overwrite=False) as handle:
+        handle.write(b"index")
+    assert target.read_bytes() == b"index"

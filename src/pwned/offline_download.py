@@ -118,7 +118,7 @@ def _atomic_open(
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent,
-        prefix=f".{target.name}.",
+        prefix=".pwned-",
         suffix=".tmp",
     )
     tmp_path = Path(tmp_name)
@@ -595,7 +595,7 @@ async def download_offline_db(
     """Download an offline HIBP Pwned Passwords dump compatible with ``OfflinePasswordsClient``.
 
     In single-file mode (``directory=False``), downloads 5-character hash range shards into a
-    resumable work directory (``.<output_path.name>.part``) and merges them in ascending
+    resumable work directory (normally ``.<output_path.name>.part``) and merges them in ascending
     lexicographical order into ``output_path`` using an atomic file replacement.
 
     In directory mode (``directory=True``), writes flat ``00000.txt``..``FFFFF.txt`` range files
@@ -720,6 +720,15 @@ async def _download_offline_db(
     fingerprints = _inspect_refresh_ranges(output_path, prefixes, ntlm=ntlm) if refresh else None
     started = time.monotonic()
     work_dir = output_path.parent / f".{output_path.name}.part"
+    if not directory and len(os.fsencode(work_dir.name)) > 255:
+        # Preserve existing multibyte staging names on filesystems that accept them.
+        try:
+            work_dir.stat()
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENAMETOOLONG):
+                raise
+            digest = hashlib.sha256(os.fsencode(output_path.name)).hexdigest()
+            work_dir = output_path.parent / f".pwned-part-{digest}"
     if not directory and work_dir.exists():
         if not resume or force:
             shutil.rmtree(work_dir)

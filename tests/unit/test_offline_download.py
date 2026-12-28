@@ -3297,3 +3297,11 @@ def test_single_file_fallback_respects_publication_lock(tmp_path: Path) -> None:
         offline_download_module._publish_new_shard(source, target, locked=False)
     assert not target.exists()
     assert source.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("length", [245, 250])
+def test_dump_long_destination_name(tmp_path: Path, httpx_mock: HTTPXMock, length: int) -> None:
+    target = tmp_path / ("a" * length)
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+    asyncio.run(download_offline_db(target, end_prefix=1))
+    assert target.read_text().strip() == "00000" + "A" * 35 + ":7"

@@ -222,7 +222,7 @@ def _atomic_open_binary(target: Path, *, overwrite: bool) -> Iterator[BinaryIO]:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent,
-        prefix=f".{target.name}.",
+        prefix=".pwned-",
         suffix=".tmp",
     )
     tmp_path = Path(tmp_name)

@@ -661,3 +661,9 @@ def test_concurrent_output_is_preserved(tmp_path: Path, monkeypatch: pytest.Monk
         write_output_file(target, "my report")
     assert target.read_text() == "other writer"
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_report_long_destination_name(tmp_path: Path) -> None:
+    target = tmp_path / ("a" * 250)
+    write_output_file(target, "空")
+    assert target.read_text(encoding="utf-8") == "空\n"
