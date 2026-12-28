@@ -3836,7 +3836,8 @@ def test_failed_vault_lookup_drains_siblings(correlation: bool) -> None:
                 raise RuntimeError("lookup failed")
             started.set()
             try:
-                await asyncio.Event().wait()
+                await asyncio.Future[None]()
+                pytest.fail("Blocked lookup unexpectedly resumed")
             finally:
                 stopped.set()
 
