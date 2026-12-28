@@ -767,6 +767,8 @@ def _check_domain_target(
                 [],
             )
         if pending is not None and path is not None:
+            if path in pending:
+                version = pending[path][0]
             pending[path] = (
                 version,
                 {

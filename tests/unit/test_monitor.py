@@ -2816,3 +2816,25 @@ def test_domain_breach_only_preserves_unused_damaged_logs(tmp_path: Path) -> Non
     client.get_stealer_logs_by_email_domain.return_value = {}
     with pytest.raises(BaselineError, match=path.name):
         run_monitor(config, client)
+
+
+def test_repeated_precheck_keeps_first_domain_version(tmp_path: Path) -> None:
+    target = MonitorDomainTarget(domain="example.com", include_stealer_logs=True)
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    client = Mock(spec=HIBPClient)
+    client.get_latest_breach.return_value = Breach(Name="Latest")
+    client.get_domain_breaches.return_value = {}
+    client.get_stealer_logs_by_email_domain.return_value = {}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target, target], smart_precheck=True)
+    run_monitor(config, client, save_baselines=True)
+    replacement = {**json.loads(path.read_text()), "stealer_logs": {"ops": ["new"]}}
+
+    def replace_once(domain: str) -> dict[str, list[str]]:
+        client.get_stealer_logs_by_email_domain.side_effect = None
+        save_baseline(path, replacement)
+        return {}
+
+    client.get_stealer_logs_by_email_domain.side_effect = replace_once
+    with pytest.raises(OSError, match="baseline changed"):
+        run_monitor(config, client, save_baselines=True)
+    assert json.loads(path.read_text()) == replacement
