@@ -613,3 +613,13 @@ def test_invalid_batch_encoding(command: str, cli_runner: CliRunner, tmp_path: P
     assert result.exit_code == 7
     assert "UTF-8" in result.stderr and path.name in result.stderr
     assert "sensitive-input" not in result.output
+
+
+@pytest.mark.parametrize("suffix", ["a" * 33, "a" * 35, "ﬀ" + "a" * 32, "g" * 34])
+def test_account_range_malformed_suffix_is_not_clean(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, suffix: str
+) -> None:
+    httpx_mock.add_response(json=[{"hashSuffix": suffix, "websites": ["Demo"]}])
+    result = cli_runner.invoke(cli, ["account-range", EMAIL, "--fail-if-pwned"])
+    assert result.exit_code == 1
+    assert "schema" in result.stderr
