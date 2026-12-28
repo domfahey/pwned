@@ -150,8 +150,9 @@ def _publish_new_shard(source: Path, destination: Path, *, locked: bool = True) 
         if locked:
             _rename_without_replacement(source, destination)
         elif not try_exclusive_rename(source, destination):
-            # Single-file downloads hold no lock for a check-then-rename fallback.
-            raise
+            # Single-file downloads need a lock only for the non-atomic fallback.
+            with _lock_directory_name(destination):
+                _rename_if_absent(source, destination)
     else:
         source.unlink()
 

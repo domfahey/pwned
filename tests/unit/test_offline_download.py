@@ -3252,3 +3252,48 @@ def test_single_file_no_overwrite_at_publication(tmp_path: Path, httpx_mock: HTT
             )
         )
     assert target.read_bytes() == b"other writer"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows rename already refuses replacement")
+@pytest.mark.parametrize("competing_writer", [False, True])
+def test_single_file_locked_rename_fallback(
+    tmp_path: Path, httpx_mock: HTTPXMock, competing_writer: bool
+) -> None:
+    target = tmp_path / "dump"
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+
+    def on_progress(done: int, total: int) -> None:
+        if competing_writer:
+            target.write_bytes(b"other writer")
+
+    with (
+        patch("os.link", side_effect=PermissionError(errno.EPERM, "unsupported")),
+        patch.object(offline_download_module, "try_exclusive_rename", return_value=False),
+    ):
+        download = download_offline_db(
+            target, end_prefix=1, overwrite=False, on_progress=on_progress
+        )
+        if competing_writer:
+            with pytest.raises(FileExistsError):
+                asyncio.run(download)
+            assert target.read_bytes() == b"other writer"
+        else:
+            asyncio.run(download)
+            assert target.read_bytes() == b"00000" + b"A" * 35 + b":7\r\n"
+    assert not offline_download_module._directory_marker(target).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows rename already refuses replacement")
+def test_single_file_fallback_respects_publication_lock(tmp_path: Path) -> None:
+    target = tmp_path / "dump"
+    source = tmp_path / "staged"
+    source.write_bytes(b"new")
+    with (
+        offline_download_module._lock_directory_name(target),
+        patch("os.link", side_effect=OSError(errno.ENOTSUP, "unsupported")),
+        patch.object(offline_download_module, "try_exclusive_rename", return_value=False),
+        pytest.raises(OSError, match="Another offline download"),
+    ):
+        offline_download_module._publish_new_shard(source, target, locked=False)
+    assert not target.exists()
+    assert source.read_bytes() == b"new"
