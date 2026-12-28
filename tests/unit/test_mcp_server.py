@@ -919,3 +919,13 @@ def test_serve_stdio_streams_and_default_stdio(monkeypatch: pytest.MonkeyPatch) 
         "id": 5,
         "result": {},
     }
+
+
+@pytest.mark.parametrize("bad", ["[" * 50_000, "9" * 5000])
+def test_stdio_recovers_from_json_decoder_limits(bad: str) -> None:
+    ping = '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+    output = io.StringIO()
+    serve_stdio(MCPServer(), in_stream=io.StringIO(bad + "\n" + ping), out_stream=output)
+    error, reply = map(json.loads, output.getvalue().splitlines())
+    assert error["error"]["code"] == -32700
+    assert reply == {"jsonrpc": "2.0", "id": 1, "result": {}}

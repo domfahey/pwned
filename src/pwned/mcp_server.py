@@ -537,7 +537,7 @@ def serve_stdio(
             continue
         try:
             message = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             response: dict[str, Any] | None = _error_response(None, -32700, f"Parse error: {exc}")
         else:
             response = server.handle_message(message)
