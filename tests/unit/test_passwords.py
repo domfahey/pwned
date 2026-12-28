@@ -955,3 +955,24 @@ def test_cache_round_trips_decoded_range(httpx_mock: HTTPXMock, is_async: bool) 
         with PwnedPasswordsClient(cache=cache) as client:
             for _ in range(2):
                 assert client.check_hash(SHA1_PASSWORD) == 3861493
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("status", [204, 206])
+def test_incomplete_range_cannot_establish_absence(
+    httpx_mock: HTTPXMock, is_async: bool, status: int
+) -> None:
+    httpx_mock.add_response(status_code=status, text="" if status == 204 else "A" * 35 + ":2\n")
+    cache = ResponseCache()
+
+    async def check() -> None:
+        async with AsyncPwnedPasswordsClient(cache=cache) as client:
+            await client.check_hash(SHA1_PASSWORD)
+
+    with pytest.raises(HIBPError, match=f"HTTP {status}"):
+        if is_async:
+            asyncio.run(check())
+        else:
+            with PwnedPasswordsClient(cache=cache) as client:
+                client.check_hash(SHA1_PASSWORD)
+    assert cache.get(f"pwnedpasswords:/range/{PREFIX}?mode=sha1") is None

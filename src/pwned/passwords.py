@@ -156,6 +156,8 @@ class PwnedPasswordsClient:
             raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
+        if resp.status_code != 200:
+            raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
             self._cache.set(cache_key, resp.text.encode("utf-8"))
@@ -273,6 +275,8 @@ class AsyncPwnedPasswordsClient:
             raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
+        if resp.status_code != 200:
+            raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
             self._cache.set(cache_key, resp.text.encode("utf-8"))
