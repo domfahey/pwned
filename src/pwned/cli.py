@@ -36,6 +36,7 @@ from pwned.cli_helpers import (
     emit_text,
     get_cache,
     get_output_format,
+    read_stdin_line,
     render_output,
     require_api_key,
 )
@@ -189,7 +190,7 @@ def _read_batch_file(path: Path, **options: bool) -> list[str]:
 
 def _stdin_lines() -> Iterator[str]:
     """Yield stdin lines, dropping the UTF-8 BOM that may start the stream."""
-    for index, line in enumerate(sys.stdin):
+    for index, line in enumerate(iter(read_stdin_line, "")):
         yield line.removeprefix("\ufeff") if index == 0 else line
 
 

@@ -51,6 +51,17 @@ class FileOrStoreError(click.ClickException):
     exit_code = int(ExitCode.FILE_OR_STORE_ERROR)
 
 
+def read_stdin_line() -> str:
+    try:
+        line = sys.stdin.readline()
+        # A shell pipe can pass undecodable bytes through as surrogate escapes.
+        if not line.isascii():
+            line.encode("utf-8")
+        return line
+    except UnicodeError:
+        raise FileOrStoreError("Invalid text encoding on stdin.") from None
+
+
 def _check_error_code(error: HIBPError) -> ExitCode:
     if isinstance(error, BadRequestError):
         return ExitCode.INVALID_USAGE

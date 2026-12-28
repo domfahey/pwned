@@ -635,3 +635,22 @@ def test_domain_exit_requires_findings(
     result = cli_runner.invoke(cli, [*command, "--json", "--fail-if-pwned"])
     assert json.loads(result.stdout) == data
     assert result.exit_code == code
+
+
+@pytest.mark.parametrize("args", [BATCH, ["password", "--stdin"], ["auth", "set", "--stdin"]])
+def test_invalid_stdin_is_a_file_error(cli_runner: CliRunner, args: list[str]) -> None:
+    result = cli_runner.invoke(cli, args, input=b"private\xff\n")
+    assert result.exit_code == 7
+    assert "stdin" in result.stderr
+    assert "private" not in result.output
+
+
+def test_stdin_rejects_surrogateescaped_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import StringIO
+
+    from pwned.cli import _stdin_lines
+    from pwned.cli_helpers import FileOrStoreError
+
+    monkeypatch.setattr("sys.stdin", StringIO("private\udcff\n"))
+    with pytest.raises(FileOrStoreError, match="stdin"):
+        list(_stdin_lines())

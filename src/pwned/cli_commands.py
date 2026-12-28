@@ -30,6 +30,7 @@ from pwned.cli_helpers import (
     get_cache,
     get_output_format,
     handle_errors,
+    read_stdin_line,
     render_output,
     require_api_key,
 )
@@ -144,7 +145,7 @@ def auth_set(api_key: str | None, from_stdin: bool, backend: str) -> None:
     if api_key is not None and from_stdin:
         raise click.UsageError("Cannot specify both API_KEY and --stdin.")
     if from_stdin:
-        key = sys.stdin.readline().rstrip("\r\n")
+        key = read_stdin_line().rstrip("\r\n")
         if not key:
             raise click.UsageError("No API key provided on stdin.")
     elif api_key is not None:
