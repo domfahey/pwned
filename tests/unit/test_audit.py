@@ -3856,3 +3856,32 @@ def test_failed_vault_lookup_drains_siblings(correlation: bool) -> None:
         assert stopped.is_set()
 
     asyncio.run(run())
+
+
+def test_large_vault_limits_tasks_in_both_lookup_phases() -> None:
+    async def run() -> None:
+        baseline = len(asyncio.all_tasks())
+        peaks = {False: 0, True: 0}
+
+        async def lookup(value: str, **kwargs: bool) -> int | list[str]:
+            email = "@" in value
+            peaks[email] = max(peaks[email], len(asyncio.all_tasks()) - baseline)
+            await asyncio.sleep(0)
+            return [] if email else int(value)
+
+        client = MagicMock()
+        client.check_password = lookup
+        client.get_account_breaches = lookup
+        entries = [
+            AuditEntry(name=str(i), username=f"{i}@example.com", password=str(i))
+            for i in range(100)
+        ]
+        summary = await async_audit_entries(
+            entries, client, concurrency=3, check_breaches=True, hibp_client=client
+        )
+        assert peaks == {False: 3, True: 3}
+        assert [(f.name, f.pwn_count) for f in summary.findings] == [
+            (str(i), i) for i in range(99, 0, -1)
+        ]
+
+    asyncio.run(run())

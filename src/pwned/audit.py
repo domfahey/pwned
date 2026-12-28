@@ -11,12 +11,12 @@ import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import urlparse
 
 from pydantic import Field
@@ -1218,16 +1218,24 @@ def _correlate_breaches_sync(
 
 
 async def _audit_map[T, R](
-    lookup: Callable[[T], Coroutine[Any, Any, R]], items: Sequence[T]
+    lookup: Callable[[T], Awaitable[R]], items: Sequence[T], concurrency: int
 ) -> list[R]:
-    tasks = [asyncio.create_task(lookup(item)) for item in items]
+    pending = iter(enumerate(items))
+    results: dict[int, R] = {}
+
+    async def worker() -> None:
+        for index, item in pending:
+            results[index] = await lookup(item)
+
+    tasks = [asyncio.create_task(worker()) for _ in range(min(len(items), concurrency))]
     try:
-        return await asyncio.gather(*tasks)
+        await asyncio.gather(*tasks)
     except BaseException:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+    return [results[i] for i in range(len(items))]
 
 
 async def _correlate_breaches_async(
@@ -1236,7 +1244,7 @@ async def _correlate_breaches_async(
     breach_catalog: Sequence[Breach] | None,
     hibp_client: AsyncHIBPClient | None,
     include_stealer_logs: bool,
-    semaphore: asyncio.Semaphore,
+    concurrency: int,
 ) -> _BreachCorrelation:
     catalog: Sequence[Breach] | None
     if breach_catalog is not None:
@@ -1264,30 +1272,29 @@ async def _correlate_breaches_async(
         active_client = hibp_client
 
         async def _fetch_email(email: str) -> tuple[str, list[str], list[str]]:
-            async with semaphore:
+            try:
+                breaches = await active_client.get_account_breaches(email, truncate=True)
+            except NotFoundError:
+                breaches = []
+            except BadRequestError:
+                rejected_emails.add(email)
+                breaches = []
+            stealer_domains: list[str] = []
+            if include_stealer_logs:
                 try:
-                    breaches = await active_client.get_account_breaches(email, truncate=True)
+                    stealer_domains = await active_client.get_stealer_logs_by_email(email)
                 except NotFoundError:
-                    breaches = []
+                    stealer_domains = []
                 except BadRequestError:
                     rejected_emails.add(email)
-                    breaches = []
-                stealer_domains: list[str] = []
-                if include_stealer_logs:
-                    try:
-                        stealer_domains = await active_client.get_stealer_logs_by_email(email)
-                    except NotFoundError:
-                        stealer_domains = []
-                    except BadRequestError:
-                        rejected_emails.add(email)
-                        stealer_domains = []
-                return (
-                    email,
-                    sorted({b.name for b in breaches}),
-                    sorted(set(stealer_domains)),
-                )
+                    stealer_domains = []
+            return (
+                email,
+                sorted({b.name for b in breaches}),
+                sorted(set(stealer_domains)),
+            )
 
-        email_results = await _audit_map(_fetch_email, unique_emails)
+        email_results = await _audit_map(_fetch_email, unique_emails, concurrency)
         for email, breach_names, stealer_domains in email_results:
             if breach_names:
                 account_breaches_by_email[email] = breach_names
@@ -1690,22 +1697,20 @@ async def async_audit_entries(
         raise ValueError("concurrency must be at least 1.")
 
     unique_keys = list(dict.fromkeys(_entry_check_key(entry) for entry in entries))
-    semaphore = asyncio.Semaphore(concurrency)
 
     async def _check_one(key: _CheckKey) -> tuple[_CheckKey, int]:
         is_hash, hash_type, secret = key
-        async with semaphore:
-            if is_hash:
-                count = await client.check_hash(
-                    secret,
-                    ntlm=(hash_type == "ntlm" or (hash_type is None and ntlm)),
-                    pad=pad,
-                )
-            else:
-                count = await client.check_password(secret, ntlm=ntlm, pad=pad)
-            return key, count
+        if is_hash:
+            count = await client.check_hash(
+                secret,
+                ntlm=(hash_type == "ntlm" or (hash_type is None and ntlm)),
+                pad=pad,
+            )
+        else:
+            count = await client.check_password(secret, ntlm=ntlm, pad=pad)
+        return key, count
 
-    results = await _audit_map(_check_one, unique_keys)
+    results = await _audit_map(_check_one, unique_keys, concurrency)
     counts = dict(results)
 
     breach_correlation = (
@@ -1714,7 +1719,7 @@ async def async_audit_entries(
             breach_catalog=breach_catalog,
             hibp_client=hibp_client,
             include_stealer_logs=include_stealer_logs,
-            semaphore=semaphore,
+            concurrency=concurrency,
         )
         if check_breaches
         else None
