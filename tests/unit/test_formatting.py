@@ -1377,3 +1377,26 @@ def test_aliases_named_like_report_fields_preserve_all_findings(aliases: list[st
     data["élise"] = ["LinkedIn"]
     for output in (format_output(data, fmt="markdown"), format_output(data, fmt="html")):
         assert "élise" in output and "LinkedIn" in output
+
+
+def test_rendered_reports_retain_catalog_warning() -> None:
+    warning = "Breach catalog unavailable. Metadata is incomplete."
+    domain = DomainReport(
+        domain="example.com",
+        total_exposed_aliases=1,
+        total_exposures=1,
+        unique_breaches=1,
+        top_breaches=[],
+        data_classes=[],
+        catalog_warning=warning,
+    )
+    audit = AuditSummary(
+        total_entries=1,
+        unique_passwords=1,
+        compromised_entries=0,
+        findings=[],
+        catalog_warning=warning,
+    )
+    for report in (domain, audit):
+        assert warning in format_output(report, fmt="markdown")
+        assert warning in format_output(report, fmt="html")

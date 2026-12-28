@@ -588,6 +588,8 @@ def _audit_blocks(serialized: dict[str, Any]) -> list[_Block]:
             ]
         )
 
+    if serialized.get("catalog_warning"):
+        summary_rows.append(["Warning", serialized["catalog_warning"]])
     blocks: list[_Block] = [
         _Heading(2, "Vault Audit Summary"),
         _Table(["Metric", "Value"], summary_rows),
@@ -697,6 +699,8 @@ def _domain_report_blocks(serialized: dict[str, Any]) -> list[_Block]:
         for key, label in _DOMAIN_METRICS
         if key in serialized
     ]
+    if serialized.get("catalog_warning"):
+        overview_rows.append(["Warning", serialized["catalog_warning"]])
     blocks: list[_Block] = [
         _Heading(2, f"Domain Exposure Report: {serialized['domain']}"),
         _Table(["Metric", "Value"], overview_rows),
