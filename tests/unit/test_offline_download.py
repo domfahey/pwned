@@ -3218,3 +3218,10 @@ class TestRetriesErrorsAndConcurrency:
         assert output.read_text(encoding="utf-8") == "existing"
         assert list(tmp_path.glob("*.tmp")) == []
         assert list((output.parent / f".{output.name}.part").rglob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("data", [b"\xff", b"[" * 50_000, b"9" * 5000])
+def test_invalid_index_is_a_cache_miss(tmp_path: Path, data: bytes) -> None:
+    index = tmp_path / "tags.json"
+    index.write_bytes(data)
+    assert _load_index(index) == ({}, None)

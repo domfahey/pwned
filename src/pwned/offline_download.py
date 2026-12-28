@@ -76,7 +76,7 @@ def _load_index(path: Path) -> tuple[dict[str, str], str | None]:
         return {}, None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}, None
     if not isinstance(raw, dict):
         return {}, None
