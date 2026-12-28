@@ -5,7 +5,7 @@ import re
 import secrets
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 from pydantic import TypeAdapter
@@ -227,7 +227,7 @@ def _build_account_breaches_params(
 def _cache_key(path: str, params: dict[str, str] | None = None) -> str:
     if not params:
         return path
-    query = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    query = urlencode(sorted(params.items()))
     return f"{path}?{query}"
 
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Iterator
 from datetime import date, datetime
+from pathlib import Path
 from unittest.mock import call, patch
 
 import httpx
@@ -1146,3 +1147,12 @@ def test_nested_error_body_preserves_http_error(client: HIBPClient, httpx_mock: 
     )
     with pytest.raises(ForbiddenError, match="Forbidden"):
         client.get_breaches()
+
+
+def test_cache_query_boundaries(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(json=[])
+    httpx_mock.add_response(json=[{"Name": "Example"}])
+    with HIBPClient(cache=ResponseCache(tmp_path)) as client:
+        assert client.get_breaches(domain="example.org&isSpamList=false") == []
+        breaches = client.get_breaches(domain="example.org", is_spam_list=False)
+        assert [b.name for b in breaches] == ["Example"]
