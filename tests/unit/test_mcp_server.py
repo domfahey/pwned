@@ -943,3 +943,16 @@ def test_invalid_request_id_is_not_echoed(bad_id: Any) -> None:
     assert response["id"] is None
     assert response["error"]["code"] == -32600
     json.dumps(response, allow_nan=False)
+
+
+def test_tool_list_edits_do_not_change_other_responses() -> None:
+    server = MCPServer()
+    tools = server.list_tools()
+    properties = tools[0]["inputSchema"]["properties"]
+    original = properties["hash_hex"]
+    try:
+        del properties["hash_hex"]
+        for instance in (server, MCPServer()):
+            assert instance.list_tools()[0]["inputSchema"]["properties"]["hash_hex"] == original
+    finally:
+        properties["hash_hex"] = original

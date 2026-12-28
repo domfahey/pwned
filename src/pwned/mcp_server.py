@@ -4,6 +4,7 @@ import json
 import math
 import sys
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
 
@@ -303,7 +304,7 @@ class MCPServer:
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Return MCP tool definitions exposed by this server."""
-        return list(_TOOL_DEFINITIONS)
+        return deepcopy(list(_TOOL_DEFINITIONS))
 
     def _open_password_client(
         self,
