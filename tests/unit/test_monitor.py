@@ -2785,3 +2785,16 @@ def test_domain_alias_requires_array(tmp_path: Path, invalid: Any) -> None:
     with pytest.raises(BaselineError, match=path.name):
         run_monitor(config, client, save_baselines=True)
     assert path.read_bytes() == original
+
+
+def test_domain_null_breaches_fails_closed(tmp_path: Path) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, {"breaches": None})
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    with pytest.raises(BaselineError, match=path.name):
+        run_monitor(
+            MonitorConfig(baseline_dir=tmp_path, domains=[target]), client, save_baselines=True
+        )
+    assert json.loads(path.read_text()) == {"breaches": None}

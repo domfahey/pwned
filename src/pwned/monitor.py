@@ -745,7 +745,7 @@ def _check_domain_target(
     ):
         if not target.include_stealer_logs:
             return MonitorDomainResult(domain=target.domain, status="clean"), 0, True, []
-        prev_breaches = previous.get("breaches")
+        prev_breaches = previous.get("breaches", {})
         prev_logs = previous.get("stealer_logs")
         try:
             stealer_logs = client.get_stealer_logs_by_email_domain(target.domain)
@@ -770,7 +770,7 @@ def _check_domain_target(
             pending[path] = (
                 version,
                 {
-                    "breaches": {} if prev_breaches is None else prev_breaches,
+                    "breaches": prev_breaches,
                     "stealer_logs": stealer_logs,
                     "latest_breach": latest_breach_marker,
                 },
@@ -855,12 +855,10 @@ def _check_domain_target(
                 snapshot["latest_breach"] = latest_breach_marker
             pending[path] = version, snapshot
         if previous is not None:
-            prev_breaches = previous.get("breaches")
+            prev_breaches = previous.get("breaches", {})
             prev_logs = previous.get("stealer_logs")
             with baseline_file_errors(path):
-                new_aliases = diff_domain_breaches(
-                    domain_breaches, {} if prev_breaches is None else prev_breaches
-                )
+                new_aliases = diff_domain_breaches(domain_breaches, prev_breaches)
                 new_stealer_logs = diff_domain_breaches(
                     stealer_logs, {} if prev_logs is None else prev_logs
                 )
