@@ -934,3 +934,24 @@ def test_partial_range_only_recovers_valid_rows(
     httpx_mock.add_response(text=f"{suffix}:7\n{malformed}\n")
     with PwnedPasswordsClient() as client:
         assert client.check_hash(PREFIX + suffix, ntlm=ntlm) == 7
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_cache_round_trips_decoded_range(httpx_mock: HTTPXMock, is_async: bool) -> None:
+    httpx_mock.add_response(
+        headers={"Content-Type": "text/plain; charset=utf-16"},
+        content=RANGE_RESPONSE.encode("utf-16"),
+    )
+    cache = ResponseCache()
+
+    async def check() -> None:
+        async with AsyncPwnedPasswordsClient(cache=cache) as client:
+            for _ in range(2):
+                assert await client.check_hash(SHA1_PASSWORD) == 3861493
+
+    if is_async:
+        asyncio.run(check())
+    else:
+        with PwnedPasswordsClient(cache=cache) as client:
+            for _ in range(2):
+                assert client.check_hash(SHA1_PASSWORD) == 3861493

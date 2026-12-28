@@ -158,7 +158,7 @@ class PwnedPasswordsClient:
             raise HIBPError(f"Request failed: {exc}") from exc
         counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
-            self._cache.set(cache_key, resp.content)
+            self._cache.set(cache_key, resp.text.encode("utf-8"))
         return counts
 
     def check_hash(
@@ -275,7 +275,7 @@ class AsyncPwnedPasswordsClient:
             raise HIBPError(f"Request failed: {exc}") from exc
         counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
-            self._cache.set(cache_key, resp.content)
+            self._cache.set(cache_key, resp.text.encode("utf-8"))
         return counts
 
     async def check_hash(
