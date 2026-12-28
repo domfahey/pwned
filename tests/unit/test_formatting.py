@@ -1343,3 +1343,12 @@ class TestShouldUseColor:
         monkeypatch.setenv("NO_COLOR", "1")
         assert should_use_color(is_tty=True) is False
         assert should_use_color(is_tty=False) is False
+
+
+def test_csv_record_boundaries_round_trip() -> None:
+    cells = ["a\rb", "\r", "x\r\ny", "a\nb", 'é,"空"', ""]
+    output = format_output(cells, fmt="csv")
+    assert list(csv.reader(io.StringIO(output, newline=""))) == [
+        ["value"],
+        *([cell] for cell in cells),
+    ]
