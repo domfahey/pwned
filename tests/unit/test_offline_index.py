@@ -838,5 +838,27 @@ class TestBloomFilter:
 
         monkeypatch.setattr("pwned.offline_index.os.replace", boom_replace)
         with pytest.raises(OSError, match="disk full"):
-            build_bloom_filter(dump, clean_dir / "fail.pwned-bloom")
+            build_bloom_filter(dump, clean_dir / "fail.pwned-bloom", overwrite=True)
         assert list(clean_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_index_publication_preserves_concurrent_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compact: bool
+) -> None:
+    import tempfile
+
+    source = _write_text_dump(tmp_path / "source.txt", [("A" * 40, 3)])
+    output = tmp_path / "index"
+    mkstemp = tempfile.mkstemp
+
+    def race(**kwargs: Any) -> tuple[int, str]:
+        output.write_bytes(b"other writer")
+        return mkstemp(**kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", race)
+    build = build_compact_index if compact else build_bloom_filter
+    with pytest.raises(FileExistsError):
+        build(source, output)
+    assert output.read_bytes() == b"other writer"
+    assert not list(tmp_path.glob(".index.*.tmp"))

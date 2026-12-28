@@ -217,8 +217,8 @@ def _parse_hex_digest(hex_str: str, expected_hex_len: int) -> bytes:
 
 
 @contextlib.contextmanager
-def _atomic_open_binary(target: Path) -> Iterator[BinaryIO]:
-    """Open a sibling temp file for binary writes and atomically replace ``target`` on success."""
+def _atomic_open_binary(target: Path, *, overwrite: bool) -> Iterator[BinaryIO]:
+    """Publish a complete index, respecting overwrite at publication time."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=target.parent,
@@ -230,7 +230,13 @@ def _atomic_open_binary(target: Path) -> Iterator[BinaryIO]:
         with os.fdopen(fd, "wb") as handle:
             yield handle
             handle.flush()
-        os.replace(tmp_path, target)
+        if overwrite:
+            os.replace(tmp_path, target)
+        else:
+            # The downloader imports index metadata helpers at module load time.
+            from pwned.offline_download import _publish_new_shard
+
+            _publish_new_shard(tmp_path, target, locked=False)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
@@ -407,7 +413,7 @@ def build_compact_index(
     prefix_counts = [0] * PREFIX_COUNT
     record_count = 0
 
-    with _atomic_open_binary(output) as handle:
+    with _atomic_open_binary(output, overwrite=overwrite) as handle:
         handle.write(bytes(_COMPACT_RECORDS_OFFSET))
         for digest, count in records:
             prefix_int = (digest[0] << 12) | (digest[1] << 4) | (digest[2] >> 4)
@@ -694,7 +700,7 @@ def build_bloom_filter(
         item_count,
         0,
     )
-    with _atomic_open_binary(output) as handle:
+    with _atomic_open_binary(output, overwrite=overwrite) as handle:
         handle.write(header)
         handle.write(bits)
 
