@@ -347,3 +347,14 @@ def test_in_place_domain_diff_saves_full_snapshot(tmp_path: Path) -> None:
     }
     assert load_baseline(path) == current
     assert apply_baseline(current, path, path, diff_domain_breaches) == {}
+
+
+def test_relative_baseline_name_matching_field_still_identifies_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = Path("breaches")
+    save_baseline(path, {})
+    with pytest.raises(BaselineError, match="Invalid baseline breaches:"):
+        apply_baseline([], path, path, diff_breaches)
+    assert load_baseline(path) == {}

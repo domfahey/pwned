@@ -23,7 +23,8 @@ def baseline_file_errors(path: Path) -> Iterator[None]:
     try:
         yield
     except BaselineError as exc:
-        if str(path) in str(exc):
+        message = str(exc)
+        if message.startswith(f"Invalid baseline {path}:") or f" in {path}" in message:
             raise
         raise BaselineError(f"Invalid baseline {path}: {exc}") from exc
 
