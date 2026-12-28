@@ -356,5 +356,5 @@ def test_relative_baseline_name_matching_field_still_identifies_file(
     path = Path("breaches")
     save_baseline(path, {})
     with pytest.raises(BaselineError, match="Invalid baseline breaches:"):
-        apply_baseline([], path, path, diff_breaches)
+        apply_baseline([Breach(Name="Demo")], path, path, diff_breaches)
     assert load_baseline(path) == {}
