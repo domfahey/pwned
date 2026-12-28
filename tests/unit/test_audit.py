@@ -3818,3 +3818,122 @@ def test_global_ntlm_does_not_override_explicit_sha1_hash_type() -> None:
 
     asyncio.run(async_audit_entries(entries, _AsyncClient(), ntlm=True))  # type: ignore[arg-type]
     assert async_calls == expected
+
+
+@pytest.mark.parametrize("correlation", [False, True])
+def test_failed_vault_lookup_drains_siblings(correlation: bool) -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def lookup(value: str, **kwargs: bool) -> int:
+            if not correlation and "@" in value:
+                pytest.fail("Unexpected correlation")
+            if correlation and "@" not in value:
+                return 0
+            if value.startswith("first"):
+                await started.wait()
+                raise RuntimeError("lookup failed")
+            started.set()
+            try:
+                await asyncio.Future[None]()
+                pytest.fail("Blocked lookup unexpectedly resumed")
+            finally:
+                stopped.set()
+
+        client = MagicMock()
+        client.check_password = lookup
+        client.get_account_breaches = lookup
+        entries = [
+            AuditEntry(name=s, username=f"{s}@example.com", password=s) for s in ("first", "second")
+        ]
+        with pytest.raises(RuntimeError, match="lookup failed"):
+            await asyncio.wait_for(
+                async_audit_entries(
+                    entries, client, check_breaches=correlation, hibp_client=client
+                ),
+                timeout=2,
+            )
+        assert stopped.is_set()
+
+    asyncio.run(run())
+
+
+def test_large_vault_limits_tasks_in_both_lookup_phases() -> None:
+    async def run() -> None:
+        baseline = len(asyncio.all_tasks())
+        peaks = {False: 0, True: 0}
+
+        async def lookup(value: str, **kwargs: bool) -> int | list[str]:
+            email = "@" in value
+            peaks[email] = max(peaks[email], len(asyncio.all_tasks()) - baseline)
+            await asyncio.sleep(0)
+            return [] if email else int(value)
+
+        client = MagicMock()
+        client.check_password = lookup
+        client.get_account_breaches = lookup
+        entries = [
+            AuditEntry(name=str(i), username=f"{i}@example.com", password=str(i))
+            for i in range(100)
+        ]
+        summary = await async_audit_entries(
+            entries, client, concurrency=3, check_breaches=True, hibp_client=client
+        )
+        assert peaks == {False: 3, True: 3}
+        assert [(f.name, f.pwn_count) for f in summary.findings] == [
+            (str(i), i) for i in range(99, 0, -1)
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_deep_vault_json_is_an_export_error(tmp_path: Path, archive: bool) -> None:
+    path = tmp_path / "vault"
+    malformed = "[" * 50_000
+    if archive:
+        with zipfile.ZipFile(path, "w") as output:
+            output.writestr("export.data", malformed)
+    else:
+        path.write_text(malformed, encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid .*JSON"):
+        (parse_1password_1pux if archive else parse_bitwarden_json)(path)
+
+
+def test_long_hostname_correlation_skips_impossible_suffixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = {"example.com": ["Example"], "auth.example.com": ["Portal"]}
+    index = MagicMock(wraps=catalog)
+    index.__iter__.return_value = iter(catalog)
+    monkeypatch.setattr("pwned.audit._index_breach_catalog", lambda _: index)
+    host = "a." * 2000 + "auth.example.com"
+    entry = AuditEntry(name="test", username="name", password="pw", domains=(host,))
+    client = MagicMock()
+    client.check_password.return_value = 0
+    summary = audit_entries([entry], client, check_breaches=True, breach_catalog=[])
+    assert [f.domain for f in summary.breach_findings or []] == ["auth.example.com"]
+    assert index.get.call_count == 1
+
+
+def test_csv_rejects_unterminated_field_instead_of_merging_rows(tmp_path: Path) -> None:
+    path = tmp_path / "export.csv"
+    path.write_bytes(b'name,password\r\na,"one\r\nb,two\r\n')
+    with pytest.raises(ValueError, match="Invalid CSV export"):
+        load_export(path, source="csv")
+
+    path.write_bytes('name,password\r\na,"雪\r\n""two"""\r\n'.encode())
+    assert load_export(path, source="csv") == [AuditEntry("a", "", '雪\r\n"two"')]
+
+
+def test_1pux_corrupt_deflate_stream_reports_invalid_archive(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("export.data", '{"accounts":[]}')
+    data = bytearray(path.read_bytes())
+    # The compressed stream follows the local header and filename. Block type 3 is invalid.
+    data[data.index(b"export.data") + len(b"export.data")] |= 0b110
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive"):
+        load_export(path, source="1password-1pux")

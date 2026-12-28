@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -560,3 +561,44 @@ class TestRunDoctor:
         assert res_oserr.healthy is False
         assert res_oserr.offline_db_kind == "bloom"
         assert "mmap bloom failed" in {c.name: c for c in res_oserr.checks}["offline_db"].detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks may require elevated privileges")
+def test_cache_skips_symlink_loop(tmp_path: Path) -> None:
+    loop = tmp_path / "loop.json"
+    loop.symlink_to(loop.name)
+    (tmp_path / "valid.json").write_bytes(b"{}")
+
+    report = run_doctor(cache_dir=tmp_path, check_network=False, api_key_source="none")
+    assert (report.cache_entries, report.cache_bytes) == (1, 2)
+
+
+def test_cache_disappears_during_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = tmp_path / "entry.json"
+    entry.write_bytes(b"{}")
+    original = Path.stat
+
+    def disappearing_stat(path: Path, **kwargs: Any) -> os.stat_result:
+        info = original(path, **kwargs)
+        if path == entry:
+            entry.unlink()
+        return info
+
+    monkeypatch.setattr(Path, "stat", disappearing_stat)
+    report = run_doctor(cache_dir=tmp_path, check_network=False, api_key_source="none")
+    assert (report.cache_entries, report.cache_bytes) in {(0, 0), (1, 2)}
+
+
+def test_invalid_api_payloads_return_diagnostics(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=f"{API_BASE}/latestbreach", json={"unexpected": "payload-sentinel"})
+    httpx_mock.add_response(url=f"{API_BASE}/subscription/status", text="payload-sentinel")
+    passwords = MagicMock(spec=PwnedPasswordsClient)
+    passwords.get_password_range.return_value = {}
+    report = run_doctor(
+        api_key="test", api_key_source="cli", cache_dir=tmp_path, passwords_client=passwords
+    )
+    assert not report.healthy
+    assert {c.name for c in report.checks if c.status == "error"} == {"hibp_api", "subscription"}
+    assert "payload-sentinel" not in report.model_dump_json()

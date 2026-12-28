@@ -919,3 +919,49 @@ def test_serve_stdio_streams_and_default_stdio(monkeypatch: pytest.MonkeyPatch) 
         "id": 5,
         "result": {},
     }
+
+
+@pytest.mark.parametrize("bad", ["[" * 50_000, "9" * 5000])
+def test_stdio_recovers_from_json_decoder_limits(bad: str) -> None:
+    ping = '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+    output = io.StringIO()
+    serve_stdio(MCPServer(), in_stream=io.StringIO(bad + "\n" + ping), out_stream=output)
+    error, reply = map(json.loads, output.getvalue().splitlines())
+    assert error["error"]["code"] == -32700
+    assert reply == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+@pytest.mark.parametrize("method", ["initialize", "ping", "tools/list", "tools/call"])
+def test_notifications_never_emit_replies(method: str) -> None:
+    assert MCPServer().handle_message({"jsonrpc": "2.0", "method": method}) is None
+
+
+@pytest.mark.parametrize("bad_id", [True, False, [], {"nested": "id"}, float("inf"), float("nan")])
+def test_invalid_request_id_is_not_echoed(bad_id: Any) -> None:
+    response = MCPServer().handle_message({"jsonrpc": "2.0", "id": bad_id, "method": "ping"})
+    assert response is not None
+    assert response["id"] is None
+    assert response["error"]["code"] == -32600
+    json.dumps(response, allow_nan=False)
+
+
+def test_tool_list_edits_do_not_change_other_responses() -> None:
+    server = MCPServer()
+    tools = server.list_tools()
+    properties = tools[0]["inputSchema"]["properties"]
+    original = properties["hash_hex"]
+    try:
+        del properties["hash_hex"]
+        for instance in (server, MCPServer()):
+            assert instance.list_tools()[0]["inputSchema"]["properties"]["hash_hex"] == original
+    finally:
+        properties["hash_hex"] = original
+
+
+def test_tool_schemas_follow_each_servers_hash_mode() -> None:
+    sha1 = MCPServer()
+    ntlm = MCPServer(ntlm=True)
+    for server, expected in ((ntlm, True), (sha1, False), (ntlm, True)):
+        tools = {tool["name"]: tool for tool in server.list_tools()}
+        for name in ("audit_vault", "check_password_hash"):
+            assert tools[name]["inputSchema"]["properties"]["ntlm"]["default"] is expected

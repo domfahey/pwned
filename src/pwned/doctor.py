@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import platform
 import re
+import stat
 from contextlib import nullcontext
 from pathlib import Path
 from typing import BinaryIO, Literal, cast
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from pwned.cache import get_cache_dir
 from pwned.client import HIBPClient, HIBPError
@@ -67,9 +68,13 @@ def _inspect_cache(cache_dir: Path) -> tuple[int, int]:
     entries = 0
     total_bytes = 0
     for path in cache_dir.glob("*.json"):
-        if path.is_file():
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
             entries += 1
-            total_bytes += path.stat().st_size
+            total_bytes += info.st_size
     return entries, total_bytes
 
 
@@ -388,6 +393,10 @@ def run_doctor(
         with hibp_cm as active_hibp:
             try:
                 latest = active_hibp.get_latest_breach()
+            except ValidationError:
+                checks.append(
+                    DoctorCheck(name="hibp_api", status="error", detail="Invalid API response")
+                )
             except HIBPError as exc:
                 checks.append(DoctorCheck(name="hibp_api", status="error", detail=str(exc)))
             else:
@@ -402,6 +411,12 @@ def run_doctor(
             if api_key:
                 try:
                     sub = active_hibp.get_subscription_status()
+                except ValidationError:
+                    checks.append(
+                        DoctorCheck(
+                            name="subscription", status="error", detail="Invalid API response"
+                        )
+                    )
                 except HIBPError as exc:
                     checks.append(DoctorCheck(name="subscription", status="error", detail=str(exc)))
                 else:

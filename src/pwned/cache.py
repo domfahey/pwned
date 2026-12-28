@@ -3,7 +3,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -40,8 +42,8 @@ class ResponseCache:
         ttl_seconds: float = DEFAULT_TTL_SECONDS,
         enabled: bool = True,
     ) -> None:
-        if ttl_seconds < 0:
-            raise ValueError("ttl_seconds must be non-negative")
+        if not 0 <= ttl_seconds <= sys.float_info.max:
+            raise ValueError("ttl_seconds must be non-negative and finite")
         self.cache_dir = cache_dir if cache_dir is not None else get_cache_dir()
         self.ttl_seconds = ttl_seconds
         self.enabled = enabled
@@ -59,7 +61,7 @@ class ResponseCache:
         try:
             raw = path.read_text(encoding="utf-8")
             data = json.loads(raw)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             return None
 
         if not isinstance(data, dict):
@@ -70,6 +72,7 @@ class ResponseCache:
         if (
             isinstance(expires_at, bool)
             or not isinstance(expires_at, (int, float))
+            or (isinstance(expires_at, float) and not math.isfinite(expires_at))
             or not isinstance(payload, str)
             # Older custom URL keys could collide with the default service.
             or data.get("cache_version") != _CACHE_VERSION
@@ -79,7 +82,10 @@ class ResponseCache:
         if time.time() >= expires_at:
             return None
 
-        return payload.encode("utf-8")
+        try:
+            return payload.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
 
     def set(self, key: str, content: bytes) -> None:
         """Store UTF-8 payload bytes atomically with an expiration timestamp."""
@@ -119,6 +125,7 @@ class ResponseCache:
         removed = 0
         for path in self.cache_dir.glob("*.json"):
             if path.is_file():
-                path.unlink()
-                removed += 1
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+                    removed += 1
         return removed

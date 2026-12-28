@@ -11,7 +11,8 @@ import re
 import shutil
 import subprocess  # noqa: S404
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+import zlib
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
@@ -225,7 +226,7 @@ def parse_bitwarden_json(path: Path) -> list[AuditEntry]:
     """Parse a Bitwarden JSON export into credential audit entries."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
 
     return _extract_bitwarden_entries(data)
@@ -283,7 +284,7 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
 
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
 
     if not isinstance(payload, dict):
@@ -373,7 +374,7 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
     decrypted_raw = _decrypt(encrypted_data)
     try:
         decrypted_data = json.loads(decrypted_raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in decrypted Bitwarden export: {exc}") from exc
 
     return _extract_bitwarden_entries(decrypted_data)
@@ -414,7 +415,7 @@ def _parse_csv_columns(
     url_keys: tuple[str, ...] = ("url", "domain"),
 ) -> list[AuditEntry]:
     with path.open(encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
+        reader = csv.DictReader(fh, strict=True)
         fieldnames = reader.fieldnames or []
         header_map = {col.strip().lower(): col for col in fieldnames}
         password_col = header_map.get(required_col_key)
@@ -513,14 +514,14 @@ def parse_1password_1pux(path: Path) -> list[AuditEntry]:
     try:
         with zipfile.ZipFile(path) as zf:
             raw_bytes = zf.read("export.data")
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, zlib.error) as exc:
         raise ValueError(f"Invalid 1PUX ZIP archive in {path}: {exc}") from exc
     except KeyError as exc:
         raise ValueError(f"1PUX archive {path} is missing 'export.data'.") from exc
 
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid 1PUX JSON in {path}: {exc}") from exc
 
     if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
@@ -810,7 +811,7 @@ def parse_bitwarden_cli(target: Path | str | None = None) -> list[AuditEntry]:
         stdout = _run_store_cli(cmd, env=os.environ.copy(), label="bw list items")
         try:
             items = json.loads(stdout)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON from bw list items: {exc}") from exc
         if not isinstance(items, list):
             raise ValueError("Bitwarden CLI 'bw list items' must return a JSON list.")
@@ -851,7 +852,7 @@ def parse_bitwarden_cli(target: Path | str | None = None) -> list[AuditEntry]:
         )
         try:
             item = json.loads(raw_json)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON from rbw get {item_id}: {exc}") from exc
         if not isinstance(item, dict):
             continue
@@ -891,7 +892,7 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
     list_stdout = _run_store_cli(list_cmd, env=env, label="op item list")
     try:
         items = json.loads(list_stdout)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON from op item list: {exc}") from exc
     if not isinstance(items, list):
         raise ValueError("1Password CLI 'op item list' must return a JSON list.")
@@ -913,7 +914,7 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
         item_stdout = _run_store_cli(get_cmd, env=env, label=f"op item get {item_id}")
         try:
             detail = json.loads(item_stdout)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON from op item get {item_id}: {exc}") from exc
         if not isinstance(detail, dict):
             continue
@@ -1064,9 +1065,17 @@ def _normalize_email(username: str) -> str | None:
     return cleaned
 
 
-def _domain_candidates(domain: str) -> tuple[str, ...]:
-    parts = domain.split(".")
-    return tuple(".".join(parts[idx:]) for idx in range(len(parts) - 1))
+def _domain_candidates(domain: str, max_length: int) -> Iterator[str]:
+    """Yield most-specific suffixes first, skipping those longer than any catalog key."""
+    start = 0
+    if len(domain) > max_length:
+        boundary = domain.find(".", len(domain) - max_length - 1)
+        if boundary < 0:
+            return
+        start = boundary + 1
+    while (dot := domain.find(".", start)) >= 0:
+        yield domain[start:]
+        start = dot + 1
 
 
 def _index_breach_catalog(catalog: Sequence[Breach]) -> dict[str, list[str]]:
@@ -1087,6 +1096,7 @@ def _collect_breach_findings(
     rejected_emails: AbstractSet[str],
 ) -> _BreachCorrelation:
     catalog_index = _index_breach_catalog(catalog or [])
+    max_length = max(map(len, catalog_index), default=0)
     findings: list[BreachCorrelationFinding] = []
     correlated_indices: set[int] = set()
 
@@ -1096,7 +1106,7 @@ def _collect_breach_findings(
             normalized = extract_domain(raw_domain)
             if normalized is None:
                 continue
-            for candidate in _domain_candidates(normalized):
+            for candidate in _domain_candidates(normalized, max_length):
                 breach_names = catalog_index.get(candidate)
                 if breach_names is not None:
                     if candidate not in matched_domains:
@@ -1217,13 +1227,34 @@ def _correlate_breaches_sync(
     )
 
 
+async def _audit_map[T, R](
+    lookup: Callable[[T], Awaitable[R]], items: Sequence[T], concurrency: int
+) -> list[R]:
+    pending = iter(enumerate(items))
+    results: dict[int, R] = {}
+
+    async def worker() -> None:
+        for index, item in pending:
+            results[index] = await lookup(item)
+
+    tasks = [asyncio.create_task(worker()) for _ in range(min(len(items), concurrency))]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return [results[i] for i in range(len(items))]
+
+
 async def _correlate_breaches_async(
     entries: Sequence[AuditEntry],
     *,
     breach_catalog: Sequence[Breach] | None,
     hibp_client: AsyncHIBPClient | None,
     include_stealer_logs: bool,
-    semaphore: asyncio.Semaphore,
+    concurrency: int,
 ) -> _BreachCorrelation:
     catalog: Sequence[Breach] | None
     if breach_catalog is not None:
@@ -1251,30 +1282,29 @@ async def _correlate_breaches_async(
         active_client = hibp_client
 
         async def _fetch_email(email: str) -> tuple[str, list[str], list[str]]:
-            async with semaphore:
+            try:
+                breaches = await active_client.get_account_breaches(email, truncate=True)
+            except NotFoundError:
+                breaches = []
+            except BadRequestError:
+                rejected_emails.add(email)
+                breaches = []
+            stealer_domains: list[str] = []
+            if include_stealer_logs:
                 try:
-                    breaches = await active_client.get_account_breaches(email, truncate=True)
+                    stealer_domains = await active_client.get_stealer_logs_by_email(email)
                 except NotFoundError:
-                    breaches = []
+                    stealer_domains = []
                 except BadRequestError:
                     rejected_emails.add(email)
-                    breaches = []
-                stealer_domains: list[str] = []
-                if include_stealer_logs:
-                    try:
-                        stealer_domains = await active_client.get_stealer_logs_by_email(email)
-                    except NotFoundError:
-                        stealer_domains = []
-                    except BadRequestError:
-                        rejected_emails.add(email)
-                        stealer_domains = []
-                return (
-                    email,
-                    sorted({b.name for b in breaches}),
-                    sorted(set(stealer_domains)),
-                )
+                    stealer_domains = []
+            return (
+                email,
+                sorted({b.name for b in breaches}),
+                sorted(set(stealer_domains)),
+            )
 
-        email_results = await asyncio.gather(*(_fetch_email(email) for email in unique_emails))
+        email_results = await _audit_map(_fetch_email, unique_emails, concurrency)
         for email, breach_names, stealer_domains in email_results:
             if breach_names:
                 account_breaches_by_email[email] = breach_names
@@ -1677,22 +1707,20 @@ async def async_audit_entries(
         raise ValueError("concurrency must be at least 1.")
 
     unique_keys = list(dict.fromkeys(_entry_check_key(entry) for entry in entries))
-    semaphore = asyncio.Semaphore(concurrency)
 
     async def _check_one(key: _CheckKey) -> tuple[_CheckKey, int]:
         is_hash, hash_type, secret = key
-        async with semaphore:
-            if is_hash:
-                count = await client.check_hash(
-                    secret,
-                    ntlm=(hash_type == "ntlm" or (hash_type is None and ntlm)),
-                    pad=pad,
-                )
-            else:
-                count = await client.check_password(secret, ntlm=ntlm, pad=pad)
-            return key, count
+        if is_hash:
+            count = await client.check_hash(
+                secret,
+                ntlm=(hash_type == "ntlm" or (hash_type is None and ntlm)),
+                pad=pad,
+            )
+        else:
+            count = await client.check_password(secret, ntlm=ntlm, pad=pad)
+        return key, count
 
-    results = await asyncio.gather(*(_check_one(key) for key in unique_keys))
+    results = await _audit_map(_check_one, unique_keys, concurrency)
     counts = dict(results)
 
     breach_correlation = (
@@ -1701,7 +1729,7 @@ async def async_audit_entries(
             breach_catalog=breach_catalog,
             hibp_client=hibp_client,
             include_stealer_logs=include_stealer_logs,
-            semaphore=semaphore,
+            concurrency=concurrency,
         )
         if check_breaches
         else None

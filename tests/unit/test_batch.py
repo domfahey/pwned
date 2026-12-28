@@ -1189,3 +1189,45 @@ class TestAsyncBatchCheckAccounts:
             AccountBatchItem(account="clean@example.com", breaches=[], status="clean"),
         ]
         sleep.assert_awaited_once_with(1.0)
+
+
+def test_async_worker_count_is_bounded_and_order_is_stable() -> None:
+    async def run() -> None:
+        baseline = len(asyncio.all_tasks())
+        peak = 0
+
+        async def lookup(value: str, **kwargs: bool) -> int:
+            nonlocal peak
+            peak = max(peak, len(asyncio.all_tasks()) - baseline)
+            if int(value) % 2:
+                await asyncio.sleep(0)
+            return int(value)
+
+        client = MagicMock()
+        client.check_password = lookup
+        values = [str(i) for i in range(500)] + ["", "4"]
+        items = await async_batch_check_passwords(values, client, concurrency=3)
+        assert peak <= 3
+        assert [(item.index, item.pwn_count) for item in items] == [
+            (i, int(value)) for i, value in enumerate(values, 1) if value
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_large_positive_batch_rpm_preserves_order(is_async: bool) -> None:
+    accounts = ["b@example.com", "a@example.com"]
+    rpm = 10**310
+    if is_async:
+        client = AsyncMock()
+        client.get_account_breaches.return_value = []
+        sleep = AsyncMock()
+        results = asyncio.run(async_batch_check_accounts(accounts, client, rpm=rpm, sleep=sleep))
+    else:
+        client = MagicMock()
+        client.get_account_breaches.return_value = []
+        sleep = MagicMock()
+        results = batch_check_accounts(accounts, client, rpm=rpm, sleep=sleep)
+    assert [item.account for item in results] == accounts
+    sleep.assert_called_once_with(6e-309)

@@ -356,3 +356,55 @@ def test_clear_deletes_json_files_and_returns_count(tmp_path: Path) -> None:
 def test_clear_missing_directory_returns_zero(tmp_path: Path) -> None:
     cache = ResponseCache(cache_dir=tmp_path / "does-not-exist")
     assert cache.clear() == 0
+
+
+@pytest.mark.parametrize("expiry", ["NaN", "1e999"])
+def test_nonfinite_expiry_is_a_miss(tmp_path: Path, expiry: str) -> None:
+    cache = ResponseCache(tmp_path)
+    cache.set("key", b"stale")
+    path = cache._key_path("key")
+    envelope = json.loads(path.read_text())
+    path.write_text(json.dumps(envelope).replace(str(envelope["expires_at"]), expiry))
+    assert cache.get("key") is None
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ['"\\ud800"', "[" * 20000 + "]" * 20000, "9" * 10000],
+    ids=["surrogate", "deep", "huge"],
+)
+def test_unreadable_envelope_is_a_cache_miss(tmp_path: Path, bad_value: str) -> None:
+    cache = ResponseCache(tmp_path)
+    cache.set("key", b"original")
+    path = cache._key_path("key")
+    path.write_text(path.read_text().replace('"original"', bad_value))
+    assert cache.get("key") is None
+    cache.set("key", "新".encode())
+    assert cache.get("key") == "新".encode()
+
+
+def test_concurrent_clear_counts_only_own_deletions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = ResponseCache(tmp_path)
+    cache.set("one", b"1")
+    cache.set("two", b"2")
+    original = Path.unlink
+    raced = False
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        nonlocal raced
+        if not raced:
+            raced = True
+            original(path)  # A second clearer wins the first deletion.
+        original(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert cache.clear() == 1
+    assert cache.clear() == 0
+
+
+@pytest.mark.parametrize("ttl", [float("nan"), float("inf"), 10**400], ids=["nan", "inf", "huge"])
+def test_cache_rejects_ttl_that_cannot_produce_a_finite_expiry(tmp_path: Path, ttl: float) -> None:
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        ResponseCache(tmp_path, ttl_seconds=ttl)

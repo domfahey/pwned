@@ -549,7 +549,7 @@ class ExposureHistoryStore:
                 ((run_id, *key, new[key], resolved[key]) for key in new.keys() | resolved.keys()),
             )
 
-        summary = self.get_trend_summary()
+            summary = self.get_trend_summary()
         return HistorySyncResult(
             run_id=run_id,
             new_exposures=new_count,
@@ -607,6 +607,16 @@ class ExposureHistoryStore:
         target: str | None = None,
     ) -> HistoryTrendSummary:
         """Compute aggregate or target-filtered exposure remediation trend metrics."""
+        if self._conn.in_transaction:
+            return self._read_trend_summary(target_type, target)
+        # Pin all summary queries to one snapshot without taking a write lock.
+        with self._conn:
+            self._conn.execute("BEGIN")
+            return self._read_trend_summary(target_type, target)
+
+    def _read_trend_summary(
+        self, target_type: ExposureTargetType | None, target: str | None
+    ) -> HistoryTrendSummary:
         target_norm = target.lower() if target is not None else None
         counts_row = self._conn.execute(
             """
@@ -666,7 +676,7 @@ class ExposureHistoryStore:
                 warnings.warn(
                     "Legacy history has ambiguous changes at the latest timestamp. "
                     "Unattributable changes are omitted from scoped counts.",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
             new_in_latest_run = int(latest_filtered_row["new_count"])
             resolved_in_latest_run = int(latest_filtered_row["resolved_count"])

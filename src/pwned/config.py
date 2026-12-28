@@ -10,7 +10,12 @@ from typing import Any, Literal, Protocol, cast
 
 from dotenv.parser import parse_stream
 from pydantic import SecretStr, field_validator
-from pydantic_settings import BaseSettings, DotEnvSettingsSource, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    SettingsConfigDict,
+)
 
 DEFAULT_USER_AGENT = "pwned-cli"
 KEYRING_SERVICE = "pwned"
@@ -178,7 +183,11 @@ def clear_api_key_keyring() -> bool:
     try:
         kr.delete_password(KEYRING_SERVICE, KEYRING_USERNAME)
     except Exception as exc:
-        if isinstance(delete_error, type) and isinstance(exc, delete_error):
+        if (
+            isinstance(delete_error, type)
+            and isinstance(exc, delete_error)
+            and not kr.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        ):
             return False
         raise
     return True
@@ -239,8 +248,9 @@ def get_api_key_source(
     """Return the active HIBP API key source according to precedence."""
     if api_key is not None:
         return "cli" if api_key else "none"
-    if _API_KEY_ENV_VAR in os.environ:
-        return "env" if os.environ[_API_KEY_ENV_VAR] else "none"
+    env = EnvSettingsSource(Settings)()
+    if "api_key" in env:
+        return "env" if env["api_key"] else "none"
 
     cwd_defined, cwd_non_empty = _dotenv_has_api_key(Path(".env"))
     if cwd_defined:
@@ -277,7 +287,11 @@ def load_settings(
     if user_agent is not None:
         kwargs["user_agent"] = user_agent
     settings = Settings(**kwargs)
-    if api_key is None and _API_KEY_ENV_VAR not in os.environ and settings.api_key is None:
+    if (
+        api_key is None
+        and settings.api_key is None
+        and "api_key" not in EnvSettingsSource(Settings)()
+    ):
         keyring_key = get_keyring_api_key()
         if keyring_key:
             return settings.model_copy(update={"api_key": SecretStr(keyring_key)})

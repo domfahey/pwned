@@ -165,7 +165,7 @@ def batch_check_accounts(
     """Check a sequence of accounts for breaches with optional RPM pacing."""
     total = len(accounts)
     effective_rpm = _resolve_rpm(client, rpm, auto_rpm=auto_rpm, total=total)
-    delay = 60.0 / effective_rpm if effective_rpm is not None else 0.0
+    delay = 60 / effective_rpm if effective_rpm is not None else 0.0
     results: list[AccountBatchItem] = []
     for idx, account in enumerate(accounts, start=1):
         if idx > 1 and delay > 0.0:
@@ -238,7 +238,7 @@ async def async_batch_check_accounts(
     """Check a sequence of accounts asynchronously with optional RPM pacing."""
     total = len(accounts)
     effective_rpm = await _async_resolve_rpm(client, rpm, auto_rpm=auto_rpm, total=total)
-    delay = 60.0 / effective_rpm if effective_rpm is not None else 0.0
+    delay = 60 / effective_rpm if effective_rpm is not None else 0.0
     results: list[AccountBatchItem] = []
     for idx, account in enumerate(accounts, start=1):
         if idx > 1 and delay > 0.0:
@@ -333,10 +333,11 @@ async def async_batch_check_passwords(
     if not unique_inputs:
         return []
 
-    semaphore = asyncio.Semaphore(concurrency)
+    pending = iter(unique_inputs)
+    resolved: dict[str, tuple[int | None, str | None]] = {}
 
-    async def _lookup_one(value: str) -> tuple[str, int | None, str | None]:
-        async with semaphore:
+    async def worker() -> None:
+        for value in pending:
             try:
                 if hashed:
                     count = await client.check_hash(value, ntlm=ntlm, pad=pad)
@@ -345,11 +346,18 @@ async def async_batch_check_passwords(
             except (HIBPError, ValueError) as exc:
                 if on_error is not None:
                     on_error(exc)
-                return value, None, str(exc)
-            return value, count, None
+                resolved[value] = (None, str(exc))
+            else:
+                resolved[value] = (count, None)
 
-    outcomes = await asyncio.gather(*(_lookup_one(value) for value in unique_inputs))
-    resolved = {value: (count, error) for value, count, error in outcomes}
+    workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(unique_inputs)))]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
 
     results: list[PasswordBatchItem] = []
     total = sum(1 for password in passwords if password)

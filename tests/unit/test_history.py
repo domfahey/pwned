@@ -3,7 +3,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1034,3 +1035,87 @@ def test_in_memory_history_creates_no_file(tmp_path: Path, monkeypatch: pytest.M
     with ExposureHistoryStore(Path(":memory:")) as store:
         assert store.latest_run_id() == 0
     assert list(tmp_path.iterdir()) == []
+
+
+def test_snapshot_transition_matrix(tmp_path: Path) -> None:
+    """Compare all transitions between subsets, including repeated and clean checks."""
+    path = tmp_path / "履歴 #1.db"
+    names = ["A", "ß", "空"]
+    states = [{name for i, name in enumerate(names) if mask & (1 << i)} for mask in range(8)]
+    seen: dict[str, int] = {}
+    active: set[str] = set()
+    with ExposureHistoryStore(path) as store:
+        for before in states:
+            for after in states:
+                for current in (before, after):
+                    args = _snapshot_args(False, "Zoë@example.com")
+                    args["observed_exposures"] = [
+                        ("account", target, "breach", name)
+                        for name in sorted(current, reverse=True)
+                        for target in ("ZOË@example.com", "zoë@example.com")
+                    ]
+                    preview = store.preview_snapshot(**args)
+                    assert store.record_snapshot(**args) == preview
+                    assert preview.new_exposures == len(current - active)
+                    assert preview.resolved_exposures == len(active - current)
+                    assert preview.active_exposures == len(current)
+                    for name in current:
+                        seen[name] = seen.get(name, 0) + 1
+                    active = current
+    with ExposureHistoryStore(path) as reopened:
+        rows = reopened.list_exposures(include_resolved=True)
+        assert {row.identifier: row.times_seen for row in rows} == seen
+        assert {row.identifier for row in reopened.list_exposures()} == active
+
+
+def test_clean_commit_supersedes_other_connections_preview(tmp_path: Path) -> None:
+    path = tmp_path / "shared.db"
+    with ExposureHistoryStore(path) as first, ExposureHistoryStore(path) as second:
+        version = first.latest_run_id()
+        pending = _snapshot_args(True, "ALICE@example.com")
+        assert first.preview_snapshot(**pending, started_after_run_id=version).new_exposures == 1
+        second.record_snapshot(**_snapshot_args(False))
+        with pytest.raises(OSError, match="history changed"):
+            first.record_snapshot(**pending, started_after_run_id=version)
+        assert first.list_exposures(include_resolved=True) == []
+        assert first.get_trend_summary().total_runs == 1
+
+
+def test_snapshot_summary_matches_own_commit(tmp_path: Path) -> None:
+    path = tmp_path / "concurrent.db"
+
+    class InterleavedStore(ExposureHistoryStore):
+        @contextmanager
+        def transaction(self) -> Iterator[None]:
+            with super().transaction():
+                yield
+            # Schedule the other writer immediately after the first commit.
+            second.record_snapshot(**_snapshot_args(False))
+
+    with ExposureHistoryStore(path) as second, InterleavedStore(path) as first:
+        result = first.record_snapshot(**_snapshot_args(True))
+        assert result.summary.active_exposures == result.active_exposures == 1
+        assert result.summary.new_in_latest_run == result.new_exposures == 1
+        assert second.get_trend_summary().active_exposures == 0
+
+
+def test_trend_summary_reads_one_snapshot_across_concurrent_commit(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    with ExposureHistoryStore(db) as reader, ExposureHistoryStore(db) as writer:
+        first = writer.record_snapshot(
+            checked_targets=[("account", "alice")],
+            observed_exposures=[("account", "alice", "breach", "Adobe")],
+        )
+
+        def resolve_before_run_count(sql: str) -> None:
+            if "AS total_runs" in sql:
+                writer.record_snapshot(
+                    checked_targets=[("account", "alice")], observed_exposures=[]
+                )
+
+        reader._conn.set_trace_callback(resolve_before_run_count)
+        summary = reader.get_trend_summary(target="alice")
+        reader._conn.set_trace_callback(None)
+        assert reader.latest_run_id() == first.run_id + 1
+        assert summary == first.summary
+        assert reader.get_trend_summary(target="alice").resolved_in_latest_run == 1

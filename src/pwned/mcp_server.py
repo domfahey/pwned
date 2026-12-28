@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
 
@@ -104,7 +106,6 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 },
                 "ntlm": {
                     "type": "boolean",
-                    "default": False,
                     "description": "Check NTLM hashes (automatically enabled for pwdump).",
                 },
                 "check_reuse": {
@@ -302,7 +303,12 @@ class MCPServer:
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Return MCP tool definitions exposed by this server."""
-        return list(_TOOL_DEFINITIONS)
+        tools = deepcopy(list(_TOOL_DEFINITIONS))
+        for tool in tools:
+            properties = tool["inputSchema"]["properties"]
+            if "ntlm" in properties:
+                properties["ntlm"]["default"] = self._ntlm
+        return tools
 
     def _open_password_client(
         self,
@@ -486,20 +492,24 @@ class MCPServer:
 
     def handle_message(self, message: Any) -> dict[str, Any] | None:
         """Process a single decoded JSON-RPC 2.0 message and return a response or None."""
-        if not isinstance(message, dict) or message.get("jsonrpc") != JSONRPC_VERSION:
-            req_id = message.get("id") if isinstance(message, dict) else None
-            return _error_response(req_id, -32600, "Invalid Request")
-
-        method = message.get("method")
-        if not isinstance(method, str):
-            return _error_response(message.get("id"), -32600, "Invalid Request")
-
-        if method == "notifications/initialized" or (
-            method.startswith("notifications/") and "id" not in message
-        ):
-            return None
+        if not isinstance(message, dict):
+            return _error_response(None, -32600, "Invalid Request")
 
         req_id = message.get("id")
+        if (
+            isinstance(req_id, bool)
+            or not isinstance(req_id, (str, int, float, type(None)))
+            or (isinstance(req_id, float) and not math.isfinite(req_id))
+        ):
+            return _error_response(None, -32600, "Invalid Request")
+
+        method = message.get("method")
+        if message.get("jsonrpc") != JSONRPC_VERSION or not isinstance(method, str):
+            return _error_response(req_id, -32600, "Invalid Request")
+
+        if "id" not in message or method == "notifications/initialized":
+            return None
+
         if method == "initialize":
             return _result_response(
                 req_id,
@@ -516,8 +526,6 @@ class MCPServer:
         if method == "tools/call":
             return self._handle_tools_call(req_id, message)
 
-        if "id" not in message:
-            return None
         return _error_response(req_id, -32601, "Method not found")
 
 
@@ -537,7 +545,7 @@ def serve_stdio(
             continue
         try:
             message = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             response: dict[str, Any] | None = _error_response(None, -32700, f"Parse error: {exc}")
         else:
             response = server.handle_message(message)
