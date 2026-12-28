@@ -563,7 +563,9 @@ class TestRunDoctor:
         assert "mmap bloom failed" in {c.name: c for c in res_oserr.checks}["offline_db"].detail
 
 
-def test_cache_disappears_during_inspection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cache_disappears_during_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     entry = tmp_path / "entry.json"
     entry.write_bytes(b"{}")
     original = Path.stat
@@ -577,3 +579,16 @@ def test_cache_disappears_during_inspection(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(Path, "stat", disappearing_stat)
     report = run_doctor(cache_dir=tmp_path, check_network=False, api_key_source="none")
     assert (report.cache_entries, report.cache_bytes) in {(0, 0), (1, 2)}
+
+
+def test_invalid_api_payloads_return_diagnostics(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=f"{API_BASE}/latestbreach", json={"unexpected": "payload-sentinel"})
+    httpx_mock.add_response(url=f"{API_BASE}/subscription/status", text="payload-sentinel")
+    passwords = MagicMock(spec=PwnedPasswordsClient)
+    passwords.get_password_range.return_value = {}
+    report = run_doctor(
+        api_key="test", api_key_source="cli", cache_dir=tmp_path, passwords_client=passwords
+    )
+    assert not report.healthy
+    assert {c.name for c in report.checks if c.status == "error"} == {"hibp_api", "subscription"}
+    assert "payload-sentinel" not in report.model_dump_json()

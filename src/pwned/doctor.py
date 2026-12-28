@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import BinaryIO, Literal, cast
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from pwned.cache import get_cache_dir
 from pwned.client import HIBPClient, HIBPError
@@ -393,6 +393,10 @@ def run_doctor(
         with hibp_cm as active_hibp:
             try:
                 latest = active_hibp.get_latest_breach()
+            except ValidationError:
+                checks.append(
+                    DoctorCheck(name="hibp_api", status="error", detail="Invalid API response")
+                )
             except HIBPError as exc:
                 checks.append(DoctorCheck(name="hibp_api", status="error", detail=str(exc)))
             else:
@@ -407,6 +411,12 @@ def run_doctor(
             if api_key:
                 try:
                     sub = active_hibp.get_subscription_status()
+                except ValidationError:
+                    checks.append(
+                        DoctorCheck(
+                            name="subscription", status="error", detail="Invalid API response"
+                        )
+                    )
                 except HIBPError as exc:
                     checks.append(DoctorCheck(name="subscription", status="error", detail=str(exc)))
                 else:
