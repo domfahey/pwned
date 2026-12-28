@@ -570,6 +570,8 @@ def _audit_blocks(serialized: dict[str, Any]) -> list[_Block]:
     ):
         if key in serialized:
             summary_rows.append([label, str(serialized[key])])
+    if serialized.get("risk_score") is not None:
+        summary_rows.append(["Vault Risk Score", str(serialized["risk_score"])])
     reused_groups = serialized.get("reused_groups")
     if isinstance(reused_groups, list):
         summary_rows.append(["Reused Password Groups", str(len(reused_groups))])

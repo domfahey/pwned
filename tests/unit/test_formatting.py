@@ -1428,3 +1428,12 @@ def test_table_linebreaks_in_keys_do_not_split_rows() -> None:
         assert len(output.splitlines()) == 3
         assert "空 alias" in output
         assert "Demo" in output
+
+
+@pytest.mark.parametrize("score", [0, 73, 100])
+def test_audit_reports_include_computed_risk_score(score: int) -> None:
+    summary = AuditSummary(
+        total_entries=10, unique_passwords=8, compromised_entries=0, findings=[], risk_score=score
+    )
+    assert f"| Vault Risk Score | {score} |" in format_output(summary, fmt="markdown")
+    assert f"<td>Vault Risk Score</td><td>{score}</td>" in format_output(summary, fmt="html")
