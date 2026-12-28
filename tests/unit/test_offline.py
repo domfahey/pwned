@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 from pathlib import Path
 from typing import Any
 
@@ -756,6 +757,122 @@ class TestMalformedLines:
 
         with OfflinePasswordsClient(dump) as client, pytest.raises(OSError, match="count"):
             client.check_hash(h)
+
+
+def _random_digest(rng: random.Random, width: int) -> str:
+    return f"{rng.getrandbits(width * 4):0{width}X}"
+
+
+def _malformed_dump_line(rng: random.Random, width: int) -> str:
+    kind = rng.randrange(6)
+    if kind == 0:
+        return ""
+    if kind == 1:
+        return "no colon"
+    if kind == 2:
+        return f"{'G' * width}:7"
+    if kind == 3:
+        return f"{_random_digest(rng, width)}:notanumber"
+    if kind == 4:
+        return _random_digest(rng, width)
+    return f"{_random_digest(rng, max(1, width // 2))}:xyz"
+
+
+def _write_malformed_text_dump(
+    path: Path,
+    entries: list[tuple[str, int]],
+    rng: random.Random,
+    *,
+    newline: str,
+) -> Path:
+    width = len(entries[0][0]) if entries else 40
+    lines = [f"{digest}:{count}" for digest, count in entries]
+    for _ in range(rng.randint(8, 24)):
+        lines.insert(rng.randrange(len(lines) + 1), _malformed_dump_line(rng, width))
+    body = newline.join(lines)
+    if rng.random() < 0.85:
+        body += newline
+    path.write_bytes(body.encode("ascii"))
+    return path
+
+
+def _write_malformed_range_dir(
+    directory: Path,
+    entries: list[tuple[str, int]],
+    rng: random.Random,
+    *,
+    newline: str,
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    grouped: dict[str, list[tuple[str, int]]] = {}
+    for digest, count in entries:
+        grouped.setdefault(digest[:5], []).append((digest[5:], count))
+    width = len(entries[0][0]) if entries else 40
+    suffix_width = width - 5
+    for prefix, items in grouped.items():
+        items.sort(key=lambda item: item[0])
+        lines = [f"{suffix}:{count}" for suffix, count in items]
+        for _ in range(rng.randint(1, 4)):
+            lines.insert(rng.randrange(len(lines) + 1), _malformed_dump_line(rng, suffix_width))
+        (directory / f"{prefix}.txt").write_bytes((newline.join(lines) + newline).encode("ascii"))
+    return directory
+
+
+class TestRandomizedMalformedLookups:
+    @pytest.mark.parametrize("seed", [1, 7, 19, 42])
+    @pytest.mark.parametrize("ntlm", [False, True])
+    def test_text_and_directory_match_reference(
+        self, tmp_path: Path, seed: int, ntlm: bool
+    ) -> None:
+        rng = random.Random(seed + (1000 if ntlm else 0))  # noqa: S311
+        width = 32 if ntlm else 40
+        reference: dict[str, int] = {}
+        while len(reference) < 36:
+            reference[_random_digest(rng, width)] = rng.randint(1, 10_000)
+        entries = sorted(reference.items())
+        newline = "\r\n" if seed % 2 else "\n"
+        text = _write_malformed_text_dump(tmp_path / "dump.txt", entries, rng, newline=newline)
+        directory = _write_malformed_range_dir(tmp_path / "ranges", entries, rng, newline=newline)
+        misses = [_random_digest(rng, width) for _ in range(12)]
+        misses = [digest for digest in misses if digest not in reference]
+
+        for source in (text, directory):
+            with OfflinePasswordsClient(source, ntlm=ntlm) as client:
+                for digest, count in reference.items():
+                    assert client.check_hash(digest) == count
+                for digest in misses:
+                    assert client.check_hash(digest) == 0
+
+    @pytest.mark.parametrize("ntlm", [False, True])
+    def test_all_backends_agree_with_reference(self, tmp_path: Path, ntlm: bool) -> None:
+        rng = random.Random(2026 + int(ntlm))  # noqa: S311
+        width = 32 if ntlm else 40
+        reference: dict[str, int] = {}
+        while len(reference) < 40:
+            reference[_random_digest(rng, width)] = rng.randint(1, 500)
+        entries = sorted(reference.items())
+        text = _write_malformed_text_dump(tmp_path / "dump.txt", entries, rng, newline="\r\n")
+        directory = _write_malformed_range_dir(tmp_path / "ranges", entries, rng, newline="\n")
+        clean = _write_dump(tmp_path / "clean.txt", entries, newline="\r\n")
+        compact = tmp_path / "index.pwnb"
+        bloom = tmp_path / "filter.pwnl"
+        build_compact_index(clean, compact, ntlm=ntlm)
+        build_bloom_filter(compact, bloom, ntlm=ntlm, false_positive_rate=0.01)
+        misses = [_random_digest(rng, width) for _ in range(16)]
+        misses = [digest for digest in misses if digest not in reference]
+
+        for source in (text, directory, compact):
+            with OfflinePasswordsClient(source, ntlm=ntlm) as client:
+                for digest, count in reference.items():
+                    assert client.check_hash(digest) == count
+                for digest in misses:
+                    assert client.check_hash(digest) == 0
+
+        with OfflinePasswordsClient(bloom, ntlm=ntlm) as client:
+            for digest in reference:
+                assert client.check_hash(digest) == 1
+            for digest in misses:
+                assert client.check_hash(digest) in (0, 1)
 
 
 class TestLargeSortedFixture:

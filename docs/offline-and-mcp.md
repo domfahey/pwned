@@ -161,7 +161,7 @@ with OfflinePasswordsClient(Path("/data/pwned-sha1.bloom")) as bloom_client:
 - **Per-prefix range directory** (`format == "directory"`): `O(1)` direct prefix lookup over `00000.txt`–`FFFFF.txt`.
 - **Compact binary index (`PWNB`)** (`format == "compact"`): `O(1)` prefix jump table + mmap binary search with exact counts.
 - **Bloom filter (`PWNL`)** (`format == "bloom"`): mmap presence filter (~1.2 bytes per hash at 1% FPR) returning `1`/`0` (supported by lookup commands and `doctor`; rejected by `pwned serve`).
-- **Single sorted text dump** (`format == "text"`): `O(log N)` binary search over `HASH:COUNT` lines.
+- **Single sorted text dump** (`format == "text"`): `O(log N)` binary search over `HASH:COUNT` lines. Blank lines, rows missing `:`, non-hex keys, and non-digit counts on other hashes are skipped so they cannot hide a later matching record. A matching hash with an unreadable count raises `OSError`. CRLF line endings are accepted.
 
 ### CLI Usage
 
