@@ -2771,3 +2771,17 @@ def test_account_baseline_missing_field_counts_as_nothing_seen(tmp_path: Path) -
     (path,) = tmp_path.glob("account_*_pastes.json")
     path.write_text("{}")
     assert run_monitor(config, client).new_exposures == 0
+
+
+@pytest.mark.parametrize("invalid", [None, {}, False, 0, ""])
+def test_domain_alias_requires_array(tmp_path: Path, invalid: Any) -> None:
+    target = MonitorDomainTarget(domain="example.com")
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    save_baseline(path, {"breaches": {"ops": invalid}})
+    original = path.read_bytes()
+    client = Mock(spec=HIBPClient)
+    client.get_domain_breaches.return_value = {"ops": ["Adobe"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target])
+    with pytest.raises(BaselineError, match=path.name):
+        run_monitor(config, client, save_baselines=True)
+    assert path.read_bytes() == original
