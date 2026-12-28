@@ -1437,3 +1437,13 @@ def test_audit_reports_include_computed_risk_score(score: int) -> None:
     )
     assert f"| Vault Risk Score | {score} |" in format_output(summary, fmt="markdown")
     assert f"<td>Vault Risk Score</td><td>{score}</td>" in format_output(summary, fmt="html")
+
+
+@pytest.mark.parametrize("separator", ["\x85", "\u2028", "\u2029", "\v", "\f"])
+def test_table_unicode_line_boundaries_stay_in_one_record(separator: str) -> None:
+    data = {f"first{separator}last": f"一{separator}二"}
+    for payload in (data, [data]):
+        output = format_output(payload, fmt="table")
+        assert len(output.splitlines()) == 3
+        assert "first last" in output
+        assert "一 二" in output

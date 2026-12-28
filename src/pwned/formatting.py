@@ -5,6 +5,7 @@ import html
 import io
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -207,7 +208,7 @@ def _format_csv(serialized: Any) -> str:
 
 
 def _normalize_linebreaks(text: str) -> str:
-    return text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    return re.sub(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", " ", text)
 
 
 def _truncate_cell(text: str, max_len: int = _TABLE_MAX_CELL) -> str:
