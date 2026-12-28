@@ -1343,3 +1343,107 @@ class TestShouldUseColor:
         monkeypatch.setenv("NO_COLOR", "1")
         assert should_use_color(is_tty=True) is False
         assert should_use_color(is_tty=False) is False
+
+
+def test_csv_record_boundaries_round_trip() -> None:
+    cells = ["a\rb", "\r", "x\r\ny", "a\nb", 'é,"空"', ""]
+    output = format_output(cells, fmt="csv")
+    assert list(csv.reader(io.StringIO(output, newline=""))) == [
+        ["value"],
+        *([cell] for cell in cells),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("digits", "expected"),
+    [("0" * 10000 + "65", "A"), ("9" * 10000, "�")],
+    ids=["leading-zeros", "out-of-range"],
+)
+def test_long_decimal_reference(digits: str, expected: str) -> None:
+    assert strip_html(f"<b>&#{digits};</b> &amp; &#66;") == f"{expected} & B"
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        ["breaches", "pastes"],
+        ["total_entries", "findings"],
+        ["domain", "top_breaches", "data_classes"],
+        ["accounts_checked", "domains_checked"],
+    ],
+)
+def test_aliases_named_like_report_fields_preserve_all_findings(aliases: list[str]) -> None:
+    data = {alias: ["Adobe"] for alias in aliases}
+    data["élise"] = ["LinkedIn"]
+    for output in (format_output(data, fmt="markdown"), format_output(data, fmt="html")):
+        assert "élise" in output and "LinkedIn" in output
+
+
+def test_rendered_reports_retain_catalog_warning() -> None:
+    warning = "Breach catalog unavailable. Metadata is incomplete."
+    domain = DomainReport(
+        domain="example.com",
+        total_exposed_aliases=1,
+        total_exposures=1,
+        unique_breaches=1,
+        top_breaches=[],
+        data_classes=[],
+        catalog_warning=warning,
+    )
+    audit = AuditSummary(
+        total_entries=1,
+        unique_passwords=1,
+        compromised_entries=0,
+        findings=[],
+        catalog_warning=warning,
+    )
+    for report in (domain, audit):
+        assert warning in format_output(report, fmt="markdown")
+        assert warning in format_output(report, fmt="html")
+
+
+def test_monitor_sarif_skips_empty_alias_findings() -> None:
+    report = MonitorReport(
+        accounts_checked=0,
+        domains_checked=1,
+        new_exposures=1,
+        domains=[
+            MonitorDomainResult(
+                domain="example.test",
+                status="pwned",
+                new_aliases={"empty": [], "actual": ["Demo"]},
+                new_stealer_logs={"空": []},
+            )
+        ],
+    )
+    results = json.loads(format_output(report, fmt="sarif"))["runs"][0]["results"]
+    assert len(results) == 1
+    assert "actual@example.test" in results[0]["message"]["text"]
+
+
+def test_table_linebreaks_in_keys_do_not_split_rows() -> None:
+    data = {"空\r\nalias": ["Demo"]}
+    for payload in (data, [data]):
+        output = format_output(payload, fmt="table")
+        assert len(output.splitlines()) == 3
+        assert "空 alias" in output
+        assert "Demo" in output
+
+
+@pytest.mark.parametrize("score", [0, 73, 100])
+def test_audit_reports_include_computed_risk_score(score: int) -> None:
+    summary = AuditSummary(
+        total_entries=10, unique_passwords=8, compromised_entries=0, findings=[], risk_score=score
+    )
+    assert f"| Vault Risk Score | {score} |" in format_output(summary, fmt="markdown")
+    assert f"<td>Vault Risk Score</td><td>{score}</td>" in format_output(summary, fmt="html")
+
+
+@pytest.mark.parametrize("separator", ["\x85", "\u2028", "\u2029", "\v", "\f"])
+def test_table_unicode_line_boundaries_stay_in_one_record(separator: str) -> None:
+    data = {f"first{separator}last": f"一{separator}二"}
+    for payload in (data, [data]):
+        output = format_output(payload, fmt="table")
+        assert len(output.splitlines()) == 3
+        assert "first last" in output
+        assert "一 二" in output

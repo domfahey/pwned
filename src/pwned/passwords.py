@@ -11,7 +11,6 @@ from pwned.client import REQUEST_TIMEOUT, HIBPError, RateLimitError, _parse_raw_
 from pwned.config import DEFAULT_USER_AGENT
 
 BASE_URL = "https://api.pwnedpasswords.com"
-_HEX_CHARS = frozenset("0123456789ABCDEF")
 
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
@@ -23,20 +22,22 @@ def _hash_password(password: str, *, ntlm: bool) -> str:
 
 def _validate_prefix(prefix: str) -> str:
     """Normalize and validate a 5-character hexadecimal hash prefix."""
-    normalized = prefix.strip().upper()
-    if len(normalized) != 5 or any(ch not in _HEX_CHARS for ch in normalized):
+    normalized = prefix.strip()
+    if len(normalized) != 5 or any(ch not in "0123456789abcdefABCDEF" for ch in normalized):
         raise ValueError("Hash prefix must be exactly 5 hexadecimal characters")
-    return normalized
+    return normalized.upper()
 
 
 def _validate_full_hash(hash_hex: str, *, ntlm: bool) -> str:
     """Normalize and validate a full SHA-1 (40-char) or NTLM (32-char) hex digest."""
-    normalized = hash_hex.strip().upper()
+    normalized = hash_hex.strip()
     expected_len = 32 if ntlm else 40
-    if len(normalized) != expected_len or any(ch not in _HEX_CHARS for ch in normalized):
+    if len(normalized) != expected_len or any(
+        ch not in "0123456789abcdefABCDEF" for ch in normalized
+    ):
         kind = "NTLM" if ntlm else "SHA-1"
         raise ValueError(f"{kind} hash must be exactly {expected_len} hexadecimal characters")
-    return normalized
+    return normalized.upper()
 
 
 def _validate_threshold(threshold: int) -> None:
@@ -71,16 +72,17 @@ def _range_http_error(response: httpx.Response) -> HIBPError:
 class _MalformedRangeError(HIBPError):
     """A partial response can establish a positive match, never absence."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, suffix_length: int) -> None:
         super().__init__("Malformed password range response")
-        self.matches = _parse_range_response(text)
+        self.matches = _parse_range_response(text, suffix_length=suffix_length, skip_invalid=True)
 
 
 def _validated_range(text: str, *, ntlm: bool) -> dict[str, int]:
+    width = 27 if ntlm else 35
     try:
-        return _parse_range_response(text, suffix_length=27 if ntlm else 35)
+        return _parse_range_response(text, suffix_length=width)
     except ValueError as exc:
-        raise _MalformedRangeError(text) from exc
+        raise _MalformedRangeError(text, suffix_length=width) from exc
 
 
 def _cached_range(cache: ResponseCache, key: str, *, ntlm: bool) -> dict[str, int] | None:
@@ -154,9 +156,11 @@ class PwnedPasswordsClient:
             raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
+        if resp.status_code != 200:
+            raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
-            self._cache.set(cache_key, resp.content)
+            self._cache.set(cache_key, resp.text.encode("utf-8"))
         return counts
 
     def check_hash(
@@ -271,9 +275,11 @@ class AsyncPwnedPasswordsClient:
             raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
             raise HIBPError(f"Request failed: {exc}") from exc
+        if resp.status_code != 200:
+            raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm)
         if self._cache is not None:
-            self._cache.set(cache_key, resp.content)
+            self._cache.set(cache_key, resp.text.encode("utf-8"))
         return counts
 
     async def check_hash(

@@ -4,12 +4,15 @@ import hashlib
 import os
 import re
 import stat
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
 from pwned._parsers import _md4, _parse_range_response
 from pwned.offline_index import (
     _PREFIX_FILE_RE,
+    BLOOM_MAGIC,
+    COMPACT_MAGIC,
     BloomFilterReader,
     CompactIndexReader,
     OfflineFormat,
@@ -26,15 +29,14 @@ _DIRECTORY_UNAVAILABLE = "Offline directory unavailable; reopen it to verify its
 _CONVERSION_PREFIX = ".pwned-convert-"
 
 
-def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
+def _sample_mode(handle: BinaryIO, *, suffixes: bool) -> str | None:
     """Infer the mode from the first usable record."""
-    with path.open("rb") as handle:
-        for line in handle:
-            key, sep, count = line.strip().partition(b":")
-            if sep and count.isdigit() and _HEX_BYTES.fullmatch(key):
-                width = len(key) + (5 if suffixes else 0)
-                if width in (_NTLM_HEX_LEN, _SHA1_HEX_LEN):
-                    return "ntlm" if width == _NTLM_HEX_LEN else "sha1"
+    for line in handle:
+        key, sep, count = line.strip().partition(b":")
+        if sep and count.isdigit() and _HEX_BYTES.fullmatch(key):
+            width = len(key) + (5 if suffixes else 0)
+            if width in (_NTLM_HEX_LEN, _SHA1_HEX_LEN):
+                return "ntlm" if width == _NTLM_HEX_LEN else "sha1"
     return None
 
 
@@ -62,11 +64,13 @@ def _detect_directory_mode(directory: Path) -> str | None:
                 continue
             path = Path(entry.path)
             if entry.name[:5] == entry.name[:5].upper():
-                mode = _sample_mode(path, suffixes=True)
+                with path.open("rb") as shard:
+                    mode = _sample_mode(shard, suffixes=True)
                 if mode is not None:
                     return mode
             elif legacy_mode is None and not entry.is_symlink():
-                mode = _sample_mode(path, suffixes=True)
+                with path.open("rb") as shard:
+                    mode = _sample_mode(shard, suffixes=True)
                 if mode is not None and _is_range_file(path, 27 if mode == "ntlm" else 35):
                     legacy_mode = mode
     return legacy_mode or _read_directory_mode(directory)
@@ -123,16 +127,29 @@ def _hash_password(password: str, *, ntlm: bool) -> str:
 def _validate_hash(hash_hex: str, *, ntlm: bool) -> str:
     """Normalize and validate a full SHA-1 (40-char) or NTLM (32-char) hex digest."""
     expected_len = _NTLM_HEX_LEN if ntlm else _SHA1_HEX_LEN
-    normalized = hash_hex.strip().upper()
-    if len(normalized) != expected_len or any(ch not in _HEX_CHARS for ch in normalized):
+    normalized = hash_hex.strip()
+    if len(normalized) != expected_len or any(
+        ch not in "0123456789abcdefABCDEF" for ch in normalized
+    ):
         kind = "NTLM" if ntlm else "SHA-1"
         raise ValueError(f"{kind} hash must be exactly {expected_len} hexadecimal characters")
-    return normalized
+    return normalized.upper()
 
 
 def _validate_threshold(threshold: int) -> None:
     if threshold < 1:
         raise ValueError("threshold must be at least 1")
+
+
+def _valid_ordering_count(raw_count: bytes) -> bool:
+    """Only use decimal counts within the integer conversion limit for ordering."""
+    if not raw_count.strip().isdigit():
+        return False
+    try:
+        int(raw_count)
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_count(raw_count: bytes) -> int:
@@ -198,16 +215,24 @@ class OfflinePasswordsClient:
                 if _detect_directory_mode(self._directory_path) != mode:
                     raise OSError(_DIRECTORY_UNAVAILABLE)
             else:
-                mode = _sample_mode(self._path, suffixes=False)
+                self._file_lock = threading.Lock()
+                self._file = self._path.open("rb")
+                try:
+                    if self._file.read(4) in (COMPACT_MAGIC, BLOOM_MAGIC):
+                        raise OSError("Offline dump format changed during open; reopen the dump")
+                    self._file.seek(0)
+                    mode = _sample_mode(self._file, suffixes=False)
+                except BaseException:
+                    self._file.close()
+                    raise
             expected_mode = "ntlm" if ntlm else "sha1"
             if mode is not None and mode != expected_mode:
+                self.close()
                 kind = "directory" if self.is_directory else "file"
                 raise ValueError(
                     f"Offline {kind} {self._path} contains {mode.upper()} hashes, "
                     f"but client was opened in {expected_mode.upper()} mode"
                 )
-            if not self.is_directory:
-                self._file = self._path.open("rb")
 
     @property
     def path(self) -> Path:
@@ -263,7 +288,11 @@ class OfflinePasswordsClient:
             )
             return counts.get(normalized_hash[5:], 0)
 
-        file_handle = self._file
+        with self._file_lock:
+            return self._lookup_text(self._file, normalized_hash)
+
+    @staticmethod
+    def _lookup_text(file_handle: BinaryIO, normalized_hash: str) -> int:
         target = normalized_hash.encode("ascii")
         file_size = os.fstat(file_handle.fileno()).st_size
         low = 0
@@ -282,6 +311,7 @@ class OfflinePasswordsClient:
                     sep
                     and len(normalized_entry) == len(target)
                     and _HEX_BYTES.fullmatch(normalized_entry)
+                    and (normalized_entry == target or _valid_ordering_count(raw_count))
                 ):
                     break
             else:

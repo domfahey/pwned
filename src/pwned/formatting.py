@@ -5,6 +5,7 @@ import html
 import io
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -207,7 +208,7 @@ def _format_csv(serialized: Any) -> str:
 
 
 def _normalize_linebreaks(text: str) -> str:
-    return text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    return re.sub(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", " ", text)
 
 
 def _truncate_cell(text: str, max_len: int = _TABLE_MAX_CELL) -> str:
@@ -238,12 +239,13 @@ def _format_table(serialized: Any) -> str:
             rows = [
                 [_truncate_cell(_format_cell(k, row.get(k))) for k in headers] for row in serialized
             ]
-            return _render_table(headers, rows)
+            return _render_table([_normalize_linebreaks(h) for h in headers], rows)
         rows = [[_truncate_cell(_format_cell("value", item))] for item in serialized]
         return _render_table(["Value"], rows)
     if isinstance(serialized, dict):
         rows = [
-            [str(k), _normalize_linebreaks(_format_cell(str(k), v))] for k, v in serialized.items()
+            [_normalize_linebreaks(str(k)), _normalize_linebreaks(_format_cell(str(k), v))]
+            for k, v in serialized.items()
         ]
         return _render_table(["Field", "Value"], rows)
     return _render_table(["Value"], [[_truncate_cell(_format_cell("value", serialized))]])
@@ -284,6 +286,8 @@ def _sarif_monitor_results(report: dict[str, Any]) -> list[dict[str, Any]]:
     for domain in report.get("domains", []):
         for field, kind in (("new_aliases", "breaches"), ("new_stealer_logs", "stealer logs")):
             for alias, entries in domain.get(field, {}).items():
+                if not entries:
+                    continue
                 text = f"{alias}@{domain['domain']} exposed in {kind}: {', '.join(entries)}."
                 results.append(_sarif_result("HIBP003", "warning", text))
     return results
@@ -567,6 +571,8 @@ def _audit_blocks(serialized: dict[str, Any]) -> list[_Block]:
     ):
         if key in serialized:
             summary_rows.append([label, str(serialized[key])])
+    if serialized.get("risk_score") is not None:
+        summary_rows.append(["Vault Risk Score", str(serialized["risk_score"])])
     reused_groups = serialized.get("reused_groups")
     if isinstance(reused_groups, list):
         summary_rows.append(["Reused Password Groups", str(len(reused_groups))])
@@ -588,6 +594,8 @@ def _audit_blocks(serialized: dict[str, Any]) -> list[_Block]:
             ]
         )
 
+    if serialized.get("catalog_warning"):
+        summary_rows.append(["Warning", serialized["catalog_warning"]])
     blocks: list[_Block] = [
         _Heading(2, "Vault Audit Summary"),
         _Table(["Metric", "Value"], summary_rows),
@@ -697,6 +705,8 @@ def _domain_report_blocks(serialized: dict[str, Any]) -> list[_Block]:
         for key, label in _DOMAIN_METRICS
         if key in serialized
     ]
+    if serialized.get("catalog_warning"):
+        overview_rows.append(["Warning", serialized["catalog_warning"]])
     blocks: list[_Block] = [
         _Heading(2, f"Domain Exposure Report: {serialized['domain']}"),
         _Table(["Metric", "Value"], overview_rows),
@@ -776,10 +786,17 @@ def _monitor_report_blocks(serialized: dict[str, Any]) -> list[_Block]:
     return blocks
 
 
-def _build_blocks(serialized: Any) -> list[_Block]:
+def _build_blocks(serialized: Any, *, raw_mapping: bool) -> list[_Block]:
     if isinstance(serialized, (list, dict)) and not serialized:
         return [_Paragraph("No results found.")]
     if isinstance(serialized, dict):
+        if raw_mapping and _is_str_list_mapping(serialized):
+            return [
+                _Table(
+                    ["Key", "Values"],
+                    [[str(k), ", ".join(v)] for k, v in serialized.items()],
+                )
+            ]
         if "total_entries" in serialized and "findings" in serialized:
             return _audit_blocks(serialized)
         if "domain" in serialized and "top_breaches" in serialized and "data_classes" in serialized:
@@ -788,13 +805,6 @@ def _build_blocks(serialized: Any) -> list[_Block]:
             return _search_result_blocks(serialized)
         if "accounts_checked" in serialized and "domains_checked" in serialized:
             return _monitor_report_blocks(serialized)
-        if _is_str_list_mapping(serialized):
-            return [
-                _Table(
-                    ["Key", "Values"],
-                    [[str(k), ", ".join(v)] for k, v in serialized.items()],
-                )
-            ]
         return [
             _Table(
                 ["Field", "Value"],
@@ -853,9 +863,9 @@ def _needs_markdown_attribution(serialized: Any) -> bool:
     return False
 
 
-def _format_markdown(serialized: Any) -> str:
+def _format_markdown(serialized: Any, blocks: list[_Block]) -> str:
     parts: list[str] = []
-    for block in _build_blocks(serialized):
+    for block in blocks:
         if isinstance(block, _Heading):
             prefix = "#" * block.level
             parts.append(f"{prefix} {_md_escape(block.text)}")
@@ -882,10 +892,10 @@ def _render_html_table(headers: list[str], rows: list[list[str]]) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body_rows)}</tbody></table>"
 
 
-def _format_html(serialized: Any) -> str:
+def _format_html(blocks: list[_Block]) -> str:
     title = "pwned Report"
     parts: list[str] = []
-    for block in _build_blocks(serialized):
+    for block in blocks:
         if isinstance(block, _Heading):
             if block.level == 2:
                 title = block.text
@@ -941,10 +951,10 @@ def format_output(data: Any, *, fmt: OutputFormat = "text") -> str:
         return _format_csv(serialized)
     if fmt == "table":
         return _format_table(serialized)
-    if fmt == "markdown":
-        return _format_markdown(serialized)
-    if fmt == "html":
-        return _format_html(serialized)
+    if fmt in ("markdown", "html"):
+        # Preserve the distinction between domain aliases and serialized report models.
+        blocks = _build_blocks(serialized, raw_mapping=isinstance(data, dict))
+        return _format_markdown(serialized, blocks) if fmt == "markdown" else _format_html(blocks)
     raise ValueError(f"Unsupported output format: {fmt!r}")
 
 

@@ -4,9 +4,9 @@ import hashlib
 import os
 import threading
 import time
+from contextlib import ExitStack
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import BinaryIO, Literal, Protocol, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,8 +22,8 @@ from pwned.offline import (
     OfflinePasswordsClient,
     _find_line_start,
     _read_directory_range,
+    _valid_ordering_count,
 )
-from pwned.offline_index import CompactIndexReader, OfflineFormat
 from pwned.passwords import PwnedPasswordsClient, _validate_prefix
 
 DEFAULT_HOST = "127.0.0.1"
@@ -135,12 +135,7 @@ def _line_hash(raw_line: bytes, hash_len: int) -> bytes | None:
 def _record_hash(raw_line: bytes, hash_len: int) -> bytes | None:
     """Return the hash of a well-formed ``HASH:COUNT`` line, the only kind trusted for ordering."""
     raw_count = raw_line.partition(b":")[2].strip()
-    # int() alone also accepts signs and underscores.
-    if not raw_count.isdigit():
-        return None
-    try:
-        int(raw_count)
-    except ValueError:  # Longer than Python's integer conversion limit.
+    if not _valid_ordering_count(raw_count):
         return None
     return _line_hash(raw_line, hash_len)
 
@@ -252,10 +247,12 @@ class _OfflineDirectoryBackend:
 class _OfflineFileBackend:
     backend_name: ServerBackendKind = "offline"
 
-    def __init__(self, file_path: Path, *, ntlm: bool) -> None:
-        self._ntlm = ntlm
-        self.mode_name: ServerModeKind = "ntlm" if ntlm else "sha1"
-        self._file: BinaryIO = file_path.open("rb")
+    def __init__(self, validated: OfflinePasswordsClient) -> None:
+        self._ntlm = validated.ntlm
+        self.mode_name: ServerModeKind = "ntlm" if self._ntlm else "sha1"
+        if validated._file is None:
+            raise ValueError("Unexpected offline dump format")
+        self._file = validated._file
         self._lock = threading.Lock()
 
     def get_range(self, prefix: str, *, ntlm: bool) -> dict[str, int]:
@@ -270,10 +267,12 @@ class _OfflineFileBackend:
 class _OfflineCompactBackend:
     backend_name: ServerBackendKind = "offline"
 
-    def __init__(self, file_path: Path, *, ntlm: bool) -> None:
-        self._ntlm = ntlm
-        self.mode_name: ServerModeKind = "ntlm" if ntlm else "sha1"
-        self._reader = CompactIndexReader(file_path, ntlm=ntlm)
+    def __init__(self, validated: OfflinePasswordsClient) -> None:
+        self._ntlm = validated.ntlm
+        self.mode_name: ServerModeKind = "ntlm" if self._ntlm else "sha1"
+        if validated._compact is None:
+            raise ValueError("Unexpected offline dump format")
+        self._reader = validated._compact
 
     def get_range(self, prefix: str, *, ntlm: bool) -> dict[str, int]:
         _check_offline_mode(configured_ntlm=self._ntlm, requested_ntlm=ntlm)
@@ -474,29 +473,27 @@ class PwnedRangeServer:
         self._access_log = access_log
         self._metrics = ServerMetrics()
 
-        offline_path: Path | None = None
-        offline_format: OfflineFormat | None = None
-        if offline_db is not None:
-            offline_path = Path(offline_db)
-            with OfflinePasswordsClient(offline_path, ntlm=ntlm) as validated:
-                offline_format = validated.format
-            if offline_format == "bloom":
-                raise ValueError(
-                    "Bloom filters cannot serve /range/<prefix> suffix lists; "
-                    "use a text dump, per-prefix directory, or compact binary index."
-                )
-
-        self._httpd = _RangeThreadingHTTPServer((host, port), self)
-
         self._backend: _RangeBackend
-        try:
-            if offline_path is not None:
-                if offline_format == "directory":
+        with ExitStack() as cleanup:
+            validated = None
+            if offline_db is not None:
+                validated = cleanup.enter_context(OfflinePasswordsClient(offline_db, ntlm=ntlm))
+                if validated.format == "bloom":
+                    raise ValueError(
+                        "Bloom filters cannot serve /range/<prefix> suffix lists; "
+                        "use a text dump, per-prefix directory, or compact binary index."
+                    )
+
+            self._httpd = _RangeThreadingHTTPServer((host, port), self)
+            cleanup.callback(self._httpd.server_close)
+            # Keep the validated handles even if the dump is replaced during startup.
+            if validated is not None:
+                if validated.format == "directory":
                     self._backend = _OfflineDirectoryBackend(validated)
-                elif offline_format == "compact":
-                    self._backend = _OfflineCompactBackend(offline_path, ntlm=ntlm)
+                elif validated.format == "compact":
+                    self._backend = _OfflineCompactBackend(validated)
                 else:
-                    self._backend = _OfflineFileBackend(offline_path, ntlm=ntlm)
+                    self._backend = _OfflineFileBackend(validated)
             else:
                 self._backend = _UpstreamProxyBackend(
                     user_agent=user_agent,
@@ -506,10 +503,7 @@ class PwnedRangeServer:
                     upstream_pad=upstream_pad,
                     http_client=http_client,
                 )
-        except BaseException:
-            # The server references self, so the bound socket would otherwise outlive us.
-            self._httpd.server_close()
-            raise
+            cleanup.pop_all()  # close() now owns the listener and backend.
 
     @property
     def server_address(self) -> tuple[str, int]:

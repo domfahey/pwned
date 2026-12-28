@@ -1075,3 +1075,24 @@ class TestReadFileRangeMalformedLines:
     def test_ntlm_dump_ignores_sha1_width_probe(self, tmp_path: Path) -> None:
         body = "A" * 32 + ":1\n" + "F" * 40 + ":1\n" + "B" * 32 + ":2\n"
         assert self._read(tmp_path, body, "BBBBB", ntlm=True) == {"B" * 27: 2}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace an open file")
+def test_server_keeps_validated_dump_across_bind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pwned import server as server_module
+
+    dump = _write_dump(tmp_path / "dump", [("A" * 40, 7)])
+    replacement = _write_dump(tmp_path / "other", [("A" * 32, 9)])
+
+    class FakeListener:
+        def __init__(self, *args: object) -> None:
+            replacement.replace(dump)
+
+        def server_close(self) -> None:
+            pass
+
+    monkeypatch.setattr(server_module, "_RangeThreadingHTTPServer", FakeListener)
+    with PwnedRangeServer(offline_db=dump) as server:
+        assert server.lookup_range("AAAAA") == {"A" * 35: 7}

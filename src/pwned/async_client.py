@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from pydantic import TypeAdapter, ValidationError
 
 from pwned.cache import ResponseCache, _service_cache_key
 from pwned.client import (
@@ -123,16 +124,22 @@ class AsyncHIBPClient:
         # Unreachable: 429 on final attempt raises, all other status codes return or raise.
         raise RateLimitError("Rate limit exceeded after retries")  # pragma: no cover
 
-    async def _get_cached_or_fetch(self, path: str, params: dict[str, str] | None = None) -> bytes:
+    async def _get_cached_or_fetch[T](
+        self, path: str, adapter: TypeAdapter[T], params: dict[str, str] | None = None
+    ) -> T:
         if self._cache is not None:
             key = _service_cache_key(_cache_key(path, params), self._client.base_url, BASE_URL)
             cached = self._cache.get(key)
             if cached is not None:
-                return cached
+                try:
+                    return adapter.validate_json(cached)
+                except ValidationError:
+                    pass  # Refetch invalid entries written by earlier versions.
         resp = await self._request("GET", path, params=params or {})
+        result = adapter.validate_json(resp.content)
         if self._cache is not None:
             self._cache.set(key, resp.content)
-        return resp.content
+        return result
 
     async def get_breaches(
         self,
@@ -142,8 +149,7 @@ class AsyncHIBPClient:
         include_unverified: bool = True,
     ) -> list[Breach]:
         params = _build_breaches_params(domain, is_spam_list, include_unverified)
-        content = await self._get_cached_or_fetch("/breaches", params=params)
-        return _breaches_adapter.validate_json(content)
+        return await self._get_cached_or_fetch("/breaches", _breaches_adapter, params=params)
 
     async def get_breach(self, name: str) -> Breach:
         resp = await self._request("GET", f"/breach/{quote(name, safe='')}")
@@ -154,12 +160,12 @@ class AsyncHIBPClient:
         return Breach.model_validate_json(resp.content)
 
     async def get_data_classes(self) -> list[str]:
-        content = await self._get_cached_or_fetch("/dataclasses")
-        return _str_list_adapter.validate_json(content)
+        return await self._get_cached_or_fetch("/dataclasses", _str_list_adapter)
 
     async def get_data_class_descriptions(self) -> list[DataClassDescription]:
-        content = await self._get_cached_or_fetch("/dataclasses/descriptions")
-        return _data_class_descriptions_adapter.validate_json(content)
+        return await self._get_cached_or_fetch(
+            "/dataclasses/descriptions", _data_class_descriptions_adapter
+        )
 
     async def get_account_breaches(
         self,
@@ -278,14 +284,24 @@ class AsyncHIBPClient:
             breaches = await breaches_coro
             return SearchResult(breaches=breaches, pastes=[], stealer_logs=None)
 
-        pastes_coro = _empty_if_not_found(self.get_pastes(account))
+        breaches_task = asyncio.create_task(breaches_coro)
+        pastes_task = asyncio.create_task(_empty_if_not_found(self.get_pastes(account)))
+        tasks: list[asyncio.Task[Any]] = [breaches_task, pastes_task]
+        logs_task = None
         if include_stealer_logs:
-            breaches, pastes, stealer_logs = await asyncio.gather(
-                breaches_coro,
-                pastes_coro,
-                _empty_if_not_found(self.get_stealer_logs_by_email(account)),
+            logs_task = asyncio.create_task(
+                _empty_if_not_found(self.get_stealer_logs_by_email(account))
             )
-            return SearchResult(breaches=breaches, pastes=pastes, stealer_logs=stealer_logs)
-
-        breaches, pastes = await asyncio.gather(breaches_coro, pastes_coro)
-        return SearchResult(breaches=breaches, pastes=pastes, stealer_logs=None)
+            tasks.append(logs_task)
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        return SearchResult(
+            breaches=breaches_task.result(),
+            pastes=pastes_task.result(),
+            stealer_logs=logs_task.result() if logs_task is not None else None,
+        )

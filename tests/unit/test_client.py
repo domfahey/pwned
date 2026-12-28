@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Iterator
 from datetime import date, datetime
+from pathlib import Path
 from unittest.mock import call, patch
 
 import httpx
@@ -11,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 from pytest_httpx import HTTPXMock
 
+from pwned.async_client import AsyncHIBPClient
 from pwned.cache import ResponseCache
 from pwned.client import (
     MAX_ERROR_MESSAGE_LEN,
@@ -1136,3 +1139,86 @@ class TestRetryJitter:
         ):
             assert c.get_breaches() == []
         mock_sleep.assert_called_once_with(5.0)
+
+
+def test_nested_error_body_preserves_http_error(client: HIBPClient, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        status_code=403,
+        headers={"content-type": "application/json"},
+        content=b"[" * 10000 + b"]" * 10000,
+    )
+    with pytest.raises(ForbiddenError, match="Forbidden"):
+        client.get_breaches()
+
+
+def test_cache_query_boundaries(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(json=[])
+    httpx_mock.add_response(json=[{"Name": "Example"}])
+    with HIBPClient(cache=ResponseCache(tmp_path)) as client:
+        assert client.get_breaches(domain="example.org&isSpamList=false") == []
+        breaches = client.get_breaches(domain="example.org", is_spam_list=False)
+        assert [b.name for b in breaches] == ["Example"]
+
+
+def test_malformed_catalog_does_not_poison_cache(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    cache = ResponseCache(tmp_path)
+    httpx_mock.add_response(json={"bad": "schema"})
+    httpx_mock.add_response(json=[{"Name": "Recovered"}])
+    with HIBPClient(cache=cache) as client:
+        with pytest.raises(ValidationError):
+            client.get_breaches()
+        assert cache.get("/breaches") is None
+        cache.set("/breaches", b"{}")
+        assert client.get_breaches()[0].name == "Recovered"
+        assert client.get_breaches()[0].name == "Recovered"
+
+    async def check_async() -> None:
+        async with AsyncHIBPClient(cache=cache) as client:
+            with pytest.raises(ValidationError):
+                await client.get_data_classes()
+            assert cache.get("/dataclasses") is None
+            cache.set("/dataclasses", b"{}")
+            assert await client.get_data_classes() == ["Emails"]
+            assert await client.get_data_classes() == ["Emails"]
+
+    httpx_mock.add_response(json={})
+    httpx_mock.add_response(json=["Emails"])
+    asyncio.run(check_async())
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_partial_json_response_is_not_a_complete_catalog(
+    httpx_mock: HTTPXMock, is_async: bool
+) -> None:
+    httpx_mock.add_response(
+        status_code=206, json=["Emails"], headers={"Content-Range": "items 0-0/2"}
+    )
+    cache = ResponseCache()
+
+    async def check() -> None:
+        async with AsyncHIBPClient(cache=cache) as client:
+            await client.get_data_classes()
+
+    with pytest.raises(HIBPError, match="HTTP 206"):
+        if is_async:
+            asyncio.run(check())
+        else:
+            with HIBPClient(cache=cache) as client:
+                client.get_data_classes()
+    assert cache.get("/dataclasses") is None
+
+
+@pytest.mark.parametrize("raw", ["1_0", "+42", "１２", "-0"])
+def test_invalid_retry_seconds_are_not_reported_as_valid(raw: str) -> None:
+    response = httpx.Response(429, headers={b"Retry-After": raw.encode()})
+    assert _parse_raw_retry_after(response) is None
+    if raw != "-0":
+        assert _parse_retry_after(response) == 2
+
+
+def test_retry_delay_handles_decimal_headers_beyond_integer_limit() -> None:
+    huge = httpx.Response(429, headers={"Retry-After": "9" * 5000})
+    padded = httpx.Response(429, headers={"Retry-After": "0" * 5000 + "7"})
+    assert _parse_retry_after(huge) == MAX_RETRY_AFTER
+    assert _parse_retry_after(padded) == 7
+    assert _parse_raw_retry_after(padded) == 7

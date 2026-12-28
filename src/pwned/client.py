@@ -5,10 +5,10 @@ import re
 import secrets
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from pwned.cache import ResponseCache, _service_cache_key
 from pwned.config import DEFAULT_USER_AGENT
@@ -91,7 +91,7 @@ def _extract_error_message(resp: httpx.Response) -> str | None:
         return None
     try:
         body = resp.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         if content_type not in ("", "text/plain"):
             return None
         text = resp.text.strip()
@@ -109,22 +109,27 @@ def _extract_error_message(resp: httpx.Response) -> str | None:
 
 def _parse_retry_after(resp: httpx.Response) -> int:
     """Parse and clamp Retry-After seconds to 0..MAX_RETRY_AFTER, defaulting to 2."""
-    try:
-        return max(0, min(int(resp.headers.get("retry-after", "2")), MAX_RETRY_AFTER))
-    except ValueError:
+    raw = resp.headers.get("retry-after", "").strip(" \t")
+    if re.fullmatch(r"-[0-9]+", raw):
+        return 0
+    if not raw.isascii() or not raw.isdecimal():
         return 2
+    # Bound conversion even when the header exceeds Python's integer digit limit.
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_RETRY_AFTER)):
+        return MAX_RETRY_AFTER
+    return min(int(digits), MAX_RETRY_AFTER)
 
 
 def _parse_raw_retry_after(resp: httpx.Response) -> int | None:
     """Return parsed non-negative Retry-After seconds if present and valid, else None."""
-    raw = resp.headers.get("retry-after")
-    if raw is None:
+    raw = resp.headers.get("retry-after", "").strip(" \t")
+    if not raw.isascii() or not raw.isdecimal():
         return None
     try:
-        value = int(raw)
+        return int(raw.lstrip("0") or "0")
     except ValueError:
         return None
-    return value if value >= 0 else None
 
 
 def _validate_retry_jitter(retry_jitter: float) -> float:
@@ -153,6 +158,8 @@ def _build_headers(api_key: str | None, user_agent: str) -> dict[str, str]:
 
 def _raise_for_error_response(resp: httpx.Response) -> None:
     """Raise the appropriate HIBPError subclass for an HTTP error response."""
+    if resp.status_code == 206:
+        raise HIBPError("HTTP 206: unexpected partial response")
     if resp.status_code == 400:
         detail = _extract_error_message(resp)
         msg = f"HTTP 400: {detail}" if detail else "HTTP 400"
@@ -227,7 +234,7 @@ def _build_account_breaches_params(
 def _cache_key(path: str, params: dict[str, str] | None = None) -> str:
     if not params:
         return path
-    query = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    query = urlencode(sorted(params.items()))
     return f"{path}?{query}"
 
 
@@ -294,16 +301,22 @@ class HIBPClient:
         # Unreachable: 429 on final attempt raises, all other status codes return or raise.
         raise RateLimitError("Rate limit exceeded after retries")  # pragma: no cover
 
-    def _get_cached_or_fetch(self, path: str, params: dict[str, str] | None = None) -> bytes:
+    def _get_cached_or_fetch[T](
+        self, path: str, adapter: TypeAdapter[T], params: dict[str, str] | None = None
+    ) -> T:
         if self._cache is not None:
             key = _service_cache_key(_cache_key(path, params), self._client.base_url, BASE_URL)
             cached = self._cache.get(key)
             if cached is not None:
-                return cached
+                try:
+                    return adapter.validate_json(cached)
+                except ValidationError:
+                    pass  # Refetch invalid entries written by earlier versions.
         resp = self._request("GET", path, params=params or {})
+        result = adapter.validate_json(resp.content)
         if self._cache is not None:
             self._cache.set(key, resp.content)
-        return resp.content
+        return result
 
     def get_breaches(
         self,
@@ -313,8 +326,7 @@ class HIBPClient:
         include_unverified: bool = True,
     ) -> list[Breach]:
         params = _build_breaches_params(domain, is_spam_list, include_unverified)
-        content = self._get_cached_or_fetch("/breaches", params=params)
-        return _breaches_adapter.validate_json(content)
+        return self._get_cached_or_fetch("/breaches", _breaches_adapter, params=params)
 
     def get_breach(self, name: str) -> Breach:
         resp = self._request("GET", f"/breach/{quote(name, safe='')}")
@@ -325,12 +337,12 @@ class HIBPClient:
         return Breach.model_validate_json(resp.content)
 
     def get_data_classes(self) -> list[str]:
-        content = self._get_cached_or_fetch("/dataclasses")
-        return _str_list_adapter.validate_json(content)
+        return self._get_cached_or_fetch("/dataclasses", _str_list_adapter)
 
     def get_data_class_descriptions(self) -> list[DataClassDescription]:
-        content = self._get_cached_or_fetch("/dataclasses/descriptions")
-        return _data_class_descriptions_adapter.validate_json(content)
+        return self._get_cached_or_fetch(
+            "/dataclasses/descriptions", _data_class_descriptions_adapter
+        )
 
     def get_account_breaches(
         self,

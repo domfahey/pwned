@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from html.parser import HTMLParser
 
 _TAG_RE = re.compile(r"<[^>]*>")
-_RANGE_SUFFIX_RE = re.compile(r"[0-9A-F]+")
+_RANGE_SUFFIX_RE = re.compile(r"[0-9A-Fa-f]+")
 
 
 class _HTMLStripper(HTMLParser):
@@ -22,8 +22,15 @@ class _HTMLStripper(HTMLParser):
         return "".join(self._parts)
 
 
+def _bounded_decimal_reference(match: re.Match[str]) -> str:
+    # Avoid Python's integer digit limit. Unicode ends at U+10FFFF (seven digits).
+    digits = match[0].lstrip("0") or "0"
+    return digits if len(digits) <= 7 else "1114112"
+
+
 def strip_html(text: str) -> str:
     """Strip HTML tags and decode character references."""
+    text = re.sub(r"(?<=&#)[0-9]{8,}", _bounded_decimal_reference, text)
     stripper = _HTMLStripper()
     try:
         stripper.feed(text)
@@ -60,19 +67,21 @@ def parse_input_lines(
     return result
 
 
-def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dict[str, int]:
+def _parse_range_response(
+    text: str, *, suffix_length: int | None = None, skip_invalid: bool = False
+) -> dict[str, int]:
     """Parse positive counts. Validate every nonblank row when a width is specified."""
     results: dict[str, int] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
         suffix, _, raw_count = line.partition(":")
-        suffix = suffix.strip().upper()
+        suffix = suffix.strip()
         raw_count = raw_count.strip()
         try:
             count = int(raw_count)
         except ValueError:
-            if suffix_length is not None:
+            if suffix_length is not None and not skip_invalid:
                 raise
             continue
         if suffix_length is not None and (
@@ -81,10 +90,12 @@ def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dic
             or not raw_count.isascii()
             or not raw_count.isdecimal()
         ):
+            if skip_invalid:
+                continue
             raise ValueError("Malformed password range for the requested hash mode")
         # Padded responses include fake entries with count=0; only report genuine matches.
         if suffix and count > 0:
-            results[suffix] = count
+            results[suffix.upper()] = count
     return results
 
 

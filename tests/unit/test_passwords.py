@@ -12,6 +12,7 @@ from pytest_httpx import HTTPXMock
 from pwned.cache import ResponseCache
 from pwned.client import HIBPError, RateLimitError
 from pwned.config import DEFAULT_USER_AGENT
+from pwned.offline import _validate_hash
 from pwned.passwords import (
     BASE_URL,
     AsyncPwnedPasswordsClient,
@@ -20,6 +21,8 @@ from pwned.passwords import (
     _md4,
     _ntlm_hash,
     _parse_range_response,
+    _validate_full_hash,
+    _validate_prefix,
 )
 
 SHA1_PASSWORD = hashlib.sha1(b"password").hexdigest().upper()
@@ -898,3 +901,78 @@ class TestPasswordsCache:
 
         asyncio.run(run())
         assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("width", [27, 35])
+def test_strict_range_rejects_unicode_expansion(width: int) -> None:
+    # The ligature uppercases to two ASCII Fs, colliding with a real suffix.
+    valid = "a" * (width - 2) + "ff"
+    malformed = valid[:-2] + "ﬀ"
+    with pytest.raises(ValueError):
+        _parse_range_response(f"{valid}:7\r\n{malformed}:1", suffix_length=width)
+
+
+@pytest.mark.parametrize("ntlm", [False, True])
+def test_non_hex_input_rejected_before_normalization(ntlm: bool) -> None:
+    digest = "A" * (30 if ntlm else 38) + "ﬀ"
+    with pytest.raises(ValueError, match="hexadecimal"):
+        _validate_full_hash(digest, ntlm=ntlm)
+    with pytest.raises(ValueError, match="hexadecimal"):
+        _validate_hash(digest, ntlm=ntlm)
+    with pytest.raises(ValueError, match="hexadecimal"):
+        _validate_prefix("abcﬀ")
+
+
+@pytest.mark.parametrize("ntlm", [False, True])
+@pytest.mark.parametrize("bad_row", ["{suffix}:+1", "{suffix}:１", "{stem}ﬀ:1"])
+def test_partial_range_only_recovers_valid_rows(
+    httpx_mock: HTTPXMock, ntlm: bool, bad_row: str
+) -> None:
+    stem = "A" * (25 if ntlm else 33)
+    suffix = stem + "FF"
+    malformed = bad_row.format(stem=stem, suffix=suffix)
+    httpx_mock.add_response(text=f"{suffix}:7\n{malformed}\n")
+    with PwnedPasswordsClient() as client:
+        assert client.check_hash(PREFIX + suffix, ntlm=ntlm) == 7
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_cache_round_trips_decoded_range(httpx_mock: HTTPXMock, is_async: bool) -> None:
+    httpx_mock.add_response(
+        headers={"Content-Type": "text/plain; charset=utf-16"},
+        content=RANGE_RESPONSE.encode("utf-16"),
+    )
+    cache = ResponseCache()
+
+    async def check() -> None:
+        async with AsyncPwnedPasswordsClient(cache=cache) as client:
+            for _ in range(2):
+                assert await client.check_hash(SHA1_PASSWORD) == 3861493
+
+    if is_async:
+        asyncio.run(check())
+    else:
+        with PwnedPasswordsClient(cache=cache) as client:
+            for _ in range(2):
+                assert client.check_hash(SHA1_PASSWORD) == 3861493
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("status", [204, 206])
+def test_incomplete_range_cannot_establish_absence(
+    httpx_mock: HTTPXMock, is_async: bool, status: int
+) -> None:
+    httpx_mock.add_response(status_code=status, text="" if status == 204 else "A" * 35 + ":2\n")
+    cache = ResponseCache()
+
+    async def check() -> None:
+        async with AsyncPwnedPasswordsClient(cache=cache) as client:
+            await client.check_hash(SHA1_PASSWORD)
+
+    with pytest.raises(HIBPError, match=f"HTTP {status}"):
+        if is_async:
+            asyncio.run(check())
+        else:
+            with PwnedPasswordsClient(cache=cache) as client:
+                client.check_hash(SHA1_PASSWORD)
+    assert cache.get(f"pwnedpasswords:/range/{PREFIX}?mode=sha1") is None
