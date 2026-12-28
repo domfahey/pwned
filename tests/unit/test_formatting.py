@@ -1419,3 +1419,12 @@ def test_monitor_sarif_skips_empty_alias_findings() -> None:
     results = json.loads(format_output(report, fmt="sarif"))["runs"][0]["results"]
     assert len(results) == 1
     assert "actual@example.test" in results[0]["message"]["text"]
+
+
+def test_table_linebreaks_in_keys_do_not_split_rows() -> None:
+    data = {"空\r\nalias": ["Demo"]}
+    for payload in (data, [data]):
+        output = format_output(payload, fmt="table")
+        assert len(output.splitlines()) == 3
+        assert "空 alias" in output
+        assert "Demo" in output

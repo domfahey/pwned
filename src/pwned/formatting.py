@@ -238,12 +238,13 @@ def _format_table(serialized: Any) -> str:
             rows = [
                 [_truncate_cell(_format_cell(k, row.get(k))) for k in headers] for row in serialized
             ]
-            return _render_table(headers, rows)
+            return _render_table([_normalize_linebreaks(h) for h in headers], rows)
         rows = [[_truncate_cell(_format_cell("value", item))] for item in serialized]
         return _render_table(["Value"], rows)
     if isinstance(serialized, dict):
         rows = [
-            [str(k), _normalize_linebreaks(_format_cell(str(k), v))] for k, v in serialized.items()
+            [_normalize_linebreaks(str(k)), _normalize_linebreaks(_format_cell(str(k), v))]
+            for k, v in serialized.items()
         ]
         return _render_table(["Field", "Value"], rows)
     return _render_table(["Value"], [[_truncate_cell(_format_cell("value", serialized))]])
