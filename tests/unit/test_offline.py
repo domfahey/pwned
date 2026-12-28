@@ -941,3 +941,26 @@ class TestCompactAndBloomFormats:
 
         with pytest.raises(ValueError, match="NTLM hashes.*SHA1 mode"):
             OfflinePasswordsClient(bloom_path, ntlm=False)
+
+
+def test_mode_probe_and_lookup_share_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = "A" * 40
+    dump = _write_dump(tmp_path / "dump", [(digest, 7)])
+    replacement = _write_dump(tmp_path / "replacement", [("B" * 32, 4)])
+    original = Path.open
+    opens = 0
+
+    def racing_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal opens
+        handle = original(path, *args, **kwargs)
+        if path == dump:
+            opens += 1
+            if opens == 2:  # Format sniff, then mode probe.
+                replacement.replace(dump)
+        return handle
+
+    monkeypatch.setattr(Path, "open", racing_open)
+    with OfflinePasswordsClient(dump) as client:
+        assert client.check_hash(digest) == 7

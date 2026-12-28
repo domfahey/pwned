@@ -26,15 +26,14 @@ _DIRECTORY_UNAVAILABLE = "Offline directory unavailable; reopen it to verify its
 _CONVERSION_PREFIX = ".pwned-convert-"
 
 
-def _sample_mode(path: Path, *, suffixes: bool) -> str | None:
+def _sample_mode(handle: BinaryIO, *, suffixes: bool) -> str | None:
     """Infer the mode from the first usable record."""
-    with path.open("rb") as handle:
-        for line in handle:
-            key, sep, count = line.strip().partition(b":")
-            if sep and count.isdigit() and _HEX_BYTES.fullmatch(key):
-                width = len(key) + (5 if suffixes else 0)
-                if width in (_NTLM_HEX_LEN, _SHA1_HEX_LEN):
-                    return "ntlm" if width == _NTLM_HEX_LEN else "sha1"
+    for line in handle:
+        key, sep, count = line.strip().partition(b":")
+        if sep and count.isdigit() and _HEX_BYTES.fullmatch(key):
+            width = len(key) + (5 if suffixes else 0)
+            if width in (_NTLM_HEX_LEN, _SHA1_HEX_LEN):
+                return "ntlm" if width == _NTLM_HEX_LEN else "sha1"
     return None
 
 
@@ -62,11 +61,13 @@ def _detect_directory_mode(directory: Path) -> str | None:
                 continue
             path = Path(entry.path)
             if entry.name[:5] == entry.name[:5].upper():
-                mode = _sample_mode(path, suffixes=True)
+                with path.open("rb") as shard:
+                    mode = _sample_mode(shard, suffixes=True)
                 if mode is not None:
                     return mode
             elif legacy_mode is None and not entry.is_symlink():
-                mode = _sample_mode(path, suffixes=True)
+                with path.open("rb") as shard:
+                    mode = _sample_mode(shard, suffixes=True)
                 if mode is not None and _is_range_file(path, 27 if mode == "ntlm" else 35):
                     legacy_mode = mode
     return legacy_mode or _read_directory_mode(directory)
@@ -200,16 +201,20 @@ class OfflinePasswordsClient:
                 if _detect_directory_mode(self._directory_path) != mode:
                     raise OSError(_DIRECTORY_UNAVAILABLE)
             else:
-                mode = _sample_mode(self._path, suffixes=False)
+                self._file = self._path.open("rb")
+                try:
+                    mode = _sample_mode(self._file, suffixes=False)
+                except BaseException:
+                    self._file.close()
+                    raise
             expected_mode = "ntlm" if ntlm else "sha1"
             if mode is not None and mode != expected_mode:
+                self.close()
                 kind = "directory" if self.is_directory else "file"
                 raise ValueError(
                     f"Offline {kind} {self._path} contains {mode.upper()} hashes, "
                     f"but client was opened in {expected_mode.upper()} mode"
                 )
-            if not self.is_directory:
-                self._file = self._path.open("rb")
 
     @property
     def path(self) -> Path:
