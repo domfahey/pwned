@@ -200,7 +200,19 @@ def write_output_file(path: Path, content: str, *, force: bool = False) -> None:
             os.unlink(tmp_name)
 
 
-def render_output(ctx: click.Context, data: Any) -> None:
+def check_output_path(ctx: click.Context, target: Path | None) -> None:
+    """Reject a report destination that would replace another command artifact."""
+    report: Path | None = ctx.obj.get("outfile")
+    if report is None or target is None:
+        return
+    if report.resolve() == target.resolve() or (
+        report.exists() and target.exists() and report.samefile(target)
+    ):
+        raise click.UsageError(f"--outfile conflicts with {target}.")
+
+
+def render_output(ctx: click.Context, data: Any, *, protect: Path | None = None) -> None:
+    check_output_path(ctx, protect)
     fmt = get_output_format(ctx)
     formatted = format_output(data, fmt=fmt)
     outfile: Path | None = ctx.obj.get("outfile")

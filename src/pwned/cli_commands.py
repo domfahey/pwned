@@ -26,6 +26,7 @@ from pwned.cli_helpers import (
     CheckFailures,
     ExitCode,
     FileOrStoreError,
+    check_output_path,
     emit_text,
     get_cache,
     get_output_format,
@@ -776,12 +777,8 @@ def _check_stats_path(
         )
     ):
         raise click.UsageError("--outfile cannot replace an offline range or index.")
-    for target in (output, index):
-        if target is not None and (
-            report == target.parent.resolve() / target.name
-            or (report.exists() and target.exists() and report.samefile(target))
-        ):
-            raise click.UsageError("--outfile must differ from the offline output and index.")
+    check_output_path(ctx, output)
+    check_output_path(ctx, index)
 
 
 @offline.command("download")
@@ -1050,6 +1047,7 @@ def domain_report(
     fail_if_pwned: bool,
 ) -> None:
     """Generate an aggregated breach exposure report for a verified domain."""
+    check_output_path(ctx, history_db)
     settings = ctx.obj["settings"]
     api_key = require_api_key(ctx)
     with HIBPClient(
@@ -1065,7 +1063,7 @@ def domain_report(
         )
     if report.catalog_warning:
         click.echo(f"Warning: {report.catalog_warning}", err=True)
-    render_output(ctx, report)
+    render_output(ctx, report, protect=history_db)
     _maybe_notify(
         notify_webhook,
         cast(WebhookFormat, webhook_format),
@@ -1153,6 +1151,8 @@ def monitor(
 
     settings = ctx.obj["settings"]
     api_key = require_api_key(ctx)
+    history_db = db_path if db_path is not None else config.db_path
+    check_output_path(ctx, history_db)
     root = ctx.find_root()
     format_explicit = any(
         root.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE
@@ -1184,7 +1184,7 @@ def monitor(
                 ),
                 pagerduty_routing_key_override=pagerduty_routing_key,
                 on_error=failures,
-                on_report=lambda data: render_output(ctx, data),
+                on_report=lambda data: render_output(ctx, data, protect=history_db),
             )
         except (ValidationError, BaselineError):
             raise

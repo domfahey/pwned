@@ -694,3 +694,33 @@ def test_offline_stats_cannot_replace_range_or_index(cli_runner: CliRunner, name
         )
     assert result.exit_code == 2
     download.assert_not_called()
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_monitor_report_cannot_replace_history(
+    cli_runner: CliRunner, httpx_mock: HTTPXMock, override: bool
+) -> None:
+    db = Path("history.db")
+    with ExposureHistoryStore(db):
+        pass
+    Path("pwned.toml").write_text('[monitor]\ndb = "history.db"\n' + MONITOR)
+    httpx_mock.add_response(json={"ops": ["Demo"]}, is_optional=True)
+    args = ["--db", str(db.absolute())] if override else []
+    result = cli_runner.invoke(cli, ["monitor", *args, "--outfile", str(db), "--force"])
+    assert db.read_bytes().startswith(b"SQLite format 3")
+    assert result.exit_code == 2
+    assert "--outfile" in result.stderr
+
+
+def test_domain_report_cannot_replace_history(cli_runner: CliRunner, httpx_mock: HTTPXMock) -> None:
+    db = Path("history.db")
+    with ExposureHistoryStore(db):
+        pass
+    httpx_mock.add_response(json={}, is_optional=True)
+    httpx_mock.add_response(json=[], is_optional=True)
+    result = cli_runner.invoke(
+        cli,
+        ["domain-report", "example.test", "--history-db", str(db), "--outfile", str(db), "--force"],
+    )
+    assert db.read_bytes().startswith(b"SQLite format 3")
+    assert result.exit_code == 2
