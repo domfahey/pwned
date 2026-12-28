@@ -3235,3 +3235,20 @@ def test_index_cannot_replace_single_file_dump(tmp_path: Path, httpx_mock: HTTPX
         asyncio.run(download_offline_db(target, end_prefix=1, etag_cache_path=target))
     assert target.read_bytes() == b"original"
     assert not httpx_mock.get_requests()
+
+
+def test_single_file_no_overwrite_at_publication(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    target = tmp_path / "dump"
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+
+    def concurrent_writer(done: int, total: int) -> None:
+        assert done == total
+        target.write_bytes(b"other writer")
+
+    with pytest.raises(FileExistsError):
+        asyncio.run(
+            download_offline_db(
+                target, end_prefix=1, overwrite=False, on_progress=concurrent_writer
+            )
+        )
+    assert target.read_bytes() == b"other writer"

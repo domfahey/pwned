@@ -108,7 +108,11 @@ def _retry_delay(attempt: int) -> float:
 
 @contextlib.contextmanager
 def _atomic_open(
-    target: Path, *, refresh: bool = False, original: os.stat_result | None = None
+    target: Path,
+    *,
+    refresh: bool = False,
+    exclusive: bool = False,
+    original: os.stat_result | None = None,
 ) -> Iterator[IO[str]]:
     """Write a sibling temp file and atomically publish it on success."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -121,8 +125,8 @@ def _atomic_open(
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             yield handle
-        if refresh and original is None:
-            _publish_new_shard(tmp_path, target)
+        if exclusive or (refresh and original is None):
+            _publish_new_shard(tmp_path, target, locked=refresh)
         else:
             if original is not None:
                 _check_refresh_file(target, original)
@@ -133,7 +137,7 @@ def _atomic_open(
         raise
 
 
-def _publish_new_shard(source: Path, destination: Path) -> None:
+def _publish_new_shard(source: Path, destination: Path, *, locked: bool = True) -> None:
     """Publish a new range without clobbering a file that appeared during download."""
     if os.name == "nt":
         os.rename(source, destination)
@@ -143,7 +147,11 @@ def _publish_new_shard(source: Path, destination: Path) -> None:
     except OSError as exc:
         if exc.errno not in {errno.EPERM, errno.ENOSYS, errno.ENOTSUP}:
             raise
-        _rename_without_replacement(source, destination)
+        if locked:
+            _rename_without_replacement(source, destination)
+        elif not try_exclusive_rename(source, destination):
+            # Single-file downloads hold no lock for a check-then-rename fallback.
+            raise
     else:
         source.unlink()
 
@@ -155,10 +163,11 @@ def _merge_shards(
     end_prefix: int,
     *,
     ntlm: bool,
+    overwrite: bool,
 ) -> int:
     """Merge sorted shards into `output_path` atomically and return total hashes written."""
     hashes_written = 0
-    with _atomic_open(output_path) as handle:
+    with _atomic_open(output_path, exclusive=not overwrite) as handle:
         for prefix_int in range(start_prefix, end_prefix):
             prefix = f"{prefix_int:05X}"
             shard_path = work_dir / prefix[:2] / f"{prefix}.txt"
@@ -876,7 +885,9 @@ async def _download_offline_db(
             _save_etags(index_path, etags, mode=index_mode)
 
     if not directory:
-        hashes_written = _merge_shards(output_path, work_dir, start_prefix, end_prefix, ntlm=ntlm)
+        hashes_written = _merge_shards(
+            output_path, work_dir, start_prefix, end_prefix, ntlm=ntlm, overwrite=overwrite
+        )
         if index_path is None:
             # Without ETag revalidation, shards are no longer needed once merged.
             shutil.rmtree(work_dir)
