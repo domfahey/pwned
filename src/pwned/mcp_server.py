@@ -494,9 +494,7 @@ class MCPServer:
         if not isinstance(method, str):
             return _error_response(message.get("id"), -32600, "Invalid Request")
 
-        if method == "notifications/initialized" or (
-            method.startswith("notifications/") and "id" not in message
-        ):
+        if "id" not in message or method == "notifications/initialized":
             return None
 
         req_id = message.get("id")
@@ -516,8 +514,6 @@ class MCPServer:
         if method == "tools/call":
             return self._handle_tools_call(req_id, message)
 
-        if "id" not in message:
-            return None
         return _error_response(req_id, -32601, "Method not found")
 
 

@@ -929,3 +929,8 @@ def test_stdio_recovers_from_json_decoder_limits(bad: str) -> None:
     error, reply = map(json.loads, output.getvalue().splitlines())
     assert error["error"]["code"] == -32700
     assert reply == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+@pytest.mark.parametrize("method", ["initialize", "ping", "tools/list", "tools/call"])
+def test_notifications_never_emit_replies(method: str) -> None:
+    assert MCPServer().handle_message({"jsonrpc": "2.0", "method": method}) is None
