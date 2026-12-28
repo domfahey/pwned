@@ -417,6 +417,8 @@ def send_github_issue_notification(
                             )
                             comment_resp.raise_for_status()
                             comment_data = decode_response(comment_resp)
+                            if not isinstance(comment_data, dict):
+                                raise HIBPError("GitHub returned an invalid comment response.")
                             return {
                                 "action": "commented",
                                 "number": number,
@@ -433,9 +435,11 @@ def send_github_issue_notification(
             )
             create_resp.raise_for_status()
             issue_data = decode_response(create_resp)
+            if not isinstance(issue_data, dict) or type(issue_data.get("number")) is not int:
+                raise HIBPError("GitHub returned an invalid issue response.")
             return {
                 "action": "created",
-                "number": int(issue_data["number"]),
+                "number": issue_data["number"],
                 "url": str(issue_data.get("html_url", "")),
             }
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:

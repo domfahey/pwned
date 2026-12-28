@@ -793,3 +793,16 @@ def test_github_bad_json_is_notification_error(httpx_mock: Any, stage: str, raw:
     httpx_mock.add_response(content=raw)
     with pytest.raises(HIBPError, match="GitHub"):
         send_github_issue_notification(cfg, ["exposure"], title="Alert")
+
+
+@pytest.mark.parametrize(
+    ("comment", "payload"),
+    [(True, []), (False, []), (False, {}), (False, {"number": True}), (False, {"number": 2.5})],
+)
+def test_github_invalid_post_response(httpx_mock: Any, comment: bool, payload: Any) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", dedup_title=comment)
+    if comment:
+        httpx_mock.add_response(json=[{"title": "Alert", "number": 1}])
+    httpx_mock.add_response(json=payload)
+    with pytest.raises(HIBPError, match="GitHub"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
