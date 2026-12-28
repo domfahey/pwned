@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -560,3 +561,19 @@ class TestRunDoctor:
         assert res_oserr.healthy is False
         assert res_oserr.offline_db_kind == "bloom"
         assert "mmap bloom failed" in {c.name: c for c in res_oserr.checks}["offline_db"].detail
+
+
+def test_cache_disappears_during_inspection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = tmp_path / "entry.json"
+    entry.write_bytes(b"{}")
+    original = Path.stat
+
+    def disappearing_stat(path: Path, **kwargs: Any) -> os.stat_result:
+        info = original(path, **kwargs)
+        if path == entry:
+            entry.unlink()
+        return info
+
+    monkeypatch.setattr(Path, "stat", disappearing_stat)
+    report = run_doctor(cache_dir=tmp_path, check_network=False, api_key_source="none")
+    assert (report.cache_entries, report.cache_bytes) in {(0, 0), (1, 2)}

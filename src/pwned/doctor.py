@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import platform
 import re
+import stat
 from contextlib import nullcontext
 from pathlib import Path
 from typing import BinaryIO, Literal, cast
@@ -67,9 +68,13 @@ def _inspect_cache(cache_dir: Path) -> tuple[int, int]:
     entries = 0
     total_bytes = 0
     for path in cache_dir.glob("*.json"):
-        if path.is_file():
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
             entries += 1
-            total_bytes += path.stat().st_size
+            total_bytes += info.st_size
     return entries, total_bytes
 
 
