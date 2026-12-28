@@ -67,7 +67,9 @@ def parse_input_lines(
     return result
 
 
-def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dict[str, int]:
+def _parse_range_response(
+    text: str, *, suffix_length: int | None = None, skip_invalid: bool = False
+) -> dict[str, int]:
     """Parse positive counts. Validate every nonblank row when a width is specified."""
     results: dict[str, int] = {}
     for line in text.splitlines():
@@ -79,7 +81,7 @@ def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dic
         try:
             count = int(raw_count)
         except ValueError:
-            if suffix_length is not None:
+            if suffix_length is not None and not skip_invalid:
                 raise
             continue
         if suffix_length is not None and (
@@ -88,6 +90,8 @@ def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dic
             or not raw_count.isascii()
             or not raw_count.isdecimal()
         ):
+            if skip_invalid:
+                continue
             raise ValueError("Malformed password range for the requested hash mode")
         # Padded responses include fake entries with count=0; only report genuine matches.
         if suffix and count > 0:

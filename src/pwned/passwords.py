@@ -72,16 +72,17 @@ def _range_http_error(response: httpx.Response) -> HIBPError:
 class _MalformedRangeError(HIBPError):
     """A partial response can establish a positive match, never absence."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, suffix_length: int) -> None:
         super().__init__("Malformed password range response")
-        self.matches = _parse_range_response(text)
+        self.matches = _parse_range_response(text, suffix_length=suffix_length, skip_invalid=True)
 
 
 def _validated_range(text: str, *, ntlm: bool) -> dict[str, int]:
+    width = 27 if ntlm else 35
     try:
-        return _parse_range_response(text, suffix_length=27 if ntlm else 35)
+        return _parse_range_response(text, suffix_length=width)
     except ValueError as exc:
-        raise _MalformedRangeError(text) from exc
+        raise _MalformedRangeError(text, suffix_length=width) from exc
 
 
 def _cached_range(cache: ResponseCache, key: str, *, ntlm: bool) -> dict[str, int] | None:

@@ -921,3 +921,16 @@ def test_non_hex_input_rejected_before_normalization(ntlm: bool) -> None:
         _validate_hash(digest, ntlm=ntlm)
     with pytest.raises(ValueError, match="hexadecimal"):
         _validate_prefix("abcﬀ")
+
+
+@pytest.mark.parametrize("ntlm", [False, True])
+@pytest.mark.parametrize("bad_row", ["{suffix}:+1", "{suffix}:１", "{stem}ﬀ:1"])
+def test_partial_range_only_recovers_valid_rows(
+    httpx_mock: HTTPXMock, ntlm: bool, bad_row: str
+) -> None:
+    stem = "A" * (25 if ntlm else 33)
+    suffix = stem + "FF"
+    malformed = bad_row.format(stem=stem, suffix=suffix)
+    httpx_mock.add_response(text=f"{suffix}:7\n{malformed}\n")
+    with PwnedPasswordsClient() as client:
+        assert client.check_hash(PREFIX + suffix, ntlm=ntlm) == 7
