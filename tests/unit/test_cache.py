@@ -402,3 +402,9 @@ def test_concurrent_clear_counts_only_own_deletions(
     monkeypatch.setattr(Path, "unlink", unlink)
     assert cache.clear() == 1
     assert cache.clear() == 0
+
+
+@pytest.mark.parametrize("ttl", [float("nan"), float("inf"), 10**400], ids=["nan", "inf", "huge"])
+def test_cache_rejects_ttl_that_cannot_produce_a_finite_expiry(tmp_path: Path, ttl: float) -> None:
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        ResponseCache(tmp_path, ttl_seconds=ttl)

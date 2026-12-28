@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -41,8 +42,8 @@ class ResponseCache:
         ttl_seconds: float = DEFAULT_TTL_SECONDS,
         enabled: bool = True,
     ) -> None:
-        if ttl_seconds < 0:
-            raise ValueError("ttl_seconds must be non-negative")
+        if not 0 <= ttl_seconds <= sys.float_info.max:
+            raise ValueError("ttl_seconds must be non-negative and finite")
         self.cache_dir = cache_dir if cache_dir is not None else get_cache_dir()
         self.ttl_seconds = ttl_seconds
         self.enabled = enabled
