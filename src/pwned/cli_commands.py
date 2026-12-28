@@ -1120,10 +1120,18 @@ def monitor(
 
     settings = ctx.obj["settings"]
     api_key = require_api_key(ctx)
-    if config.format is not None and ctx.obj.get("fmt") == "text" and not ctx.obj.get("use_json"):
+    root = ctx.find_root()
+    format_explicit = any(
+        root.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE
+        for name in ("output_format", "fmt", "use_json", "use_markdown")
+    )
+    if config.format is not None and not format_explicit:
         ctx.obj["fmt"] = config.format
     failures = CheckFailures()
-    cache_backend = ResponseCache() if (config.cache or ctx.obj.get("use_cache")) else None
+    use_cache = config.cache
+    if root.get_parameter_source("use_cache") is click.core.ParameterSource.COMMANDLINE:
+        use_cache = ctx.obj["use_cache"]
+    cache_backend = ResponseCache() if use_cache else None
     with HIBPClient(
         api_key=api_key,
         user_agent=settings.user_agent,

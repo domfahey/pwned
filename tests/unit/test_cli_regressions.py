@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -77,6 +78,21 @@ def test_same_file_baseline_reports_change_once(
     for expected in (8, 0):
         result = cli_runner.invoke(cli, args + flags, input=EMAIL + "\n")
         assert result.exit_code == expected, result.output
+
+
+@pytest.mark.parametrize("options", [[], ["--format", "text"], ["--no-cache"]])
+def test_monitor_explicit_defaults_override_toml(
+    cli_runner: CliRunner, api: HTTPXMock, options: list[str]
+) -> None:
+    Path("pwned.toml").write_text('[monitor]\nformat = "json"\ncache = true\n' + MONITOR)
+    with patch("pwned.cli_commands.ResponseCache") as cache:
+        result = cli_runner.invoke(cli, ["monitor", *options])
+    assert result.exit_code == 0, result.output
+    assert cache.call_count == (0 if "--no-cache" in options else 1)
+    if "--format" in options:
+        assert "new_exposures: 1" in result.stdout
+    else:
+        assert json.loads(result.stdout)["new_exposures"] == 1
 
 
 def test_monitor_keeps_account_scopes_separate(cli_runner: CliRunner, api: HTTPXMock) -> None:
