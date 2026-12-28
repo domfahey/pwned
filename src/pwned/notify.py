@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -341,7 +342,9 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     def _validate_repo(cls, value: str) -> str:
         cleaned = value.strip()
         parts = cleaned.split("/")
-        if len(parts) != 2 or not parts[0] or not parts[1] or any(ch.isspace() for ch in cleaned):
+        if len(parts) != 2 or any(
+            part in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts
+        ):
             raise ValueError("GitHub repo must be in 'owner/repo' format.")
         return cleaned
 

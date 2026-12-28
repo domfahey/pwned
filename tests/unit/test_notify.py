@@ -589,6 +589,15 @@ def test_github_issue_notify_config_validation_and_redaction() -> None:
         GitHubIssueNotifyConfig(repo="owner/repo", token="   ")
 
 
+@pytest.mark.parametrize(
+    "repo",
+    ["owner/repo?foo=1", "owner/repo#fragment", "owner/r%2Fname", "a?b/repo", "../repo", "a/."],
+)
+def test_github_repo_rejects_url_syntax(repo: str) -> None:
+    with pytest.raises(ValidationError, match="GitHub repo"):
+        GitHubIssueNotifyConfig(repo=repo, token="ghp_tok")
+
+
 def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: Any) -> None:
     cfg = GitHubIssueNotifyConfig(repo="acme/sec-alerts", token="ghp_token_123")
     data = {"breaches": [{"Name": "Adobe"}]}
