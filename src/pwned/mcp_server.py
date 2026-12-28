@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -486,18 +487,24 @@ class MCPServer:
 
     def handle_message(self, message: Any) -> dict[str, Any] | None:
         """Process a single decoded JSON-RPC 2.0 message and return a response or None."""
-        if not isinstance(message, dict) or message.get("jsonrpc") != JSONRPC_VERSION:
-            req_id = message.get("id") if isinstance(message, dict) else None
-            return _error_response(req_id, -32600, "Invalid Request")
+        if not isinstance(message, dict):
+            return _error_response(None, -32600, "Invalid Request")
+
+        req_id = message.get("id")
+        if (
+            isinstance(req_id, bool)
+            or not isinstance(req_id, (str, int, float, type(None)))
+            or (isinstance(req_id, float) and not math.isfinite(req_id))
+        ):
+            return _error_response(None, -32600, "Invalid Request")
 
         method = message.get("method")
-        if not isinstance(method, str):
-            return _error_response(message.get("id"), -32600, "Invalid Request")
+        if message.get("jsonrpc") != JSONRPC_VERSION or not isinstance(method, str):
+            return _error_response(req_id, -32600, "Invalid Request")
 
         if "id" not in message or method == "notifications/initialized":
             return None
 
-        req_id = message.get("id")
         if method == "initialize":
             return _result_response(
                 req_id,

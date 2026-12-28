@@ -934,3 +934,12 @@ def test_stdio_recovers_from_json_decoder_limits(bad: str) -> None:
 @pytest.mark.parametrize("method", ["initialize", "ping", "tools/list", "tools/call"])
 def test_notifications_never_emit_replies(method: str) -> None:
     assert MCPServer().handle_message({"jsonrpc": "2.0", "method": method}) is None
+
+
+@pytest.mark.parametrize("bad_id", [True, False, [], {"nested": "id"}, float("inf"), float("nan")])
+def test_invalid_request_id_is_not_echoed(bad_id: Any) -> None:
+    response = MCPServer().handle_message({"jsonrpc": "2.0", "id": bad_id, "method": "ping"})
+    assert response is not None
+    assert response["id"] is None
+    assert response["error"]["code"] == -32600
+    json.dumps(response, allow_nan=False)
