@@ -898,3 +898,12 @@ class TestPasswordsCache:
 
         asyncio.run(run())
         assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("width", [27, 35])
+def test_strict_range_rejects_unicode_expansion(width: int) -> None:
+    # The ligature uppercases to two ASCII Fs, colliding with a real suffix.
+    valid = "a" * (width - 2) + "ff"
+    malformed = valid[:-2] + "ﬀ"
+    with pytest.raises(ValueError):
+        _parse_range_response(f"{valid}:7\r\n{malformed}:1", suffix_length=width)

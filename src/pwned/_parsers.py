@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from html.parser import HTMLParser
 
 _TAG_RE = re.compile(r"<[^>]*>")
-_RANGE_SUFFIX_RE = re.compile(r"[0-9A-F]+")
+_RANGE_SUFFIX_RE = re.compile(r"[0-9A-Fa-f]+")
 
 
 class _HTMLStripper(HTMLParser):
@@ -67,7 +67,7 @@ def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dic
         if not line.strip():
             continue
         suffix, _, raw_count = line.partition(":")
-        suffix = suffix.strip().upper()
+        suffix = suffix.strip()
         raw_count = raw_count.strip()
         try:
             count = int(raw_count)
@@ -84,7 +84,7 @@ def _parse_range_response(text: str, *, suffix_length: int | None = None) -> dic
             raise ValueError("Malformed password range for the requested hash mode")
         # Padded responses include fake entries with count=0; only report genuine matches.
         if suffix and count > 0:
-            results[suffix] = count
+            results[suffix.upper()] = count
     return results
 
 
