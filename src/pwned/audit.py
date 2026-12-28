@@ -225,7 +225,7 @@ def parse_bitwarden_json(path: Path) -> list[AuditEntry]:
     """Parse a Bitwarden JSON export into credential audit entries."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
 
     return _extract_bitwarden_entries(data)
@@ -283,7 +283,7 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
 
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
 
     if not isinstance(payload, dict):
@@ -373,7 +373,7 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
     decrypted_raw = _decrypt(encrypted_data)
     try:
         decrypted_data = json.loads(decrypted_raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in decrypted Bitwarden export: {exc}") from exc
 
     return _extract_bitwarden_entries(decrypted_data)
@@ -520,7 +520,7 @@ def parse_1password_1pux(path: Path) -> list[AuditEntry]:
 
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid 1PUX JSON in {path}: {exc}") from exc
 
     if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
@@ -810,7 +810,7 @@ def parse_bitwarden_cli(target: Path | str | None = None) -> list[AuditEntry]:
         stdout = _run_store_cli(cmd, env=os.environ.copy(), label="bw list items")
         try:
             items = json.loads(stdout)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON from bw list items: {exc}") from exc
         if not isinstance(items, list):
             raise ValueError("Bitwarden CLI 'bw list items' must return a JSON list.")
@@ -851,7 +851,7 @@ def parse_bitwarden_cli(target: Path | str | None = None) -> list[AuditEntry]:
         )
         try:
             item = json.loads(raw_json)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON from rbw get {item_id}: {exc}") from exc
         if not isinstance(item, dict):
             continue
@@ -891,7 +891,7 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
     list_stdout = _run_store_cli(list_cmd, env=env, label="op item list")
     try:
         items = json.loads(list_stdout)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON from op item list: {exc}") from exc
     if not isinstance(items, list):
         raise ValueError("1Password CLI 'op item list' must return a JSON list.")
@@ -913,7 +913,7 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
         item_stdout = _run_store_cli(get_cmd, env=env, label=f"op item get {item_id}")
         try:
             detail = json.loads(item_stdout)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON from op item get {item_id}: {exc}") from exc
         if not isinstance(detail, dict):
             continue

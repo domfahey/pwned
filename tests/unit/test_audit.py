@@ -3886,3 +3886,16 @@ def test_large_vault_limits_tasks_in_both_lookup_phases() -> None:
         ]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_deep_vault_json_is_an_export_error(tmp_path: Path, archive: bool) -> None:
+    path = tmp_path / "vault"
+    malformed = "[" * 50_000
+    if archive:
+        with zipfile.ZipFile(path, "w") as output:
+            output.writestr("export.data", malformed)
+    else:
+        path.write_text(malformed, encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid .*JSON"):
+        (parse_1password_1pux if archive else parse_bitwarden_json)(path)
