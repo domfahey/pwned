@@ -3084,3 +3084,15 @@ class TestErgonomicAliases:
         )
         assert res_pw.exit_code == 8
         assert json.loads(res_pw.output) == {"count": 5}
+
+
+@pytest.mark.parametrize("filename", ["--json", "--force", "--format", "--"])
+def test_global_reordering_preserves_option_values(cli_runner: CliRunner, filename: str) -> None:
+    Path(filename).write_text("example\n")
+    prefix, suffix = _sha1_parts("example")
+    Path("dump.txt").write_text(f"{prefix}{suffix}:3\n")
+    result = cli_runner.invoke(
+        cli, ["pw", "--file", filename, "--offline-db", "dump.txt", "--format", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)[0]["pwn_count"] == 3

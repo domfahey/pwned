@@ -79,6 +79,7 @@ class _GlobalOptionGroup(click.Group):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         reordered: list[str] = []
         rest: list[str] = []
+        command: click.Command | None = self
         it = iter(args)
         for arg in it:
             if arg == "--":
@@ -96,6 +97,20 @@ class _GlobalOptionGroup(click.Group):
                 reordered.append(arg)
             else:
                 rest.append(arg)
+                if isinstance(command, click.Group) and not arg.startswith("-"):
+                    command = command.get_command(ctx, arg)
+                elif (
+                    command is not None
+                    and arg.startswith("-")
+                    and any(
+                        isinstance(param, click.Option) and not param.is_flag and arg in param.opts
+                        for param in command.params
+                    )
+                ):
+                    # Click consumes the next token literally, even "--" or a global flag.
+                    value = next(it, None)
+                    if value is not None:
+                        rest.append(value)
         return super().parse_args(ctx, reordered + rest)
 
 
