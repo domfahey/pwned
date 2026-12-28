@@ -964,3 +964,11 @@ def test_mode_probe_and_lookup_share_one_file(
     monkeypatch.setattr(Path, "open", racing_open)
     with OfflinePasswordsClient(dump) as client:
         assert client.check_hash(digest) == 7
+
+
+@pytest.mark.parametrize("bad_count", ["oops", "1_2", "+3", "-1"])
+def test_invalid_count_cannot_direct_binary_search(tmp_path: Path, bad_count: str) -> None:
+    dump = tmp_path / "dump"
+    dump.write_text("A" * 40 + ":1\n" + "F" * 40 + f":{bad_count}\n" + "B" * 40 + ":7\n")
+    with OfflinePasswordsClient(dump) as client:
+        assert client.check_hash("B" * 40) == 7

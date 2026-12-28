@@ -138,6 +138,17 @@ def _validate_threshold(threshold: int) -> None:
         raise ValueError("threshold must be at least 1")
 
 
+def _valid_ordering_count(raw_count: bytes) -> bool:
+    """Only use decimal counts within the integer conversion limit for ordering."""
+    if not raw_count.strip().isdigit():
+        return False
+    try:
+        int(raw_count)
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_count(raw_count: bytes) -> int:
     try:
         count = int(raw_count)
@@ -289,6 +300,7 @@ class OfflinePasswordsClient:
                     sep
                     and len(normalized_entry) == len(target)
                     and _HEX_BYTES.fullmatch(normalized_entry)
+                    and (normalized_entry == target or _valid_ordering_count(raw_count))
                 ):
                     break
             else:

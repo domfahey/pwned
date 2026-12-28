@@ -22,6 +22,7 @@ from pwned.offline import (
     OfflinePasswordsClient,
     _find_line_start,
     _read_directory_range,
+    _valid_ordering_count,
 )
 from pwned.passwords import PwnedPasswordsClient, _validate_prefix
 
@@ -134,12 +135,7 @@ def _line_hash(raw_line: bytes, hash_len: int) -> bytes | None:
 def _record_hash(raw_line: bytes, hash_len: int) -> bytes | None:
     """Return the hash of a well-formed ``HASH:COUNT`` line, the only kind trusted for ordering."""
     raw_count = raw_line.partition(b":")[2].strip()
-    # int() alone also accepts signs and underscores.
-    if not raw_count.isdigit():
-        return None
-    try:
-        int(raw_count)
-    except ValueError:  # Longer than Python's integer conversion limit.
+    if not _valid_ordering_count(raw_count):
         return None
     return _line_hash(raw_line, hash_len)
 
