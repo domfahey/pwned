@@ -52,8 +52,8 @@ from pwned.models import Breach, BreachedAccountRangeResult, EmailAlias, SearchR
 from pwned.monitor import load_monitor_config, run_monitor
 from pwned.notify import WEBHOOK_FORMATS, WebhookFormat, send_webhook_notification
 from pwned.offline import OfflinePasswordsClient
-from pwned.offline_download import download_offline_db
-from pwned.offline_index import build_bloom_filter, build_compact_index
+from pwned.offline_download import DEFAULT_INDEX_FILENAME, download_offline_db
+from pwned.offline_index import _PREFIX_FILE_RE, build_bloom_filter, build_compact_index
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 from pwned.reporting import generate_domain_report
 from pwned.server import DEFAULT_HOST, DEFAULT_PORT, create_range_server
@@ -759,6 +759,31 @@ def offline() -> None:
     """Manage local offline Pwned Passwords hash dumps."""
 
 
+def _check_stats_path(
+    ctx: click.Context, output: Path, *, directory: bool = False, index: Path | None = None
+) -> None:
+    report: Path | None = ctx.obj.get("outfile")
+    if report is None:
+        return
+    # Recheck after creation for case-insensitive filesystems and new parent directories.
+    report = report.parent.resolve() / report.name
+    if (
+        directory
+        and report.parent == output.resolve()
+        and (
+            _PREFIX_FILE_RE.fullmatch(report.name.lower())
+            or report.name.lower() == DEFAULT_INDEX_FILENAME
+        )
+    ):
+        raise click.UsageError("--outfile cannot replace an offline range or index.")
+    for target in (output, index):
+        if target is not None and (
+            report == target.parent.resolve() / target.name
+            or (report.exists() and target.exists() and report.samefile(target))
+        ):
+            raise click.UsageError("--outfile must differ from the offline output and index.")
+
+
 @offline.command("download")
 @click.argument("output", type=click.Path(dir_okay=True, path_type=Path))
 @click.option(
@@ -842,6 +867,7 @@ def offline_download(
     """
     settings = ctx.obj["settings"]
     effective_ntlm = ntlm or mode == "ntlm"
+    _check_stats_path(ctx, output, directory=not single, index=etag_cache)
     try:
         stats = asyncio.run(
             download_offline_db(
@@ -860,6 +886,7 @@ def offline_download(
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
+    _check_stats_path(ctx, output, directory=not single, index=etag_cache)
     render_output(ctx, stats)
 
 
@@ -897,6 +924,7 @@ def offline_compact(
 ) -> None:
     """Compile a sorted text dump or per-prefix directory into a compact binary index."""
     resolved_ntlm: bool | None = True if ntlm else (None if mode is None else mode == "ntlm")
+    _check_stats_path(ctx, output)
     try:
         stats = build_compact_index(
             source,
@@ -908,6 +936,7 @@ def offline_compact(
         raise click.UsageError(str(exc)) from exc
     except OSError as exc:
         raise FileOrStoreError(str(exc)) from exc
+    _check_stats_path(ctx, output)
     render_output(ctx, stats)
 
 
@@ -960,6 +989,7 @@ def offline_build_bloom(
 ) -> None:
     """Build a compact probabilistic Bloom filter from an offline hash dump or index."""
     resolved_ntlm: bool | None = True if ntlm else (None if mode is None else mode == "ntlm")
+    _check_stats_path(ctx, output)
     try:
         stats = build_bloom_filter(
             source,
@@ -973,6 +1003,7 @@ def offline_build_bloom(
         raise click.UsageError(str(exc)) from exc
     except OSError as exc:
         raise FileOrStoreError(str(exc)) from exc
+    _check_stats_path(ctx, output)
     render_output(ctx, stats)
 
 

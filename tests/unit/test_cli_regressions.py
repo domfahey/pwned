@@ -665,3 +665,32 @@ def test_monitor_toml_decoder_limits_are_config_errors(
     result = cli_runner.invoke(cli, ["monitor", "--config", str(config)])
     assert result.exit_code == 7
     assert config.name in result.stderr
+
+
+@pytest.mark.parametrize("command", ["compact", "build-bloom", "download"])
+def test_offline_stats_cannot_overwrite_dump(
+    cli_runner: CliRunner, tmp_path: Path, command: str
+) -> None:
+    source = tmp_path / "source"
+    source.write_text("A" * 40 + ":2\n")
+    output = tmp_path / "dump"
+    args = ["--single"] if command == "download" else [str(source)]
+    with patch("pwned.cli_commands.download_offline_db", return_value={"done": True}) as download:
+        result = cli_runner.invoke(
+            cli, ["offline", command, *args, "dump", "--outfile", str(output), "--force"]
+        )
+    assert result.exit_code == 2
+    assert "--outfile" in result.stderr
+    download.assert_not_called()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("name", ["abcde.txt", ".pwned-index.json"])
+def test_offline_stats_cannot_replace_range_or_index(cli_runner: CliRunner, name: str) -> None:
+    Path("ranges").mkdir()
+    with patch("pwned.cli_commands.download_offline_db", return_value={"done": True}) as download:
+        result = cli_runner.invoke(
+            cli, ["offline", "download", "ranges", "--outfile", f"ranges/{name}", "--force"]
+        )
+    assert result.exit_code == 2
+    download.assert_not_called()
