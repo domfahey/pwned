@@ -203,10 +203,9 @@ def _expand_env_vars(value: str, *, field_name: str = "webhook_url") -> str:
 
 def load_monitor_config(path: Path) -> MonitorConfig:
     """Load and validate a declarative TOML monitoring configuration."""
-    raw_text = path.read_text(encoding="utf-8")
     try:
-        raw = tomllib.loads(raw_text)
-    except tomllib.TOMLDecodeError as exc:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid TOML in {path}: {exc}") from exc
 
     monitor_raw = raw.get("monitor", {})

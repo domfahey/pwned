@@ -654,3 +654,14 @@ def test_stdin_rejects_surrogateescaped_bytes(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("sys.stdin", StringIO("private\udcff\n"))
     with pytest.raises(FileOrStoreError, match="stdin"):
         list(_stdin_lines())
+
+
+@pytest.mark.parametrize("value", [b"[" * 3000 + b"]" * 3000, b"9" * 5000, b"\xff"])
+def test_monitor_toml_decoder_limits_are_config_errors(
+    cli_runner: CliRunner, tmp_path: Path, value: bytes
+) -> None:
+    config = tmp_path / "limits.toml"
+    config.write_bytes(b"accounts = " + value)
+    result = cli_runner.invoke(cli, ["monitor", "--config", str(config)])
+    assert result.exit_code == 7
+    assert config.name in result.stderr
