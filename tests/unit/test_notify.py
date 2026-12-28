@@ -834,3 +834,13 @@ def test_github_dedup_skips_invalid_issue_numbers(httpx_mock: Any, invalid: int)
     result = send_github_issue_notification(cfg, ["exposure"], title="Alert")
     assert httpx_mock.get_requests()[-1].url.path == "/repos/acme/test/issues/42/comments"
     assert result is not None and result["number"] == 42
+
+
+def test_github_dedup_stops_on_repeated_full_page(httpx_mock: Any) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    page = [{"title": "Other", "number": n} for n in range(1, 101)]
+    for _ in range(2):
+        httpx_mock.add_response(method="GET", json=page)
+    with pytest.raises(HIBPError, match="repeated"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
+    assert len(httpx_mock.get_requests()) == 2

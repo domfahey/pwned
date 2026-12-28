@@ -396,6 +396,7 @@ def send_github_issue_notification(
         try:
             if config.dedup_title:
                 page = 1
+                previous_numbers: list[int] | None = None
                 while True:
                     params: dict[str, str] = {"state": "open", "per_page": "100"}
                     if config.labels:
@@ -432,6 +433,14 @@ def send_github_issue_notification(
                             }
                     if len(existing) < 100:
                         break
+                    numbers = [
+                        item["number"]
+                        for item in existing
+                        if isinstance(item, dict) and type(item.get("number")) is int
+                    ]
+                    if numbers == previous_numbers:
+                        raise HIBPError("GitHub returned a repeated issue page.")
+                    previous_numbers = numbers
                     page += 1
 
             create_resp = c.post(
