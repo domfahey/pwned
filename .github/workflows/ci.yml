@@ -13,7 +13,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  # Only docs Markdown is eligible; unknown diffs run the full suite.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          docs_only=false
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null &&
+             git diff --no-renames --name-only -z "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files"; then
+            seen=false
+            docs_only=true
+            while IFS= read -r -d '' file; do
+              seen=true
+              case "$file" in docs/*.md) ;; *) docs_only=false ;; esac
+            done < "$RUNNER_TEMP/changed-files"
+            [[ "$seen" == true ]] || docs_only=false
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
+  check_core:
     name: check (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     permissions:
@@ -24,6 +54,31 @@ jobs:
         include:
           - os: ubuntu-latest
             python-version: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --frozen
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run mypy
+      - run: uv run pytest --cov=pwned --cov-branch --cov-fail-under=95 --cov-report=term-missing
+      - run: uv build
+
+  check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    name: check (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           - os: ubuntu-latest
             python-version: "3.13"
           - os: ubuntu-latest
@@ -48,6 +103,8 @@ jobs:
 
   # Runs the unit tests and the tests of the real optional packages (docs/adr/0003).
   extras:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: extras (${{ matrix.resolution }}, ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     permissions:
@@ -74,6 +131,8 @@ jobs:
       - run: uv run --no-sync pytest -m "not integration"
 
   docker:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
