@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Iterator
@@ -12,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 from pytest_httpx import HTTPXMock
 
+from pwned.async_client import AsyncHIBPClient
 from pwned.cache import ResponseCache
 from pwned.client import (
     MAX_ERROR_MESSAGE_LEN,
@@ -1156,3 +1158,29 @@ def test_cache_query_boundaries(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
         assert client.get_breaches(domain="example.org&isSpamList=false") == []
         breaches = client.get_breaches(domain="example.org", is_spam_list=False)
         assert [b.name for b in breaches] == ["Example"]
+
+
+def test_malformed_catalog_does_not_poison_cache(tmp_path: Path, httpx_mock: HTTPXMock) -> None:
+    cache = ResponseCache(tmp_path)
+    httpx_mock.add_response(json={"bad": "schema"})
+    httpx_mock.add_response(json=[{"Name": "Recovered"}])
+    with HIBPClient(cache=cache) as client:
+        with pytest.raises(ValidationError):
+            client.get_breaches()
+        assert cache.get("/breaches") is None
+        cache.set("/breaches", b"{}")
+        assert client.get_breaches()[0].name == "Recovered"
+        assert client.get_breaches()[0].name == "Recovered"
+
+    async def check_async() -> None:
+        async with AsyncHIBPClient(cache=cache) as client:
+            with pytest.raises(ValidationError):
+                await client.get_data_classes()
+            assert cache.get("/dataclasses") is None
+            cache.set("/dataclasses", b"{}")
+            assert await client.get_data_classes() == ["Emails"]
+            assert await client.get_data_classes() == ["Emails"]
+
+    httpx_mock.add_response(json={})
+    httpx_mock.add_response(json=["Emails"])
+    asyncio.run(check_async())

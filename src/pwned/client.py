@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from pwned.cache import ResponseCache, _service_cache_key
 from pwned.config import DEFAULT_USER_AGENT
@@ -294,16 +294,22 @@ class HIBPClient:
         # Unreachable: 429 on final attempt raises, all other status codes return or raise.
         raise RateLimitError("Rate limit exceeded after retries")  # pragma: no cover
 
-    def _get_cached_or_fetch(self, path: str, params: dict[str, str] | None = None) -> bytes:
+    def _get_cached_or_fetch[T](
+        self, path: str, adapter: TypeAdapter[T], params: dict[str, str] | None = None
+    ) -> T:
         if self._cache is not None:
             key = _service_cache_key(_cache_key(path, params), self._client.base_url, BASE_URL)
             cached = self._cache.get(key)
             if cached is not None:
-                return cached
+                try:
+                    return adapter.validate_json(cached)
+                except ValidationError:
+                    pass  # Refetch invalid entries written by earlier versions.
         resp = self._request("GET", path, params=params or {})
+        result = adapter.validate_json(resp.content)
         if self._cache is not None:
             self._cache.set(key, resp.content)
-        return resp.content
+        return result
 
     def get_breaches(
         self,
@@ -313,8 +319,7 @@ class HIBPClient:
         include_unverified: bool = True,
     ) -> list[Breach]:
         params = _build_breaches_params(domain, is_spam_list, include_unverified)
-        content = self._get_cached_or_fetch("/breaches", params=params)
-        return _breaches_adapter.validate_json(content)
+        return self._get_cached_or_fetch("/breaches", _breaches_adapter, params=params)
 
     def get_breach(self, name: str) -> Breach:
         resp = self._request("GET", f"/breach/{quote(name, safe='')}")
@@ -325,12 +330,12 @@ class HIBPClient:
         return Breach.model_validate_json(resp.content)
 
     def get_data_classes(self) -> list[str]:
-        content = self._get_cached_or_fetch("/dataclasses")
-        return _str_list_adapter.validate_json(content)
+        return self._get_cached_or_fetch("/dataclasses", _str_list_adapter)
 
     def get_data_class_descriptions(self) -> list[DataClassDescription]:
-        content = self._get_cached_or_fetch("/dataclasses/descriptions")
-        return _data_class_descriptions_adapter.validate_json(content)
+        return self._get_cached_or_fetch(
+            "/dataclasses/descriptions", _data_class_descriptions_adapter
+        )
 
     def get_account_breaches(
         self,
