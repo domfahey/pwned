@@ -106,7 +106,6 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 },
                 "ntlm": {
                     "type": "boolean",
-                    "default": False,
                     "description": "Check NTLM hashes (automatically enabled for pwdump).",
                 },
                 "check_reuse": {
@@ -304,7 +303,12 @@ class MCPServer:
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Return MCP tool definitions exposed by this server."""
-        return deepcopy(list(_TOOL_DEFINITIONS))
+        tools = deepcopy(list(_TOOL_DEFINITIONS))
+        for tool in tools:
+            properties = tool["inputSchema"]["properties"]
+            if "ntlm" in properties:
+                properties["ntlm"]["default"] = self._ntlm
+        return tools
 
     def _open_password_client(
         self,

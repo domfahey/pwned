@@ -956,3 +956,12 @@ def test_tool_list_edits_do_not_change_other_responses() -> None:
             assert instance.list_tools()[0]["inputSchema"]["properties"]["hash_hex"] == original
     finally:
         properties["hash_hex"] = original
+
+
+def test_tool_schemas_follow_each_servers_hash_mode() -> None:
+    sha1 = MCPServer()
+    ntlm = MCPServer(ntlm=True)
+    for server, expected in ((ntlm, True), (sha1, False), (ntlm, True)):
+        tools = {tool["name"]: tool for tool in server.list_tools()}
+        for name in ("audit_vault", "check_password_hash"):
+            assert tools[name]["inputSchema"]["properties"]["ntlm"]["default"] is expected
