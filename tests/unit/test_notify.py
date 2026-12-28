@@ -824,3 +824,13 @@ def test_webhook_summary_stops_encoding_after_limit(monkeypatch: pytest.MonkeyPa
     payload = build_webhook_payload(rows, fmt="slack")
     assert payload["blocks"][1]["text"]["text"] == expected
     assert emitted < 2200
+
+
+@pytest.mark.parametrize("invalid", [True, False, 0, -1])
+def test_github_dedup_skips_invalid_issue_numbers(httpx_mock: Any, invalid: int) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    httpx_mock.add_response(json=[{"title": "Alert", "number": n} for n in (invalid, 42)])
+    httpx_mock.add_response(json={})
+    result = send_github_issue_notification(cfg, ["exposure"], title="Alert")
+    assert httpx_mock.get_requests()[-1].url.path == "/repos/acme/test/issues/42/comments"
+    assert result is not None and result["number"] == 42

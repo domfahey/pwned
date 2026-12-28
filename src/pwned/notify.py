@@ -412,7 +412,8 @@ def send_github_issue_notification(
                             isinstance(item, dict)
                             and "pull_request" not in item
                             and item.get("title") == title
-                            and isinstance(item.get("number"), int)
+                            and type(item.get("number")) is int
+                            and item["number"] > 0
                         ):
                             number = item["number"]
                             comment_resp = c.post(
