@@ -49,7 +49,7 @@ def load_baseline(path: Path) -> Any:
     """Load and parse a JSON baseline snapshot from path."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise BaselineError(f"Invalid baseline JSON in {path}: {exc}") from exc
 
 

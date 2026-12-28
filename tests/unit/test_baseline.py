@@ -326,3 +326,12 @@ def test_diff_search_result_accepts_missing_fields_and_null_stealer_logs(
 ) -> None:
     current = SearchResult(breaches=[Breach(Name="Adobe")], stealer_logs=["a.com"])
     assert diff_search_result(current, previous) == current
+
+
+@pytest.mark.parametrize("raw", ["[" * 20000 + "]" * 20000, "9" * 10000], ids=["deep", "huge"])
+def test_decoder_limits_preserve_baseline(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "saved.json"
+    path.write_text(raw)
+    with pytest.raises(BaselineError, match="saved.json"):
+        apply_baseline({}, path, path, diff_domain_breaches)
+    assert path.read_text() == raw
