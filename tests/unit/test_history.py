@@ -1097,3 +1097,25 @@ def test_snapshot_summary_matches_own_commit(tmp_path: Path) -> None:
         assert result.summary.active_exposures == result.active_exposures == 1
         assert result.summary.new_in_latest_run == result.new_exposures == 1
         assert second.get_trend_summary().active_exposures == 0
+
+
+def test_trend_summary_reads_one_snapshot_across_concurrent_commit(tmp_path: Path) -> None:
+    db = tmp_path / "history.db"
+    with ExposureHistoryStore(db) as reader, ExposureHistoryStore(db) as writer:
+        first = writer.record_snapshot(
+            checked_targets=[("account", "alice")],
+            observed_exposures=[("account", "alice", "breach", "Adobe")],
+        )
+
+        def resolve_before_run_count(sql: str) -> None:
+            if "AS total_runs" in sql:
+                writer.record_snapshot(
+                    checked_targets=[("account", "alice")], observed_exposures=[]
+                )
+
+        reader._conn.set_trace_callback(resolve_before_run_count)
+        summary = reader.get_trend_summary(target="alice")
+        reader._conn.set_trace_callback(None)
+        assert reader.latest_run_id() == first.run_id + 1
+        assert summary == first.summary
+        assert reader.get_trend_summary(target="alice").resolved_in_latest_run == 1
