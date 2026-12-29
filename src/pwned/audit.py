@@ -6,6 +6,7 @@ import binascii
 import csv
 import hashlib
 import json
+import lzma
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from pwned._parsers import (
     EMPTY_NTLM_HASH as EMPTY_NTLM_HASH,
 )
 from pwned._parsers import (
+    describe_json_error,
     parse_input_lines,
     parse_pwdump_records,
 )
@@ -227,7 +229,7 @@ def parse_bitwarden_json(path: Path) -> list[AuditEntry]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
+        raise ValueError(f"Invalid JSON in {path}: {describe_json_error(exc)}.") from exc
 
     return _extract_bitwarden_entries(data)
 
@@ -285,7 +287,7 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"Invalid JSON in {path}: {exc}") from exc
+        raise ValueError(f"Invalid JSON in {path}: {describe_json_error(exc)}.") from exc
 
     if not isinstance(payload, dict):
         raise ValueError("Bitwarden encrypted JSON export must be a JSON object.")
@@ -375,7 +377,9 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
     try:
         decrypted_data = json.loads(decrypted_raw.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"Invalid JSON in decrypted Bitwarden export: {exc}") from exc
+        raise ValueError(
+            f"Invalid JSON in decrypted Bitwarden export: {describe_json_error(exc)}."
+        ) from exc
 
     return _extract_bitwarden_entries(decrypted_data)
 
@@ -514,15 +518,23 @@ def parse_1password_1pux(path: Path) -> list[AuditEntry]:
     try:
         with zipfile.ZipFile(path) as zf:
             raw_bytes = zf.read("export.data")
-    except (zipfile.BadZipFile, zlib.error) as exc:
-        raise ValueError(f"Invalid 1PUX ZIP archive in {path}: {exc}") from exc
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        lzma.LZMAError,
+        EOFError,
+        NotImplementedError,
+    ) as exc:
+        # zipfile quotes header bytes in its messages, and a corrupt header makes those bytes
+        # file data, so the cause is chained but not quoted.
+        raise ValueError(f"Invalid 1PUX ZIP archive in {path}.") from exc
     except KeyError as exc:
         raise ValueError(f"1PUX archive {path} is missing 'export.data'.") from exc
 
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"Invalid 1PUX JSON in {path}: {exc}") from exc
+        raise ValueError(f"Invalid 1PUX JSON in {path}: {describe_json_error(exc)}.") from exc
 
     if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
         raise ValueError("1PUX export.data must be an object with an 'accounts' list.")
@@ -812,7 +824,9 @@ def parse_bitwarden_cli(target: Path | str | None = None) -> list[AuditEntry]:
         try:
             items = json.loads(stdout)
         except (ValueError, RecursionError) as exc:
-            raise ValueError(f"Invalid JSON from bw list items: {exc}") from exc
+            raise ValueError(
+                f"Invalid JSON from bw list items: {describe_json_error(exc)}."
+            ) from exc
         if not isinstance(items, list):
             raise ValueError("Bitwarden CLI 'bw list items' must return a JSON list.")
         return _extract_bitwarden_entries({"items": items})
@@ -853,7 +867,9 @@ def parse_bitwarden_cli(target: Path | str | None = None) -> list[AuditEntry]:
         try:
             item = json.loads(raw_json)
         except (ValueError, RecursionError) as exc:
-            raise ValueError(f"Invalid JSON from rbw get {item_id}: {exc}") from exc
+            raise ValueError(
+                f"Invalid JSON from rbw get {item_id}: {describe_json_error(exc)}."
+            ) from exc
         if not isinstance(item, dict):
             continue
         data = item.get("data")
@@ -893,7 +909,7 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
     try:
         items = json.loads(list_stdout)
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"Invalid JSON from op item list: {exc}") from exc
+        raise ValueError(f"Invalid JSON from op item list: {describe_json_error(exc)}.") from exc
     if not isinstance(items, list):
         raise ValueError("1Password CLI 'op item list' must return a JSON list.")
 
@@ -915,7 +931,9 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
         try:
             detail = json.loads(item_stdout)
         except (ValueError, RecursionError) as exc:
-            raise ValueError(f"Invalid JSON from op item get {item_id}: {exc}") from exc
+            raise ValueError(
+                f"Invalid JSON from op item get {item_id}: {describe_json_error(exc)}."
+            ) from exc
         if not isinstance(detail, dict):
             continue
 
@@ -1011,6 +1029,8 @@ def load_export(
                 entries = _SIMPLE_PARSERS[source](path)
             except csv.Error as exc:
                 raise ValueError(f"Invalid CSV export: {exc}") from exc
+            except UnicodeError as exc:
+                raise ValueError(f"Could not decode {path} as UTF-8.") from exc
     if exclude_machines:
         return [entry for entry in entries if not entry.username.endswith("$")]
     return entries

@@ -3937,3 +3937,89 @@ def test_1pux_corrupt_deflate_stream_reports_invalid_archive(tmp_path: Path) -> 
     path.write_bytes(data)
     with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive"):
         load_export(path, source="1password-1pux")
+
+
+def _stored_1pux(path: Path, payload: bytes, compression: int = zipfile.ZIP_STORED) -> bytearray:
+    with zipfile.ZipFile(path, "w", compression=compression) as archive:
+        archive.writestr("export.data", payload)
+    return bytearray(path.read_bytes())
+
+
+def test_1pux_corrupt_local_header_does_not_echo_file_data(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    data = _stored_1pux(path, b'{"accounts":[],"password":"S3CRET-hunter2"}')
+    # A longer local-header name length makes zipfile quote file data as the "name".
+    data[26:28] = (70).to_bytes(2, "little")
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive") as excinfo:
+        load_export(path, source="1password-1pux")
+    message = str(excinfo.value)
+    assert "S3CRET" not in message
+    assert "accounts" not in message
+    assert str(path) in message
+    assert isinstance(excinfo.value.__cause__, zipfile.BadZipFile)
+
+
+def test_1pux_corrupt_lzma_stream_reports_invalid_archive(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    data = _stored_1pux(path, b'{"accounts":[]}' + b"x" * 200, zipfile.ZIP_LZMA)
+    start = data.index(b"export.data") + len(b"export.data")
+    data[start : start + 8] = b"\x00" * 8
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive") as excinfo:
+        load_export(path, source="1password-1pux")
+    assert str(path) in str(excinfo.value)
+
+
+def test_1pux_unsupported_compression_reports_invalid_archive(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    data = _stored_1pux(path, b'{"accounts":[]}')
+    central = data.index(b"PK\x01\x02")
+    data[8:10] = data[central + 10 : central + 12] = (99).to_bytes(2, "little")
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive"):
+        load_export(path, source="1password-1pux")
+
+
+@pytest.mark.parametrize(
+    ("source", "payload"),
+    [
+        ("bitwarden-json", b'{"items":[],"password":"s3cret-\xff"}'),
+        ("csv", b"name,password\ns3cret-\xff,x\n"),
+        ("pwdump", b"user:1:aa:s3cret-\xff:::\n"),
+    ],
+)
+def test_undecodable_export_error_names_file_without_quoting_bytes(
+    tmp_path: Path,
+    source: ExportSource,
+    payload: bytes,
+) -> None:
+    path = tmp_path / "export.dat"
+    path.write_bytes(payload)
+    with pytest.raises(ValueError, match="UTF-8") as excinfo:
+        load_export(path, source=source)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "0xff" not in message
+    assert "position" not in message
+    assert isinstance(excinfo.value.__cause__, UnicodeDecodeError)
+
+
+def test_1pux_undecodable_json_error_does_not_quote_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    path.write_bytes(_stored_1pux(path, b'{"accounts":[],"password":"s3cret-\xff"}'))
+    with pytest.raises(ValueError, match="Invalid 1PUX JSON") as excinfo:
+        load_export(path, source="1password-1pux")
+    assert "0xff" not in str(excinfo.value)
+    assert str(path) in str(excinfo.value)
+
+
+def test_invalid_json_export_error_gives_position_only(tmp_path: Path) -> None:
+    path = tmp_path / "export.json"
+    path.write_text('{"items": [\n  {"password": "s3cret" oops}\n]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid JSON") as excinfo:
+        load_export(path, source="bitwarden-json")
+    message = str(excinfo.value)
+    assert message.endswith(": syntax error at line 2 column 25.")
+    assert "s3cret" not in message
+    assert isinstance(excinfo.value.__cause__, json.JSONDecodeError)

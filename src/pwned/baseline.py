@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from pwned._parsers import describe_json_error
 from pwned.batch import AccountBatchItem
 from pwned.formatting import serialize
 from pwned.models import Breach, Paste, SearchResult
@@ -51,7 +52,9 @@ def load_baseline(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise BaselineError(f"Invalid baseline JSON in {path}: {exc}") from exc
+        raise BaselineError(
+            f"Invalid baseline JSON in {path}: {describe_json_error(exc)}."
+        ) from exc
 
 
 def apply_baseline[T](
