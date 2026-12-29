@@ -305,10 +305,12 @@ def load_monitor_config(path: Path) -> MonitorConfig:
             }
         )
     except ValidationError as exc:
-        # Pydantic's message echoes input values, which may hold env-expanded secrets.
+        # Pydantic's message echoes input values, which may hold env-expanded secrets, so
+        # build one from "loc" and "msg" alone. errors() takes no arguments here because
+        # include_input does not exist in pydantic 2.3, the declared minimum.
         details = "; ".join(
             f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
-            for err in exc.errors(include_input=False, include_url=False, include_context=False)
+            for err in exc.errors()
         )
         raise ValueError(f"Invalid monitor config in {path}: {details}") from None
     if not config.accounts and not config.domains:
