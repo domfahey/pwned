@@ -141,7 +141,7 @@ class MonitorNotifyConfig(_HIBPBase):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    webhook_url: str | None = None
+    webhook_url: str | None = Field(default=None, repr=False)
     format: WebhookFormat = "auto"
     pagerduty_routing_key: str | None = Field(default=None, repr=False)
     pagerduty_severity: PagerDutySeverity = "error"
@@ -309,10 +309,11 @@ def load_monitor_config(path: Path) -> MonitorConfig:
             }
         )
     except ValidationError as exc:
-        # Pydantic's message echoes input values, which may hold env-expanded secrets.
+        # Pydantic's message echoes input values, which may hold env-expanded secrets, so only
+        # the location and message are used. pydantic 2.3's errors() has no include_input.
         details = "; ".join(
             f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
-            for err in exc.errors(include_input=False, include_url=False, include_context=False)
+            for err in exc.errors()
         )
         raise ValueError(f"Invalid monitor config in {path}: {details}") from None
     if not config.accounts and not config.domains:

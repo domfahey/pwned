@@ -3551,12 +3551,18 @@ class TestMonitorCommand:
         assert "notify.email" in res.output
         assert "username and password must be provided together" in res.output
 
-    def test_monitor_validation_errors_hide_notify_secrets(
+    def test_monitor_invalid_config_output_omits_notify_secrets(
         self,
         isolated_env: Path,
         monkeypatch: pytest.MonkeyPatch,
         cli_runner: CliRunner,
     ) -> None:
+        """The CLI error for an invalid config omits the SMTP password, token and webhook URL.
+
+        ``load_monitor_config`` rebuilds the message without input values, and that is what
+        this guards. ``hide_input_in_errors`` on the models is tested in ``test_notify.py``
+        and ``test_monitor.py``.
+        """
         smtp_cred = "SMTPSECRET99"
         gh_cred = "GHSECRET99"
         webhook_cred = "WEBHOOKSECRET99"

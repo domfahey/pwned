@@ -2290,9 +2290,58 @@ email = "alice@example.com"
         load_monitor_config(missing_gh)
 
 
+def test_monitor_notify_config_repr_hides_webhook_url() -> None:
+    webhook_cred = "WEBHOOKSECRET99"
+    notify = MonitorNotifyConfig(webhook_url=f"https://hooks.slack.com/services/{webhook_cred}")
+    assert webhook_cred not in repr(notify)
+    assert webhook_cred not in str(notify)
+
+    config = MonitorConfig(notify=notify, accounts=[MonitorAccountTarget(email="a@example.com")])
+    assert webhook_cred not in repr(config)
+    assert webhook_cred not in str(config)
+    assert config.notify.webhook_url == f"https://hooks.slack.com/services/{webhook_cred}"
+
+
+def test_monitor_notify_config_validation_error_hides_input() -> None:
+    """Guards ``hide_input_in_errors`` on ``MonitorNotifyConfig`` validated on its own."""
+    webhook_cred = "WEBHOOKSECRET99"
+    pd_cred = "PDSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        MonitorNotifyConfig.model_validate(
+            {
+                "webhook_url": f"https://hooks.slack.com/services/{webhook_cred}",
+                "pagerduty_routing_key": pd_cred,
+                "format": f"not-a-format-{webhook_cred}",
+                "pagerduty_severity": pd_cred,
+            }
+        )
+    assert exc_info.value.error_count() == 2
+    for rendered in (str(exc_info.value), repr(exc_info.value)):
+        assert webhook_cred not in rendered
+        assert pd_cred not in rendered
+
+
+def test_monitor_config_validation_error_hides_input() -> None:
+    """Guards ``hide_input_in_errors`` on ``MonitorConfig`` validated on its own."""
+    webhook_cred = "WEBHOOKSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        MonitorConfig.model_validate(
+            {
+                "notify": f"https://hooks.example.test/{webhook_cred}",
+                "accounts": [{"email": "alice@example.com"}],
+            }
+        )
+    assert webhook_cred not in str(exc_info.value)
+    assert webhook_cred not in repr(exc_info.value)
+
+
 def test_load_monitor_config_hides_secrets_in_validation_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """``load_monitor_config`` rebuilds the error text without input values.
+
+    This guards the loader's own stripping, not ``hide_input_in_errors`` on the models.
+    """
     smtp_cred = "SMTPSECRET99"
     gh_cred = "GHSECRET99"
     webhook_cred = "WEBHOOKSECRET99"
@@ -2335,16 +2384,6 @@ email = "alice@example.com"
     assert gh_cred not in repr(gh_exc.value)
 
     webhook_url = f"https://hooks.example.test/{webhook_cred}"
-    with pytest.raises(ValidationError) as webhook_exc:
-        MonitorConfig.model_validate(
-            {
-                "notify": webhook_url,
-                "accounts": [{"email": "alice@example.com"}],
-            }
-        )
-    assert webhook_cred not in str(webhook_exc.value)
-    assert webhook_cred not in repr(webhook_exc.value)
-
     webhook_toml = tmp_path / "webhook_secret.toml"
     webhook_toml.write_text(
         f"""

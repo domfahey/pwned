@@ -237,6 +237,7 @@ with HIBPClient(api_key="your-key", cache=ResponseCache()) as client:
         password="smtp-password",
         # use_tls defaults to True. Authenticated SMTP without TLS/SSL is rejected
         # unless allow_insecure_auth=True. Unauthenticated cleartext is allowed.
+        # send_email_notification checks this again before it connects.
     )
     send_email_notification(email_cfg, report, title="Domain Exposure Report")
 

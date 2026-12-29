@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Offline text-dump lookups skip malformed lines (blank rows, missing `:`, non-hex keys, non-digit counts) instead of returning a miss when a binary-search probe lands on one. A matching hash with an unreadable count raises `OSError`.
-- Monitor notification config validation errors no longer echo input values such as expanded GitHub tokens, SMTP passwords, or webhook URLs.
-- SMTP email alerts reject username/password authentication without TLS or SSL unless `allow_insecure_auth` is set. Unauthenticated cleartext SMTP is still allowed.
+- `str()` and `repr()` of a `ValidationError` raised by validating `EmailNotifyConfig`, `GitHubIssueNotifyConfig`, `MonitorNotifyConfig` or `MonitorConfig` directly no longer include input values such as GitHub tokens, SMTP passwords, or webhook URLs (`hide_input_in_errors`). The error's `errors()` and `json()` still include the input, and so does the text when one of these models is validated inside another model or a `TypeAdapter`. `pwned monitor` config errors already omitted input values.
+- `repr()` and `str()` of `MonitorNotifyConfig` and `MonitorConfig` no longer show `webhook_url`.
+- SMTP email alerts reject username/password authentication without TLS or SSL unless `allow_insecure_auth` is set. The rule is checked when the config is validated and again by `send_email_notification` before it connects, so a config built with `model_copy(update=...)` or `model_construct()` cannot log in over cleartext. Unauthenticated cleartext SMTP is still allowed.
 - Monitor runs no longer hold the history database write lock while sending notifications. History connections wait up to 30 s for the lock instead of failing after 5 s.
 - Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
