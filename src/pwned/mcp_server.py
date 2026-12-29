@@ -294,7 +294,7 @@ def _tool_error_text(exc: Exception) -> str:
     if isinstance(exc, RecursionError):
         return "File is too deeply nested to parse."
     if isinstance(exc, KeyError):
-        return "Vault archive is missing a required member."
+        return "A required field or archive member is missing."
     return str(exc)
 
 

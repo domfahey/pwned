@@ -1003,6 +1003,20 @@ def test_corrupt_compressed_1pux_does_not_abort_stdio(tmp_path: Path, compressio
     assert reply["id"] == 2 and reply["result"] == {}
 
 
+def test_missing_key_error_is_worded_for_every_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> Any:
+        raise KeyError("s3cret-password")
+
+    server = _offline_server(tmp_path)
+    monkeypatch.setitem(server._tool_handlers, "lookup_breach", _boom)
+    err, text = _parse_tool_result(_call_tool(server, "lookup_breach", {"name": "Adobe"}))
+    assert err
+    assert text == "A required field or archive member is missing."
+
+
 def test_audit_vault_memory_error_is_not_swallowed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
