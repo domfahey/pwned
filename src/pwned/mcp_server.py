@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import csv
+import contextlib
 import json
-import lzma
 import math
 import sys
-import zipfile
-import zlib
+import traceback
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from pwned.audit import ExportSource, audit_entries, load_custom_wordlist, load_export
 from pwned.baseline import (
@@ -25,7 +23,7 @@ from pwned.baseline import (
 )
 from pwned.batch import AccountBatchItem
 from pwned.cache import ResponseCache
-from pwned.client import HIBPClient
+from pwned.client import HIBPClient, HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.formatting import serialize
 from pwned.models import Breach, SearchResult
@@ -280,22 +278,38 @@ def _get_positive_int(args: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
-def _tool_error_text(exc: Exception) -> str:
-    """Return a tool error string that does not echo vault file contents or passwords."""
-    if isinstance(exc, UnicodeDecodeError):
-        return "Could not decode file as UTF-8."
-    if isinstance(exc, csv.Error):
-        return "Invalid CSV export."
-    if isinstance(
-        exc,
-        zipfile.BadZipFile | zipfile.LargeZipFile | zlib.error | lzma.LZMAError | EOFError,
-    ):
-        return "Invalid ZIP archive."
-    if isinstance(exc, RecursionError):
-        return "File is too deeply nested to parse."
-    if isinstance(exc, KeyError):
-        return "A required field or archive member is missing."
-    return str(exc)
+def _validation_summary(exc: ValidationError) -> str:
+    """Summarize a pydantic error by count and error type, without input values or locations."""
+    errors = exc.errors()
+    kinds = ", ".join(sorted({str(error["type"]) for error in errors}))
+    noun = "validation error" if len(errors) == 1 else "validation errors"
+    return f"{len(errors)} {noun}: {kinds}"
+
+
+def _report_unexpected_error(tool: str, exc: Exception) -> None:
+    """Write the exception class and stack frames to stderr, without its message or locals."""
+    lines = [f"pwned mcp: unexpected {type(exc).__name__} in tool {tool!r}"]
+    lines.extend(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(exc.__traceback__, limit=None)
+    )
+    with contextlib.suppress(OSError, ValueError):
+        sys.stderr.write("\n".join(lines) + "\n")
+        sys.stderr.flush()
+
+
+def _tool_error_text(tool: str, exc: Exception) -> str:
+    """Return a tool error string that does not echo file contents or passwords."""
+    # UnicodeError and ValidationError are ValueErrors whose messages quote the input.
+    if isinstance(exc, UnicodeError):
+        return "Input contains text that is not valid UTF-8."
+    if isinstance(exc, ValidationError):
+        return f"Data did not match the expected format ({_validation_summary(exc)})."
+    if isinstance(exc, ValueError | OSError | RuntimeError | HIBPError):
+        # Raised on purpose by this package or the OS: names paths and settings, not contents.
+        return str(exc)
+    _report_unexpected_error(tool, exc)
+    return f"Internal error in {tool}."
 
 
 class MCPServer:
@@ -437,22 +451,32 @@ class MCPServer:
         previous = load_baseline(baseline_path)
         current_raw = load_baseline(current_path)
 
+        current: Any
+        try:
+            if kind == "breaches":
+                current = _breaches_adapter.validate_python(current_raw)
+            elif kind == "domain":
+                current = _domain_breaches_adapter.validate_python(current_raw)
+            elif kind == "search":
+                current = SearchResult.model_validate(current_raw)
+            else:
+                current = _account_batch_adapter.validate_python(current_raw)
+        except ValidationError as exc:
+            # pydantic's own message quotes the values it rejected, which come from the file.
+            raise ValueError(
+                f"{current_path} does not hold valid {kind!r} data ({_validation_summary(exc)})."
+            ) from exc
+
         diffed: Any
         with baseline_file_errors(baseline_path):
             if kind == "breaches":
-                diffed = diff_breaches(_breaches_adapter.validate_python(current_raw), previous)
+                diffed = diff_breaches(current, previous)
             elif kind == "domain":
-                diffed = diff_domain_breaches(
-                    _domain_breaches_adapter.validate_python(current_raw),
-                    previous,
-                )
+                diffed = diff_domain_breaches(current, previous)
             elif kind == "search":
-                diffed = diff_search_result(SearchResult.model_validate(current_raw), previous)
+                diffed = diff_search_result(current, previous)
             else:
-                diffed = diff_account_batch(
-                    _account_batch_adapter.validate_python(current_raw),
-                    previous,
-                )
+                diffed = diff_account_batch(current, previous)
         return serialize(diffed)
 
     def _tool_lookup_breach(self, arguments: dict[str, Any]) -> Any:
@@ -501,11 +525,11 @@ class MCPServer:
         except MemoryError:
             raise
         except Exception as exc:
-            # Vault parsers can raise csv.Error, zip/decompression errors, KeyError,
-            # and other Exception subclasses that are not ValueError/OSError/RuntimeError.
+            # A failed tool call must never end the stdio loop, whatever the exception.
+            text = _tool_error_text(name, exc)
             return _result_response(
                 req_id,
-                {"content": [{"type": "text", "text": _tool_error_text(exc)}], "isError": True},
+                {"content": [{"type": "text", "text": text}], "isError": True},
             )
 
         return _result_response(

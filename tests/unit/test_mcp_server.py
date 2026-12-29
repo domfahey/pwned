@@ -4,10 +4,8 @@ import csv
 import hashlib
 import io
 import json
-import lzma
 import sys
 import zipfile
-import zlib
 from pathlib import Path
 from typing import Any
 
@@ -919,7 +917,7 @@ def test_bad_csv_does_not_abort_stdio(tmp_path: Path) -> None:
         ("vault.1pux", b"not-a-zip s3cret-password", "1password-1pux"),
         (
             "nested.json",
-            b'{"password":"s3cret-nested","a":' * 2000 + b"1" + b"}" * 2000,
+            b'{"password":"s3cret-nested","a":' + b"[" * 100_000,
             "bitwarden-json",
         ),
     ],
@@ -939,31 +937,29 @@ def test_vault_parse_failures_are_tool_errors_and_stdio_continues(
     assert error["result"]["isError"] is True
     text = error["result"]["content"][0]["text"]
     assert "s3cret-" not in text
-    assert payload.decode("latin-1") not in text
+    assert "0xff" not in text
+    assert str(path) in text
     assert reply["id"] == 2 and reply["result"] == {}
 
 
 @pytest.mark.parametrize(
     "exc",
     [
-        csv.Error("field larger than field limit (131072) s3cret-password"),
-        zipfile.BadZipFile("File is not a zip file s3cret-password"),
-        zipfile.LargeZipFile("zipfile too large s3cret-password"),
-        UnicodeDecodeError("utf-8", b"s3cret-password", 0, 1, "invalid start byte"),
-        RecursionError("maximum recursion depth exceeded s3cret-password"),
-        zlib.error("Error -3 while decompressing data: s3cret-password"),
-        lzma.LZMAError("Corrupt input data s3cret-password"),
-        EOFError("s3cret-password"),
-        KeyError("export.data s3cret-password"),
+        AttributeError("'NoneType' object has no attribute 's3cret-password'"),
+        KeyError("s3cret-password"),
+        csv.Error("s3cret-password"),
+        zipfile.BadZipFile("s3cret-password"),
     ],
 )
-def test_audit_vault_parser_exceptions_do_not_echo_secrets(
+def test_unexpected_exception_is_traced_to_stderr_without_its_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
     exc: Exception,
 ) -> None:
     def _boom(*_args: object, **_kwargs: object) -> list[AuditEntry]:
-        raise exc
+        local_value = "s3cret-local"
+        raise exc from RuntimeError(local_value)
 
     monkeypatch.setattr("pwned.mcp_server.load_export", _boom)
     path = tmp_path / "vault.csv"
@@ -973,9 +969,117 @@ def test_audit_vault_parser_exceptions_do_not_echo_secrets(
         {"source": "csv", "path": str(path)},
     )
     assert error["result"]["isError"] is True
-    text = error["result"]["content"][0]["text"]
-    assert "s3cret-password" not in text
+    assert error["result"]["content"][0]["text"] == "Internal error in audit_vault."
     assert reply["id"] == 2 and reply["result"] == {}
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert lines[0] == f"pwned mcp: unexpected {type(exc).__name__} in tool 'audit_vault'"
+    assert lines[-1] == f'  File "{__file__}", line {_boom.__code__.co_firstlineno + 2}, in _boom'
+    assert any("mcp_server.py" in line and "in _tool_audit_vault" in line for line in lines)
+    assert "s3cret" not in captured.err
+    assert "raise exc" not in captured.err
+
+
+def test_expected_errors_are_not_traced_to_stderr(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = tmp_path / "missing.json"
+    err, text = _parse_tool_result(
+        _call_tool(_offline_server(tmp_path), "audit_vault", {"path": str(missing)})
+    )
+    assert err
+    assert str(missing) in text
+    assert capsys.readouterr().err == ""
+
+
+def test_corrupt_1pux_header_does_not_echo_vault_contents(tmp_path: Path) -> None:
+    path = tmp_path / "vault.1pux"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("export.data", '{"accounts":[],"password":"S3CRET-hunter2"}')
+    raw = bytearray(path.read_bytes())
+    raw[26:28] = (70).to_bytes(2, "little")
+    path.write_bytes(raw)
+    err, text = _parse_tool_result(
+        _call_tool(
+            _offline_server(tmp_path),
+            "audit_vault",
+            {"path": str(path), "source": "1password-1pux"},
+        )
+    )
+    assert err
+    assert text == f"Invalid 1PUX ZIP archive in {path}."
+
+
+def test_lone_surrogate_password_error_does_not_echo_characters(tmp_path: Path) -> None:
+    path = tmp_path / "vault.json"
+    item = {"type": 1, "name": "n", "login": {"username": "u", "password": "pw\udc80Z"}}
+    path.write_text(json.dumps({"items": [item]}), encoding="utf-8")
+    err, text = _parse_tool_result(
+        _call_tool(_offline_server(tmp_path), "audit_vault", {"path": str(path)})
+    )
+    assert err
+    assert text == "Input contains text that is not valid UTF-8."
+
+
+def test_undecodable_wordlist_error_does_not_echo_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "vault.json"
+    path.write_text('{"items": []}', encoding="utf-8")
+    wordlist = tmp_path / "words.txt"
+    wordlist.write_bytes(b"s3cret-\xff\n")
+    err, text = _parse_tool_result(
+        _call_tool(
+            _offline_server(tmp_path),
+            "audit_vault",
+            {"path": str(path), "custom_wordlist_path": str(wordlist)},
+        )
+    )
+    assert err
+    assert text == "Input contains text that is not valid UTF-8."
+
+
+@pytest.mark.parametrize(
+    ("kind", "summary"),
+    [
+        ("breaches", "1 validation error: list_type"),
+        ("domain", "1 validation error: dict_type"),
+        ("account_batch", "1 validation error: list_type"),
+        ("search", "1 validation error: model_type"),
+    ],
+)
+def test_diff_baseline_validation_error_does_not_echo_file_contents(
+    tmp_path: Path,
+    kind: str,
+    summary: str,
+) -> None:
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text("{}" if kind == "search" else "[]", encoding="utf-8")
+    current = tmp_path / "current.json"
+    current.write_text('"Tr0ub4dor&3"', encoding="utf-8")
+    err, text = _parse_tool_result(
+        _call_tool(
+            MCPServer(),
+            "diff_baseline",
+            {"baseline_path": str(baseline), "current_path": str(current), "kind": kind},
+        )
+    )
+    assert err
+    assert text == f"{current} does not hold valid '{kind}' data ({summary})."
+
+
+def test_api_response_validation_error_does_not_echo_values(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://haveibeenpwned.com/api/v3/breach/Adobe",
+        json={"Name": "Adobe", "PwnCount": "s3cret-count", "DataClasses": "s3cret-classes"},
+    )
+    err, text = _parse_tool_result(_call_tool(MCPServer(), "lookup_breach", {"name": "Adobe"}))
+    assert err
+    assert text == (
+        "Data did not match the expected format (2 validation errors: int_parsing, list_type)."
+    )
+    assert "s3cret" not in text
 
 
 def _write_corrupt_1pux(path: Path, compression: int) -> None:
@@ -999,22 +1103,8 @@ def test_corrupt_compressed_1pux_does_not_abort_stdio(tmp_path: Path, compressio
     )
     assert error["result"]["isError"] is True
     text = error["result"]["content"][0]["text"]
-    assert "s3cret-password" not in text
+    assert text == f"Invalid 1PUX ZIP archive in {path}."
     assert reply["id"] == 2 and reply["result"] == {}
-
-
-def test_missing_key_error_is_worded_for_every_tool(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    def _boom(*_args: object, **_kwargs: object) -> Any:
-        raise KeyError("s3cret-password")
-
-    server = _offline_server(tmp_path)
-    monkeypatch.setitem(server._tool_handlers, "lookup_breach", _boom)
-    err, text = _parse_tool_result(_call_tool(server, "lookup_breach", {"name": "Adobe"}))
-    assert err
-    assert text == "A required field or archive member is missing."
 
 
 def test_audit_vault_memory_error_is_not_swallowed(
