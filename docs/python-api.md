@@ -158,22 +158,27 @@ with (
 ## Framework Password Validators (Pydantic / FastAPI / Django)
 
 ```python
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import BaseModel, SecretStr
 from pwned import (
     SafePassword,
+    SafePasswordCheck,
     async_validate_password_not_pwned,
-    make_safe_password,
     validate_password_not_pwned,
 )
 
-# Pydantic v2 / FastAPI request model. The field is a SecretStr; validation
-# errors omit the submitted password from the message, errors(), and 422 bodies.
+# Pydantic v2 / FastAPI request model. The field is a SecretStr; errors raised by
+# this field's breach check record "**********" instead of the submitted password.
 class SignupRequest(BaseModel):
     email: str
     password: SafePassword
 
-# Optional: customize the breach threshold or inject a client.
-StrictPassword = make_safe_password(threshold=1, pad=True)
+# Optional: customize the breach threshold, length limits, or inject a client.
+StrictPassword = Annotated[
+    SecretStr,
+    SafePasswordCheck(threshold=1, pad=True, min_length=12, max_length=128),
+]
 
 class StrictSignupRequest(BaseModel):
     email: str
@@ -185,6 +190,30 @@ validate_password_not_pwned("my-candidate-password", threshold=1)
 
 # Read the accepted password with get_secret_value()
 # SignupRequest(email="a@example.com", password="...").password.get_secret_value()
+```
+
+What the redaction covers:
+
+- Only errors raised by this field's own checks: the breach lookup, `min_length`/`max_length`, and passwords that cannot be encoded. Their error types are `password_breached`, `password_too_short`, `password_too_long` and `password_not_encodable`, and their `input` is the string `"**********"`.
+- Not errors on other fields or in model validators. Pydantic records the whole input for those, so a request with a valid password and a missing `email` has the password in `errors()` and in FastAPI's default 422 body. No field type can prevent this.
+- Set length limits with `SafePasswordCheck(min_length=..., max_length=...)`. Do not add `Field(min_length=...)` or `Field(max_length=...)` to the same field: depending on the pydantic version, its error includes the password or the constraint is ignored.
+
+To keep passwords out of every 422 body in FastAPI, replace the default handler with one that drops `input` and `ctx` from each error:
+
+```python
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+@app.exception_handler(RequestValidationError)
+async def hide_validation_input(request: Request, exc: RequestValidationError) -> JSONResponse:
+    detail = [
+        {key: value for key, value in error.items() if key not in ("input", "ctx")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
 ```
 
 For Django forms or `AUTH_PASSWORD_VALIDATORS`, wrap `validate_password_not_pwned(password)` and re-raise `ValueError` as `django.core.exceptions.ValidationError`. See [Have I Been Pwned's NIST SP 800-63B guidance](https://haveibeenpwned.com/NIST) for compromised-password screening compliance details.

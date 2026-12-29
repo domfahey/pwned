@@ -205,7 +205,8 @@ class SignupForm(BaseModel):
     username: str
     password: SafePassword
 
-# password is a SecretStr; rejected values are omitted from ValidationError output
+# password is a SecretStr; errors raised by this field's breach check omit the submitted value.
+# Errors on other fields still record the whole input: see the Python Library Guide.
 # SignupForm(username="a", password="...").password.get_secret_value()
 ```
 
