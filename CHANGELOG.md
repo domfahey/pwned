@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added contributor `.pre-commit-config.yaml` (local `uv run` hooks for ruff and mypy) and `.editorconfig`. Enable the hooks with `uvx pre-commit install`.
+
 ### Changed
 - Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. CI now tests the minimum versions, the optional extras and the Docker image build.
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.6.1 tarball.
@@ -22,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline directory refreshes support long names, reject overlapping writers and validate lowercase range files before replacing them. Mode conversions preserve user extended attributes on macOS and Linux, retain recovery files if rollback encounters concurrent changes, and prevent false clean lookups during the switch. Reopen clients and restart `pwned serve` after conversion.
 - Single-password SARIF respects `--threshold`, rate-limited password batches return exit code 5, and distinct encoded service paths and base URL queries use separate cache entries. Older cache entries refresh on first use.
 - Saving and clearing an API key now handles quoted dotenv assignments without changing unrelated settings.
+- Corrected `docs/python-api.md`: `send_webhook_notification` and `send_github_issue_notification` accept `client=` only, not `proxy=`.
+- Documented that the `pwned-audit` pre-commit hook runs in the `manual` stage (`pre-commit run pwned-audit --hook-stage manual`) in `docs/monitoring-and-ci.md`.
 
 ## [0.6.1] - 2026-11-28
 

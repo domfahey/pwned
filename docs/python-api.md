@@ -263,7 +263,7 @@ with ExposureHistoryStore(Path("history.sqlite3")) as store:
 
 ## Custom `httpx` Client & Proxy Injection
 
-All HTTP clients (`HIBPClient`, `AsyncHIBPClient`, `PwnedPasswordsClient`, `AsyncPwnedPasswordsClient`) and `download_offline_db` / `send_webhook_notification` / `send_github_issue_notification` accept `proxy="http://..."` or an externally managed `client=` (`httpx.Client` / `httpx.AsyncClient`) for connection pooling, custom TLS roots, corporate proxies, and deterministic testing. Externally injected clients are never closed by `pwned`.
+All HTTP clients (`HIBPClient`, `AsyncHIBPClient`, `PwnedPasswordsClient`, `AsyncPwnedPasswordsClient`) and `download_offline_db` accept `proxy="http://..."` or an externally managed `client=` (`httpx.Client` / `httpx.AsyncClient`) for connection pooling, custom TLS roots, corporate proxies, and deterministic testing. `send_webhook_notification` and `send_github_issue_notification` accept `client=` only (not `proxy=`). Externally injected clients are never closed by `pwned`.
 
 ## Exception Hierarchy
 

@@ -175,14 +175,14 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [ ] **Scheduled integration tests** — the integration suite uses HIBP's public test key but never runs in CI; add a weekly scheduled job that doesn't gate PRs.
 - [ ] **Raise the coverage gate to 100%** — line and branch coverage is already 100%, but CI enforces 95%.
 - [ ] **Reproducible GitHub Action installs** — `action.yml` installs from git with fresh dependency resolution (ignoring `uv.lock`) and falls back to `main`; use the release image or a lockfile-derived constraints file.
-- [ ] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.
+- [x] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.
 
 ### Code Health & Docs
 - [ ] **Consolidate hashing helpers** — password hashing and hex validation are duplicated across `passwords.py`, `offline.py`, `offline_index.py`, and `_parsers.py`, with private helpers imported across modules.
 - [ ] **Split `audit.py`** — 1,600+ lines of vault parsers plus the audit engine; separate the parsers from the engine and share the duplicated sync/async breach-correlation setup.
-- [ ] **Fix the `proxy=` claim in the Python API docs** — `send_webhook_notification` and `send_github_issue_notification` accept `client=` only.
+- [x] **Fix the `proxy=` claim in the Python API docs** — `send_webhook_notification` and `send_github_issue_notification` accept `client=` only.
 - [ ] **Align package metadata with the SDK positioning** — the `pyproject.toml` description and the container image's description label still say "CLI tool and Python client", and the README's library install isn't pinned to a release tag.
-- [ ] **Pre-commit hook note on the docs site** — the `docs/monitoring-and-ci.md` snippet omits that the hook runs in the `manual` stage (`--hook-stage manual`), which the README explains.
+- [x] **Pre-commit hook note on the docs site** — the `docs/monitoring-and-ci.md` snippet omits that the hook runs in the `manual` stage (`--hook-stage manual`), which the README explains.
 
 ## Planned
 

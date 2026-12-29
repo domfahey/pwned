@@ -22,6 +22,14 @@ make coverage         # Run unit tests with coverage report
 make test-integration # Run live HIBP integration tests (requires network)
 ```
 
+Optional local hooks in `.pre-commit-config.yaml` run the same ruff and mypy checks through `uv run`. `pre-commit` is not a project dependency:
+
+```bash
+uvx pre-commit install
+```
+
+`.editorconfig` matches the repo style: 4-space Python, 100-column lines, LF endings, and a final newline. Makefile recipes use tabs; YAML uses 2-space indent.
+
 ## Conventions
 
 - **Formatting & linting:** Ruff (`E, F, I, N, UP, B, SIM, S`), 100-char line length.

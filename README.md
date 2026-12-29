@@ -321,6 +321,8 @@ make build            # Build sdist and wheel distributions
 make clean            # Remove build, test, docs, and cache artifacts
 ```
 
+Optional contributor hooks: `uvx pre-commit install` (see [Contributing Guide](.github/CONTRIBUTING.md)).
+
 <details>
 <summary>Project structure</summary>
 
