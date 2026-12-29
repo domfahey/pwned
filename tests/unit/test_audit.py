@@ -4023,3 +4023,11 @@ def test_invalid_json_export_error_gives_position_only(tmp_path: Path) -> None:
     assert message.endswith(": syntax error at line 2 column 25.")
     assert "s3cret" not in message
     assert isinstance(excinfo.value.__cause__, json.JSONDecodeError)
+
+
+def test_json_export_with_oversized_integer_reports_invalid_json(tmp_path: Path) -> None:
+    path = tmp_path / "export.json"
+    path.write_text('{"items": ' + "9" * 5000 + "}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid JSON") as excinfo:
+        load_export(path, source="bitwarden-json")
+    assert str(excinfo.value) == f"Invalid JSON in {path}: not valid JSON."

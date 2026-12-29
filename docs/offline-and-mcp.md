@@ -306,5 +306,7 @@ Or run zero-install via `uvx`:
 
 - Transport: newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`protocolVersion: "2024-11-05"`).
 - Supported methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Vault parse failures from `audit_vault` (invalid CSV, undecodable UTF-8, corrupt ZIP archives or compressed members, excessively nested JSON) return a normal tool result with `isError: true`. The stdio loop keeps running and answers later requests. Error text does not include vault file contents or passwords.
+- A failed tool call returns a normal tool result with `isError: true`, and the stdio loop keeps answering later requests. A line that is not valid JSON or not valid UTF-8 gets a JSON-RPC parse error (`-32700`).
+- Tool error text names the file and the kind of failure. It does not quote file contents, passwords, or the values a validator rejected. Errors from an external store CLI (`pass`, `gopass`, `bw`, `rbw`, `op`) pass on that program's stderr.
+- An unexpected exception returns `Internal error in <tool>.` and writes the exception class and stack frames to `stderr`, without the exception message.
 - Programmatic usage: import `MCPServer` and `serve_stdio` directly from `pwned`.

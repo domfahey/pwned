@@ -1218,3 +1218,19 @@ def test_stdio_answers_non_utf8_line_with_parse_error_and_keeps_serving() -> Non
         "error": {"code": -32700, "message": "Parse error: not valid UTF-8"},
     }
     assert reply == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+def test_unexpected_exception_is_still_a_tool_error_when_stderr_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom(_arguments: dict[str, Any]) -> Any:
+        raise AttributeError("s3cret-password")
+
+    server = MCPServer()
+    monkeypatch.setitem(server._tool_handlers, "lookup_breach", _boom)
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    err, text = _parse_tool_result(_call_tool(server, "lookup_breach", {"name": "Adobe"}))
+    assert err
+    assert text == "Internal error in lookup_breach."

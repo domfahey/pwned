@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Offline text-dump lookups skip malformed lines (blank rows, missing `:`, non-hex keys, non-digit counts) instead of returning a miss when a binary-search probe lands on one. A matching hash with an unreadable count raises `OSError`.
 - MCP `audit_vault` returns a tool error for CSV and other vault parse failures instead of aborting the `pwned mcp` stdio loop. Error text does not echo vault file contents or passwords. Corrupt compressed 1PUX members are included.
+- A 1PUX export with a corrupt LZMA-compressed member is now reported as an invalid archive by `pwned audit` and the MCP `audit_vault` tool. Before, it raised an unhandled error that ended the `pwned mcp` stdio loop. Other vault parse failures were already tool errors.
+- An unexpected exception in any MCP tool now returns the tool error `Internal error in <tool>.` instead of ending the stdio loop. The exception class and stack frames are written to stderr, without the exception message.
+- Vault and baseline parse errors no longer quote file contents, in `pwned audit`, `--baseline` and MCP. Corrupt 1PUX archive errors drop the `zipfile` detail, which could contain file data. Invalid JSON errors give only the line and column. Files that are not valid UTF-8 are reported as such, with the file named.
+- MCP tool errors no longer quote rejected input: validation failures (`diff_baseline` snapshots, API responses) list the error types only, and Unicode errors use a fixed message.
+- `pwned mcp` answers a stdin line that is not valid UTF-8 with a JSON-RPC parse error and keeps serving. Stdin is decoded as UTF-8 whatever the locale.
 - Monitor runs no longer hold the history database write lock while sending notifications. History connections wait up to 30 s for the lock instead of failing after 5 s.
 - Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
