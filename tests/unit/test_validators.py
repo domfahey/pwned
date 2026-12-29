@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from typing import Annotated, Any
 from unittest.mock import patch
 
@@ -14,9 +15,9 @@ from pwned.client import HIBPError
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 from pwned.validators import (
     SafePassword,
+    SafePasswordCheck,
     async_validate_password_not_pwned,
     make_password_validator,
-    make_safe_password,
     validate_password_not_pwned,
 )
 
@@ -328,8 +329,45 @@ def _assert_password_hidden(exc: ValidationError, plaintext: str) -> None:
     assert plaintext not in exc.json()
 
 
+def _fastapi_jsonable(obj: Any) -> Any:
+    """Encode the way FastAPI's ``jsonable_encoder`` does for the default 422 body."""
+    if isinstance(obj, str | int | float | type(None)):
+        return obj
+    if isinstance(obj, dict):
+        return {_fastapi_jsonable(k): _fastapi_jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, list | tuple | set | frozenset):
+        return [_fastapi_jsonable(item) for item in obj]
+    try:
+        data = dict(obj)
+    except Exception as dict_error:
+        try:
+            data = vars(obj)
+        except Exception as vars_error:
+            raise ValueError([dict_error, vars_error]) from vars_error
+    return _fastapi_jsonable(data)
+
+
+def _rejection(model_cls: type[BaseModel], data: dict[str, Any]) -> ValidationError:
+    with pytest.raises(ValidationError) as exc_info:
+        model_cls.model_validate(data)
+    return exc_info.value
+
+
 def _signup_model(password_type: Any) -> type[BaseModel]:
     return create_model("SignupModel", password=(password_type, ...))
+
+
+def _safe_password(**options: Any) -> Any:
+    return Annotated[SecretStr, SafePasswordCheck(**options)]
+
+
+# The documented customization pattern, at module level so `mypy --strict` checks it.
+StrictPassword = Annotated[SecretStr, SafePasswordCheck(threshold=2, client=_FakeChecker(count=1))]
+
+
+class StrictSignupRequest(BaseModel):
+    email: str
+    password: StrictPassword
 
 
 def _model_password(model: BaseModel) -> SecretStr:
@@ -340,13 +378,23 @@ def _model_password(model: BaseModel) -> SecretStr:
 
 class TestSafePassword:
     @pytest.mark.parametrize("bad_threshold", [0, -1])
-    def test_make_safe_password_validates_threshold_eagerly(self, bad_threshold: int) -> None:
+    def test_check_validates_threshold_eagerly(self, bad_threshold: int) -> None:
         with pytest.raises(ValueError, match="threshold"):
-            make_safe_password(threshold=bad_threshold)
+            SafePasswordCheck(threshold=bad_threshold)
+
+    def test_documented_customization_pattern(self) -> None:
+        import pwned
+
+        assert pwned.SafePasswordCheck is SafePasswordCheck
+        assert "SafePasswordCheck" in pwned.__all__
+        assert not hasattr(pwned, "make_safe_password")
+        request = StrictSignupRequest(email="a@example.com", password=SecretStr("seen-once"))
+        secret: SecretStr = request.password
+        assert secret.get_secret_value() == "seen-once"
 
     def test_clean_password_returns_secret_str(self) -> None:
         checker = _FakeChecker(count=0)
-        model_cls = _signup_model(make_safe_password(client=checker))
+        model_cls = _signup_model(_safe_password(client=checker))
         model = model_cls.model_validate({"password": "correct-horse-battery"})
         password = _model_password(model)
         assert password.get_secret_value() == "correct-horse-battery"
@@ -356,22 +404,20 @@ class TestSafePassword:
 
     def test_accepts_secret_str_input(self) -> None:
         checker = _FakeChecker(count=0)
-        model_cls = _signup_model(make_safe_password(client=checker))
+        model_cls = _signup_model(_safe_password(client=checker))
         model = model_cls.model_validate({"password": SecretStr("correct-horse-battery")})
         assert _model_password(model).get_secret_value() == "correct-horse-battery"
 
     def test_clean_password_that_looks_redacted_is_accepted(self) -> None:
         checker = _FakeChecker(count=0)
-        model_cls = _signup_model(make_safe_password(client=checker))
+        model_cls = _signup_model(_safe_password(client=checker))
         model = model_cls.model_validate({"password": "**********"})
         assert _model_password(model).get_secret_value() == "**********"
 
     def test_pwned_password_is_omitted_from_validation_errors(self) -> None:
         plaintext = "unique-pwned-password-xyz"
         checker = _FakeChecker(count=1500)
-        model_cls = _signup_model(
-            make_safe_password(threshold=2, ntlm=True, pad=False, client=checker)
-        )
+        model_cls = _signup_model(_safe_password(threshold=2, ntlm=True, pad=False, client=checker))
         with pytest.raises(ValidationError) as exc_info:
             model_cls.model_validate({"password": plaintext})
         _assert_password_hidden(exc_info.value, plaintext)
@@ -381,7 +427,7 @@ class TestSafePassword:
     def test_pwned_secret_str_input_is_omitted_from_validation_errors(self) -> None:
         plaintext = "unique-pwned-password-xyz"
         checker = _FakeChecker(count=3)
-        model_cls = _signup_model(make_safe_password(client=checker))
+        model_cls = _signup_model(_safe_password(client=checker))
         with pytest.raises(ValidationError) as exc_info:
             model_cls.model_validate({"password": SecretStr(plaintext)})
         _assert_password_hidden(exc_info.value, plaintext)
@@ -389,20 +435,101 @@ class TestSafePassword:
     def test_json_body_pwned_password_is_omitted_from_validation_errors(self) -> None:
         plaintext = "unique-pwned-password-xyz"
         checker = _FakeChecker(count=9)
-        model_cls = _signup_model(make_safe_password(client=checker))
+        model_cls = _signup_model(_safe_password(client=checker))
         with pytest.raises(ValidationError) as exc_info:
             model_cls.model_validate_json(f'{{"password":"{plaintext}"}}')
         _assert_password_hidden(exc_info.value, plaintext)
 
+    def test_rejection_errors_are_json_encodable(self) -> None:
+        plaintext = "unique-pwned-password-xyz"
+        model_cls = _signup_model(_safe_password(client=_FakeChecker(count=7)))
+        exc = _rejection(model_cls, {"password": plaintext})
+        errors = exc.errors()
+        assert errors[0]["type"] == "password_breached"
+        assert errors[0]["msg"] == "Password has appeared 7 times in data breaches."
+        assert errors[0]["input"] == "**********"
+
+        for body in (
+            json.dumps(errors),
+            json.dumps(exc.errors(include_url=False)),
+            exc.json(),
+            json.dumps(_fastapi_jsonable(errors)),
+        ):
+            assert plaintext not in body
+            assert json.loads(body)[0]["input"] == "**********"
+
+    def test_min_length_rejects_without_lookup_or_echo(self) -> None:
+        plaintext = "short-pw"
+        checker = _FakeChecker(count=0)
+        model_cls = _signup_model(_safe_password(min_length=12, client=checker))
+        exc = _rejection(model_cls, {"password": plaintext})
+        _assert_password_hidden(exc, plaintext)
+        assert plaintext not in json.dumps(exc.errors())
+        assert exc.errors()[0]["type"] == "password_too_short"
+        assert exc.errors()[0]["msg"] == "Password must be at least 12 characters long."
+        assert checker.calls == []
+
+    def test_max_length_rejects_without_lookup_or_echo(self) -> None:
+        plaintext = "much-too-long-password"
+        checker = _FakeChecker(count=0)
+        model_cls = _signup_model(_safe_password(max_length=10, client=checker))
+        exc = _rejection(model_cls, {"password": SecretStr(plaintext)})
+        _assert_password_hidden(exc, plaintext)
+        assert plaintext not in json.dumps(exc.errors())
+        assert exc.errors()[0]["type"] == "password_too_long"
+        assert exc.errors()[0]["msg"] == "Password must be at most 10 characters long."
+        assert checker.calls == []
+
+    def test_length_bounds_are_inclusive_and_apply_to_json_input(self) -> None:
+        checker = _FakeChecker(count=0)
+        model_cls = _signup_model(_safe_password(min_length=4, max_length=6, client=checker))
+        for accepted in ("abcd", "abcdef"):
+            model = model_cls.model_validate_json(json.dumps({"password": accepted}))
+            assert _model_password(model).get_secret_value() == accepted
+        for rejected in ("abc", "abcdefg"):
+            with pytest.raises(ValidationError) as exc_info:
+                model_cls.model_validate_json(json.dumps({"password": rejected}))
+            _assert_password_hidden(exc_info.value, f'"{rejected}"')
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"min_length": -1}, {"max_length": -1}, {"min_length": 9, "max_length": 8}],
+    )
+    def test_check_validates_length_bounds_eagerly(self, options: dict[str, Any]) -> None:
+        with pytest.raises(ValueError, match="length"):
+            SafePasswordCheck(**options)
+
+    def test_unencodable_password_gets_a_fixed_message(self) -> None:
+        plaintext = "abc\udc9fdef"
+        exc = _rejection(_signup_model(SafePassword), {"password": plaintext})
+        assert exc.errors()[0]["type"] == "password_not_encodable"
+        assert exc.errors()[0]["msg"] == "Password contains characters that cannot be encoded."
+        assert exc.errors()[0]["input"] == "**********"
+        text = str(exc) + exc.json() + json.dumps(exc.errors())
+        assert "udc9f" not in text
+        assert "position" not in text
+
+    def test_documented_handler_hides_password_in_other_fields_errors(self) -> None:
+        # Pydantic records the whole input for a sibling field's error, so the documented
+        # FastAPI handler drops `input` and `ctx` from every error.
+        plaintext = "clean-but-secret-password"
+        exc = _rejection(StrictSignupRequest, {"password": plaintext})
+        assert exc.errors()[0]["type"] == "missing"
+        detail = [
+            {key: value for key, value in error.items() if key not in ("input", "ctx")}
+            for error in exc.errors()
+        ]
+        assert plaintext not in json.dumps(_fastapi_jsonable({"detail": detail}))
+
     def test_fail_open_accepts_password_when_lookup_fails(self) -> None:
         checker = _FakeChecker(error=HIBPError("network down"))
-        model_cls = _signup_model(make_safe_password(fail_open=True, client=checker))
+        model_cls = _signup_model(_safe_password(fail_open=True, client=checker))
         model = model_cls.model_validate({"password": "offline-ok"})
         assert _model_password(model).get_secret_value() == "offline-ok"
 
     def test_fail_closed_reraises_lookup_errors(self) -> None:
         checker = _FakeChecker(error=HIBPError("network down"))
-        model_cls = _signup_model(make_safe_password(fail_open=False, client=checker))
+        model_cls = _signup_model(_safe_password(fail_open=False, client=checker))
         with pytest.raises(HIBPError, match="network down"):
             model_cls.model_validate({"password": "offline-fail"})
 
@@ -411,6 +538,15 @@ class TestSafePassword:
         schema = model_cls.model_json_schema()
         assert schema["properties"]["password"]["format"] == "password"
         assert schema["properties"]["password"]["writeOnly"] is True
+
+    def test_json_schema_includes_length_limits(self) -> None:
+        model_cls = _signup_model(_safe_password(min_length=12, max_length=128))
+        password_schema = model_cls.model_json_schema()["properties"]["password"]
+        assert password_schema["minLength"] == 12
+        assert password_schema["maxLength"] == 128
+        default_schema = _signup_model(SafePassword).model_json_schema()
+        assert "minLength" not in default_schema["properties"]["password"]
+        assert "maxLength" not in default_schema["properties"]["password"]
 
     def test_default_type_uses_range_lookup(self, httpx_mock: HTTPXMock) -> None:
         clean = "clean-safe-password"
