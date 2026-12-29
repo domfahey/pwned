@@ -1204,3 +1204,17 @@ def test_tool_schemas_follow_each_servers_hash_mode() -> None:
         tools = {tool["name"]: tool for tool in server.list_tools()}
         for name in ("audit_vault", "check_password_hash"):
             assert tools[name]["inputSchema"]["properties"]["ntlm"]["default"] is expected
+
+
+def test_stdio_answers_non_utf8_line_with_parse_error_and_keeps_serving() -> None:
+    ping = b'{"jsonrpc":"2.0","id":1,"method":"ping","note":"\xc3\xa9"}'
+    stdin = io.TextIOWrapper(io.BytesIO(b"\xff\n" + ping + b"\r\n"), encoding="ascii")
+    output = io.StringIO()
+    serve_stdio(MCPServer(), in_stream=stdin, out_stream=output)
+    error, reply = map(json.loads, output.getvalue().splitlines())
+    assert error == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32700, "message": "Parse error: not valid UTF-8"},
+    }
+    assert reply == {"jsonrpc": "2.0", "id": 1, "result": {}}

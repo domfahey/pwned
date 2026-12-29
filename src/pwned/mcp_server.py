@@ -5,7 +5,7 @@ import json
 import math
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -579,6 +579,24 @@ class MCPServer:
         return _error_response(req_id, -32601, "Method not found")
 
 
+def _read_lines(reader: TextIO) -> Iterator[str | None]:
+    """Yield each input line, or None for a line that is not valid UTF-8.
+
+    A text stream raises on undecodable bytes and loses the lines read along with them, so a
+    stream with a binary ``buffer`` (such as ``sys.stdin``) is decoded here one line at a time.
+    MCP stdio messages are UTF-8 whatever the stream's own encoding.
+    """
+    buffer = getattr(reader, "buffer", None)
+    if buffer is None:
+        yield from reader
+        return
+    for raw_line in buffer:
+        try:
+            yield raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            yield None
+
+
 def serve_stdio(
     server: MCPServer,
     *,
@@ -589,16 +607,20 @@ def serve_stdio(
     reader = sys.stdin if in_stream is None else in_stream
     writer = sys.stdout if out_stream is None else out_stream
 
-    for raw_line in reader:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except (ValueError, RecursionError) as exc:
-            response: dict[str, Any] | None = _error_response(None, -32700, f"Parse error: {exc}")
+    for raw_line in _read_lines(reader):
+        response: dict[str, Any] | None
+        if raw_line is None:
+            response = _error_response(None, -32700, "Parse error: not valid UTF-8")
         else:
-            response = server.handle_message(message)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError) as exc:
+                response = _error_response(None, -32700, f"Parse error: {exc}")
+            else:
+                response = server.handle_message(message)
 
         if response is not None:
             writer.write(json.dumps(response) + "\n")
