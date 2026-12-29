@@ -15,6 +15,7 @@ from pytest_httpx import HTTPXMock
 from pwned.audit import AuditEntry
 from pwned.cache import ResponseCache
 from pwned.cli_commands import _maybe_notify, register_extra_commands
+from pwned.cli_helpers import render_output
 from pwned.client import HIBPError
 from pwned.config import get_config_file, load_settings, save_api_key
 from pwned.history import ExposureHistoryStore
@@ -3634,6 +3635,91 @@ class TestMonitorCommand:
         app = _make_cli()
         result = cli_runner.invoke(app, ["--api-key", TEST_KEY, "monitor", "--fail-if-found"])
         assert result.exit_code == 8
+
+    def test_monitor_help_ties_an_unsaved_report_to_the_store_error_only(
+        self, cli_runner: CliRunner
+    ) -> None:
+        result = cli_runner.invoke(_make_cli(), ["monitor", "--help"])
+        assert result.exit_code == 0
+        text = " ".join(result.output.split())
+        assert "A non-zero exit after the report means it was not saved" not in text
+        assert '"Monitor history changed during this run" and exit code 7' in text
+        assert "Exit code 8" in text
+
+    def test_monitor_exit_8_and_partial_failure_exit_after_history_is_saved(
+        self, isolated_env: Path, httpx_mock: HTTPXMock, cli_runner: CliRunner
+    ) -> None:
+        db = isolated_env / "history.db"
+        (isolated_env / "pwned.toml").write_text(
+            '[monitor]\ndb_path = "history.db"\n'
+            '[[accounts]]\nemail = "user@example.com"\n'
+            '[[accounts]]\nemail = "denied@example.com"\n',
+            encoding="utf-8",
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/breachedaccount/user%40example.com", json=[{"Name": "Adobe"}]
+        )
+        httpx_mock.add_response(url=f"{BASE}/pasteaccount/user%40example.com", status_code=404)
+        httpx_mock.add_response(url=f"{BASE}/breachedaccount/denied%40example.com", status_code=401)
+        partial = cli_runner.invoke(_make_cli(), ["--api-key", TEST_KEY, "monitor"])
+        assert partial.exit_code == 3
+        with ExposureHistoryStore(db) as store:
+            assert store.latest_run_id() == 1
+            assert [e.identifier for e in store.list_exposures()] == ["Adobe"]
+
+        (isolated_env / "pwned.toml").write_text(
+            '[monitor]\ndb_path = "history.db"\n[[accounts]]\nemail = "user@example.com"\n',
+            encoding="utf-8",
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/breachedaccount/user%40example.com",
+            json=[{"Name": "Adobe"}, {"Name": "Other"}],
+        )
+        httpx_mock.add_response(url=f"{BASE}/pasteaccount/user%40example.com", status_code=404)
+        found = cli_runner.invoke(
+            _make_cli(), ["--api-key", TEST_KEY, "monitor", "--fail-if-pwned"]
+        )
+        assert found.exit_code == 8
+        with ExposureHistoryStore(db) as store:
+            assert store.latest_run_id() == 2
+            assert sorted(e.identifier for e in store.list_exposures()) == ["Adobe", "Other"]
+
+    def test_monitor_run_that_loses_a_race_exits_7_after_the_report_and_saves_nothing(
+        self,
+        isolated_env: Path,
+        httpx_mock: HTTPXMock,
+        cli_runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        db = isolated_env / "history.db"
+        (isolated_env / "pwned.toml").write_text(
+            '[monitor]\ndb_path = "history.db"\nformat = "json"\n'
+            '[[accounts]]\nemail = "user@example.com"\n',
+            encoding="utf-8",
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/breachedaccount/user%40example.com", json=[{"Name": "Adobe"}]
+        )
+        httpx_mock.add_response(url=f"{BASE}/pasteaccount/user%40example.com", status_code=404)
+
+        def render_then_rival_saves(*args: Any, **kwargs: Any) -> None:
+            render_output(*args, **kwargs)
+            with ExposureHistoryStore(db) as rival:
+                rival.record_snapshot(
+                    checked_targets=[("account", "user@example.com")],
+                    observed_exposures=[("account", "user@example.com", "breach", "Rival")],
+                )
+
+        monkeypatch.setattr("pwned.cli_commands.render_output", render_then_rival_saves)
+        result = cli_runner.invoke(
+            _make_cli(), ["--api-key", TEST_KEY, "monitor", "--fail-if-pwned"]
+        )
+        assert result.exit_code == 7
+        assert '"new_exposures": 1' in result.output
+        assert "Monitor history changed during this run" in result.output
+        with ExposureHistoryStore(db) as store:
+            assert store.latest_run_id() == 1
+            assert [e.identifier for e in store.list_exposures()] == ["Rival"]
 
     def test_monitor_smart_precheck_cli_flag(
         self, isolated_env: Path, httpx_mock: HTTPXMock, cli_runner: CliRunner
