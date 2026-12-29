@@ -536,6 +536,82 @@ class _FakeSMTP:
         self.sent_messages.append(msg)
 
 
+def _cleartext_auth_config_via_model_copy() -> EmailNotifyConfig:
+    validated = EmailNotifyConfig(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password="CLEARTEXTSECRET99",
+    )
+    return validated.model_copy(update={"use_tls": False})
+
+
+def _cleartext_auth_config_via_model_construct() -> EmailNotifyConfig:
+    return EmailNotifyConfig.model_construct(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password="CLEARTEXTSECRET99",
+        use_tls=False,
+        use_ssl=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "make_config",
+    [_cleartext_auth_config_via_model_copy, _cleartext_auth_config_via_model_construct],
+)
+def test_send_email_refuses_cleartext_login_when_validation_was_skipped(
+    monkeypatch: pytest.MonkeyPatch, make_config: Any
+) -> None:
+    created: list[_FakeSMTP] = []
+
+    def fake_smtp(host: str, port: int, timeout: float = 30.0) -> _FakeSMTP:
+        inst = _FakeSMTP(host, port, timeout=timeout)
+        created.append(inst)
+        return inst
+
+    monkeypatch.setattr(smtplib, "SMTP", fake_smtp)
+    config = make_config()
+    assert config.use_tls is False
+    assert config.use_ssl is False
+    assert config.allow_insecure_auth is False
+
+    with pytest.raises(HIBPError, match="requires use_tls or use_ssl") as exc_info:
+        send_email_notification(config, {"new_exposures": 1})
+
+    assert "CLEARTEXTSECRET99" not in str(exc_info.value)
+    assert "CLEARTEXTSECRET99" not in repr(exc_info.value)
+    assert [conn.login_calls for conn in created] == [[] for _ in created]
+    assert [conn.sent_messages for conn in created] == [[] for _ in created]
+
+
+def test_send_email_allows_cleartext_login_when_opted_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_FakeSMTP] = []
+
+    def fake_smtp(host: str, port: int, timeout: float = 30.0) -> _FakeSMTP:
+        inst = _FakeSMTP(host, port, timeout=timeout)
+        created.append(inst)
+        return inst
+
+    monkeypatch.setattr(smtplib, "SMTP", fake_smtp)
+    config = _cleartext_auth_config_via_model_copy().model_copy(
+        update={"allow_insecure_auth": True}
+    )
+
+    assert send_email_notification(config, {"new_exposures": 1}) is True
+    assert len(created) == 1
+    assert created[0].starttls_calls == []
+    assert created[0].login_calls == [("alerts", "CLEARTEXTSECRET99")]
+    assert len(created[0].sent_messages) == 1
+
+
 def test_partial_email_refusal_is_a_delivery_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     config = EmailNotifyConfig(
         host="smtp.example.test",

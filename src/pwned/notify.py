@@ -262,6 +262,11 @@ def send_webhook_notification(
     return True
 
 
+_CLEARTEXT_AUTH_ERROR = (
+    "SMTP authentication requires use_tls or use_ssl unless allow_insecure_auth is True."
+)
+
+
 class EmailNotifyConfig(_HIBPBase):
     """SMTP email notification configuration."""
 
@@ -299,18 +304,18 @@ class EmailNotifyConfig(_HIBPBase):
             raise ValueError("use_tls and use_ssl cannot both be True.")
         if bool(self.username) != bool(self.password):
             raise ValueError("Both username and password must be provided together for SMTP auth.")
-        if (
+        if self._is_cleartext_auth_refused():
+            raise ValueError(_CLEARTEXT_AUTH_ERROR)
+        return self
+
+    def _is_cleartext_auth_refused(self) -> bool:
+        return bool(
             self.username
             and self.password
             and not self.use_tls
             and not self.use_ssl
             and not self.allow_insecure_auth
-        ):
-            raise ValueError(
-                "SMTP authentication requires use_tls or use_ssl unless "
-                "allow_insecure_auth is True."
-            )
-        return self
+        )
 
 
 def send_email_notification(
@@ -322,6 +327,11 @@ def send_email_notification(
 ) -> bool:
     if not has_exposures(data):
         return False
+
+    # The model validator is skipped by model_copy(update=...) and model_construct(), so the
+    # rule is checked again here, before any connection is opened.
+    if config._is_cleartext_auth_refused():
+        raise HIBPError(f"Email notification refused: {_CLEARTEXT_AUTH_ERROR}")
 
     msg = EmailMessage()
     msg["Subject"] = title
