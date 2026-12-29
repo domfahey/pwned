@@ -91,6 +91,7 @@ async def check_async() -> int:
 asyncio.run(check_async())
 
 # Air-gapped lookup over a text dump, range directory, compact index (PWNB), or Bloom filter (PWNL)
+# Text dumps skip malformed rows; a matching hash with an unreadable count raises OSError.
 with OfflinePasswordsClient(Path("/data/pwned-passwords-sha1.txt")) as offline:
     count = offline.check_password("hunter2")
 
