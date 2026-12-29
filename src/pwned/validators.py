@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Annotated, Any
 
 from pydantic import GetCoreSchemaHandler, GetJsonSchemaHandler, SecretStr
 from pydantic_core import CoreSchema, core_schema
@@ -120,78 +120,90 @@ def _plain_password(value: str | SecretStr) -> str:
     return value
 
 
-class SafePassword(SecretStr):
-    """Pydantic/FastAPI password field that rejects breached passwords without echoing the input.
+class _SafePasswordCheck:
+    """Pydantic metadata that checks a ``SecretStr`` field without echoing the input."""
 
-    Validation errors record a redacted stand-in instead of the submitted password, including
-    when ``errors(include_input=True)`` is used. The validated value is a ``SecretStr``.
-    """
+    __slots__ = ("client", "fail_open", "ntlm", "pad", "threshold", "user_agent")
 
-    _threshold: ClassVar[int] = 1
-    _ntlm: ClassVar[bool] = False
-    _pad: ClassVar[bool] = True
-    _fail_open: ClassVar[bool] = False
-    _client: ClassVar[PasswordChecker | None] = None
-    _user_agent: ClassVar[str] = DEFAULT_USER_AGENT
+    def __init__(
+        self,
+        *,
+        threshold: int = 1,
+        ntlm: bool = False,
+        pad: bool = True,
+        fail_open: bool = False,
+        client: PasswordChecker | None = None,
+        user_agent: str = DEFAULT_USER_AGENT,
+    ) -> None:
+        _validate_threshold(threshold)
+        self.threshold = threshold
+        self.ntlm = ntlm
+        self.pad = pad
+        self.fail_open = fail_open
+        self.client = client
+        self.user_agent = user_agent
 
-    @classmethod
     def __get_pydantic_core_schema__(
-        cls,
+        self,
         _source: type[Any],
         _handler: GetCoreSchemaHandler,
     ) -> CoreSchema:
+        # Pydantic records the raw input in validation errors, so a rejection returns a
+        # redacted stand-in and a later step raises the error with that as its input.
+        # Not a SecretStr subclass: pydantic 2.3 ignores custom schemas on those.
         def check(password: str) -> str | _HiddenRejectedPassword:
             try:
                 validate_password_not_pwned(
                     password,
-                    threshold=cls._threshold,
-                    ntlm=cls._ntlm,
-                    pad=cls._pad,
-                    fail_open=cls._fail_open,
-                    client=cls._client,
-                    user_agent=cls._user_agent,
+                    threshold=self.threshold,
+                    ntlm=self.ntlm,
+                    pad=self.pad,
+                    fail_open=self.fail_open,
+                    client=self.client,
+                    user_agent=self.user_agent,
                 )
             except ValueError as exc:
                 return _HiddenRejectedPassword(str(exc))
             return password
 
-        def finish(value: str | _HiddenRejectedPassword) -> SafePassword:
+        def finish(value: str | _HiddenRejectedPassword) -> SecretStr:
             if isinstance(value, _HiddenRejectedPassword):
                 raise ValueError(value.message)
-            return cls(value)
+            return SecretStr(value)
 
+        steps = [
+            core_schema.no_info_plain_validator_function(check),
+            core_schema.no_info_plain_validator_function(finish),
+        ]
         python_schema = core_schema.chain_schema(
             [
                 core_schema.union_schema(
-                    [
-                        core_schema.is_instance_schema(SecretStr),
-                        core_schema.str_schema(),
-                    ]
+                    [core_schema.is_instance_schema(SecretStr), core_schema.str_schema()]
                 ),
                 core_schema.no_info_plain_validator_function(_plain_password),
-                core_schema.no_info_plain_validator_function(check),
-                core_schema.no_info_plain_validator_function(finish),
-            ]
-        )
-        json_schema = core_schema.chain_schema(
-            [
-                core_schema.str_schema(),
-                core_schema.no_info_plain_validator_function(check),
-                core_schema.no_info_plain_validator_function(finish),
+                *steps,
             ]
         )
         return core_schema.json_or_python_schema(
             python_schema=python_schema,
-            json_schema=json_schema,
+            json_schema=core_schema.chain_schema([core_schema.str_schema(), *steps]),
+            serialization=core_schema.to_string_ser_schema(when_used="json"),
         )
 
-    @classmethod
     def __get_pydantic_json_schema__(
-        cls,
+        self,
         _core_schema: CoreSchema,
         _handler: GetJsonSchemaHandler,
     ) -> dict[str, Any]:
         return {"type": "string", "format": "password", "writeOnly": True}
+
+
+SafePassword = Annotated[SecretStr, _SafePasswordCheck()]
+"""Pydantic/FastAPI password field that rejects breached passwords without echoing the input.
+
+Validation errors record a redacted stand-in instead of the submitted password, including
+in ``errors()`` output. The validated value is a ``SecretStr``.
+"""
 
 
 def make_safe_password(
@@ -202,19 +214,19 @@ def make_safe_password(
     fail_open: bool = False,
     client: PasswordChecker | None = None,
     user_agent: str = DEFAULT_USER_AGENT,
-) -> type[SafePassword]:
-    """Return a ``SafePassword`` subclass with the given breach-check options."""
-    _validate_threshold(threshold)
-    return type(
-        "SafePassword",
-        (SafePassword,),
-        {
-            "_threshold": threshold,
-            "_ntlm": ntlm,
-            "_pad": pad,
-            "_fail_open": fail_open,
-            "_client": client,
-            "_user_agent": user_agent,
-            "__module__": __name__,
-        },
-    )
+) -> Any:
+    """Return a ``SafePassword`` type with the given breach-check options.
+
+    Use the result as a field annotation; the validated value is a ``SecretStr``.
+    """
+    return Annotated[
+        SecretStr,
+        _SafePasswordCheck(
+            threshold=threshold,
+            ntlm=ntlm,
+            pad=pad,
+            fail_open=fail_open,
+            client=client,
+            user_agent=user_agent,
+        ),
+    ]

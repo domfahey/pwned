@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from typing import Annotated
+from typing import Annotated, Any
 from unittest.mock import patch
 
 import httpx
@@ -324,12 +324,11 @@ class TestMakePasswordValidator:
 
 def _assert_password_hidden(exc: ValidationError, plaintext: str) -> None:
     assert plaintext not in str(exc)
-    assert plaintext not in str(exc.errors())
-    assert plaintext not in str(exc.errors(include_input=True))
+    assert plaintext not in str(exc.errors())  # errors() includes input by default
     assert plaintext not in exc.json()
 
 
-def _signup_model(password_type: type[SafePassword]) -> type[BaseModel]:
+def _signup_model(password_type: Any) -> type[BaseModel]:
     return create_model("SignupModel", password=(password_type, ...))
 
 
