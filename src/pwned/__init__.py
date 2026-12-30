@@ -169,6 +169,8 @@ from pwned.strength import (
     evaluate_password_strength,
 )
 from pwned.validators import (
+    SafePassword,
+    SafePasswordCheck,
     async_validate_password_not_pwned,
     make_password_validator,
     validate_password_not_pwned,
@@ -259,6 +261,8 @@ __all__ = [
     "RateLimitError",
     "ResponseCache",
     "ReuseGroup",
+    "SafePassword",
+    "SafePasswordCheck",
     "SearchResult",
     "ServerBackendKind",
     "ServerHealth",

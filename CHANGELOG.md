@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Added contributor `.pre-commit-config.yaml` (local `uv run` hooks for ruff and mypy) and `.editorconfig`. Enable the hooks with `uvx pre-commit install`.
+- Added `SafePassword` and `SafePasswordCheck` (used as `Annotated[SecretStr, SafePasswordCheck(...)]`, with optional `min_length`/`max_length`) so Pydantic/FastAPI password fields reject breached passwords without echoing the submitted value in errors raised by this field's breach check. Type errors, errors on other fields or in model validators, and validators or constraints you add to the field still record the input; the Python Library Guide has a FastAPI handler that removes it.
 
 ### Changed
 - Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. CI now tests the minimum versions, the optional extras and the Docker image build.
@@ -16,17 +17,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
 ### Fixed
+- Error messages and tracebacks no longer include the API key, GitHub token or other header values that the HTTP library rejects.
+- Surrounding whitespace is now stripped from the HIBP API key. Keys, GitHub tokens and PagerDuty routing keys containing whitespace, control or non-ASCII characters are rejected with a message that omits the value (CLI exit code 2; `ValueError` in library use). Surrounding whitespace is also stripped from `HIBP_USER_AGENT`.
 - Offline text-dump lookups skip malformed lines (blank rows, missing `:`, non-hex keys, non-digit counts) instead of returning a miss when a binary-search probe lands on one. A matching hash with an unreadable count raises `OSError`.
 - `str()` and `repr()` of a `ValidationError` raised by validating `EmailNotifyConfig`, `GitHubIssueNotifyConfig`, `MonitorNotifyConfig` or `MonitorConfig` directly no longer include input values such as GitHub tokens, SMTP passwords, or webhook URLs (`hide_input_in_errors`). The error's `errors()` and `json()` still include the input, and so does the text when one of these models is validated inside another model or a `TypeAdapter`. `pwned monitor` config errors already omitted input values.
 - `repr()` and `str()` of `MonitorNotifyConfig` and `MonitorConfig` no longer show `webhook_url`, those of `EmailNotifyConfig` no longer show `username`, and those of `GitHubIssueNotifyConfig` no longer show `api_base_url`.
 - GitHub issue notification errors no longer print a username or password embedded in `api_base_url`.
 - SMTP email alerts reject username/password authentication without TLS or SSL unless `allow_insecure_auth` is set. The rule is checked when the config is validated and again by `send_email_notification` before it connects, so a config built with `model_copy(update=...)` or `model_construct()` cannot log in over cleartext. Unauthenticated cleartext SMTP is still allowed.
 - Monitor runs no longer hold the history database write lock while sending notifications. History connections wait up to 30 s for the lock instead of failing after 5 s.
+- GitHub issue notifications with `dedup_title` now fail on a malformed issue search response instead of opening a possibly duplicate issue.
+- Single-file offline downloads on Windows accept destination names of 250 to 255 characters.
 - Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
+- Baseline shape errors now name the file whatever it is called. The file name was left out when the message already contained the text ` in <name>`, for example a domain alias `x in a` checked against a baseline file named `a`. `BaselineError` has a new `path` attribute, set when the message names its file.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
 - Failed writes preserve other runs' saved baselines and roll back SQLite history. If restoration fails, the monitor retains backups and reports their location. Overlapping checks cannot overwrite newer findings for the same target.
 - Read-only history reports can calculate legacy changes without migrating the database. For runs with identical timestamps, reports use the recorded target types to narrow the candidates and warn about any remaining ambiguity.
 - Offline directory refreshes support long names, reject overlapping writers and validate lowercase range files before replacing them. Mode conversions preserve user extended attributes on macOS and Linux, retain recovery files if rollback encounters concurrent changes, and prevent false clean lookups during the switch. Reopen clients and restart `pwned serve` after conversion.
+- Monitor runs with `smart_precheck` and stealer logs now stop on a damaged `breaches` value in a domain baseline instead of saving it again.
 - Single-password SARIF respects `--threshold`, rate-limited password batches return exit code 5, and distinct encoded service paths and base URL queries use separate cache entries. Older cache entries refresh on first use.
 - Saving and clearing an API key now handles quoted dotenv assignments without changing unrelated settings.
 - Corrected `docs/python-api.md`: `send_webhook_notification` and `send_github_issue_notification` accept `client=` only, not `proxy=`.

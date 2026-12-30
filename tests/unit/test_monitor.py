@@ -2700,13 +2700,27 @@ def test_notifications_carry_previewed_resolution_and_history_summary(
     webhook_reports: list[MonitorReport] = []
     callback_reports: list[MonitorReport] = []
 
+    def assert_only_the_first_run_is_committed() -> None:
+        # A separate connection sees committed state only.
+        with ExposureHistoryStore(db) as other:
+            assert other.latest_run_id() == 1
+            assert other.get_trend_summary().total_runs == 1
+            assert [e.identifier for e in other.list_exposures()] == ["Adobe"]
+
     def webhook(url: str, report: MonitorReport, **kwargs: Any) -> bool:
+        assert_only_the_first_run_is_committed()
         webhook_reports.append(report)
         return True
 
-    monkeypatch.setattr("pwned.monitor.send_webhook_notification", webhook)
-    final = run_monitor(cfg, clean, on_report=callback_reports.append)
+    def on_report(report: MonitorReport) -> None:
+        assert_only_the_first_run_is_committed()
+        callback_reports.append(report)
 
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", webhook)
+    assert_only_the_first_run_is_committed()
+    final = run_monitor(cfg, clean, on_report=on_report)
+
+    assert len(webhook_reports) == len(callback_reports) == 1
     for report in (webhook_reports[0], callback_reports[0], final):
         assert report.resolved_exposures == 1
         assert report.history_summary is not None
@@ -2714,6 +2728,7 @@ def test_notifications_carry_previewed_resolution_and_history_summary(
         assert report.history_summary.resolved_in_latest_run == 1
         assert report.history_summary.new_in_latest_run == 1
     with ExposureHistoryStore(db) as store:
+        assert store.latest_run_id() == 2
         committed = store.get_trend_summary()
     assert committed == final.history_summary
 
@@ -2841,19 +2856,30 @@ def test_committed_snapshot_uses_the_timestamp_taken_before_notification(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db = tmp_path / "history.db"
-    times = [datetime(2020, 1, 1, 0, 0, tzinfo=UTC), datetime(2020, 1, 1, 0, 1, tzinfo=UTC)]
-    calls: list[int] = []
+    issued: list[datetime] = []
+    issued_before_notification: list[datetime] = []
 
     class _Clock(datetime):
         @classmethod
         def now(cls, tz: Any = None) -> _Clock:
-            calls.append(1)
-            return times[min(len(calls), 2) - 1]  # type: ignore[return-value]
+            # Every reading differs, so the committed value names the call it came from.
+            issued.append(datetime(2020, 1, 1, 0, len(issued), tzinfo=UTC))
+            return issued[-1]  # type: ignore[return-value]
 
+    def webhook(*args: Any, **kwargs: Any) -> bool:
+        issued_before_notification.extend(issued)
+        return True
+
+    cfg = _account_config(
+        db, notify=MonitorNotifyConfig(webhook_url="https://hooks.example.test/alert")
+    )
     monkeypatch.setattr(monitor_module, "datetime", _Clock)
-    run_monitor(_account_config(db), _client_finding("Adobe"))
+    monkeypatch.setattr(monitor_module, "send_webhook_notification", webhook)
+    run_monitor(cfg, _client_finding("Adobe"))
+    assert issued_before_notification
     with ExposureHistoryStore(db) as store:
-        assert store.list_exposures()[0].first_seen_at == times[0].isoformat()
+        committed = store.list_exposures()[0].first_seen_at
+    assert committed in [reading.isoformat() for reading in issued_before_notification]
 
 
 def test_failed_on_report_leaves_history_uncommitted(tmp_path: Path) -> None:
@@ -2990,6 +3016,59 @@ def test_domain_breach_only_preserves_unused_damaged_logs(tmp_path: Path) -> Non
         run_monitor(config, client)
 
 
+def _unchanged_domain(
+    tmp_path: Path, snapshot: dict[str, Any], *, logs: bool = True
+) -> tuple[MonitorConfig, Mock, Path]:
+    """A saved marker matching the latest breach, so the domain takes the pre-check shortcut."""
+    target = MonitorDomainTarget(domain="example.com", include_stealer_logs=logs)
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    marker = {"Name": "Latest", "AddedDate": None, "ModifiedDate": None}
+    save_baseline(path, {**snapshot, "latest_breach": marker})
+    client = Mock(spec=HIBPClient)
+    client.get_latest_breach.return_value = Breach(Name="Latest")
+    client.get_stealer_logs_by_email_domain.return_value = {"ops": ["new.example"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target], smart_precheck=True)
+    return config, client, path
+
+
+@pytest.mark.parametrize(
+    "breaches",
+    [None, "damaged", ["Adobe"], {"ops": "Adobe"}, {"ops": ["Adobe"], "dev": {}}],
+)
+def test_domain_precheck_rejects_damaged_breaches(tmp_path: Path, breaches: Any) -> None:
+    config, client, path = _unchanged_domain(tmp_path, {"breaches": breaches})
+    original = path.read_bytes()
+    with pytest.raises(BaselineError, match=re.escape(str(path))):
+        run_monitor(config, client, save_baselines=True)
+    assert path.read_bytes() == original
+    client.get_stealer_logs_by_email_domain.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "kept"),
+    [
+        ({}, {}),
+        ({"stealer_logs": None}, {}),
+        ({"breaches": {"ops": ["Adobe", 1, {}]}}, {"ops": ["Adobe", 1, {}]}),
+    ],
+)
+def test_domain_precheck_accepts_snapshots_the_full_check_accepts(
+    tmp_path: Path, snapshot: dict[str, Any], kept: dict[str, Any]
+) -> None:
+    config, client, path = _unchanged_domain(tmp_path, snapshot)
+    report = run_monitor(config, client, save_baselines=True)
+    assert report.domains_skipped == 1
+    assert report.domains[0].new_stealer_logs == {"ops": ["new.example"]}
+    assert json.loads(path.read_text())["breaches"] == kept
+
+
+def test_domain_precheck_without_logs_ignores_unused_damaged_breaches(tmp_path: Path) -> None:
+    config, client, path = _unchanged_domain(tmp_path, {"breaches": "damaged"}, logs=False)
+    original = path.read_bytes()
+    assert run_monitor(config, client, save_baselines=True).domains[0].status == "clean"
+    assert path.read_bytes() == original
+
+
 def test_repeated_precheck_keeps_first_domain_version(tmp_path: Path) -> None:
     target = MonitorDomainTarget(domain="example.com", include_stealer_logs=True)
     path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
@@ -3018,6 +3097,62 @@ def test_invalid_since_is_reported_during_config_loading(tmp_path: Path, since: 
     path.write_text(f'[[accounts]]\nemail = "alice@example.com"\nsince = "{since}"\n')
     with pytest.raises(ValueError, match=r"dates\.toml.*accounts\.0\.since"):
         load_monitor_config(path)
+
+
+def test_config_error_uses_only_error_fields_in_every_pydantic_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pydantic 2.3's ``errors()`` has no ``include_input`` argument; call it with none."""
+
+    class OldValidationError(Exception):
+        def errors(self) -> list[dict[str, Any]]:
+            return [
+                {
+                    "type": "value_error",
+                    "loc": ("notify", "email"),
+                    "msg": "Value error, bad pair",
+                    "input": {"password": "sentinel-secret"},
+                    "ctx": {"error": ValueError("sentinel-secret")},
+                    "url": "https://errors.pydantic.dev/2.3/v/value_error",
+                },
+                {"type": "missing", "loc": (), "msg": "Field required", "input": "sentinel-secret"},
+            ]
+
+    monkeypatch.setattr(monitor_module, "ValidationError", OldValidationError)
+    monkeypatch.setattr(MonitorConfig, "model_validate", Mock(side_effect=OldValidationError()))
+    path = tmp_path / "old.toml"
+    path.write_text('[[accounts]]\nemail = "alice@example.com"\n')
+    with pytest.raises(ValueError) as excinfo:
+        load_monitor_config(path)
+    assert str(excinfo.value) == (
+        f"Invalid monitor config in {path}: "
+        "notify.email: Value error, bad pair; config: Field required"
+    )
+    assert excinfo.value.__suppress_context__ is True
+
+
+def test_config_error_does_not_echo_expanded_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PWNED_TEST_SMTP_PASSWORD", "sentinel-smtp-password")
+    path = tmp_path / "secret.toml"
+    path.write_text(
+        "[notify.email]\n"
+        'host = "smtp.example.com"\n'
+        'from_addr = "alerts@example.com"\n'
+        'to_addrs = ["sec@example.com"]\n'
+        'password = "${PWNED_TEST_SMTP_PASSWORD}"\n'
+        "[[accounts]]\n"
+        'email = "a@b.com"\n'
+    )
+    with pytest.raises(ValueError) as excinfo:
+        load_monitor_config(path)
+    message = str(excinfo.value)
+    assert "sentinel-smtp-password" not in message
+    assert message == (
+        f"Invalid monitor config in {path}: notify.email: "
+        "Value error, Both username and password must be provided together for SMTP auth."
+    )
 
 
 def test_log_migration_skips_breach_only_snapshot_of_failed_sibling(tmp_path: Path) -> None:

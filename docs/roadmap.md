@@ -149,7 +149,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 
 ### Security
 - [x] **Secrets in error output (priority)** — a failed webhook post echoes the full webhook URL (the credential) to stderr, and `monitor` config validation errors echo the expanded GitHub token or SMTP password. Report status code and host only, and set `hide_input_in_errors` on the notification config models.
-- [ ] **Password validators echo the plaintext password (priority)** — the documented `SafePassword` Pydantic/FastAPI pattern includes the rejected password in `ValidationError` text and FastAPI 422 bodies. Ship a safe annotated type and update the examples to hide input.
+- [x] **Password validators echo the plaintext password (priority)** — the documented `SafePassword` Pydantic/FastAPI pattern includes the rejected password in `ValidationError` text and FastAPI 422 bodies. Ship a safe annotated type and update the examples to hide input.
 - [x] **Refuse SMTP login over cleartext** — `EmailNotifyConfig` accepts credentials with neither `use_tls` nor `use_ssl`; require TLS or an explicit opt-in.
 - [ ] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
 - [ ] **Webhook URL from the environment** — `--notify-webhook` has no environment variable, so the URL (a credential) shows up in `ps` output and shell history; `--pagerduty-routing-key` already has one.

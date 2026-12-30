@@ -11,7 +11,8 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from pwned.client import REQUEST_TIMEOUT, HIBPError
+from pwned.client import REQUEST_TIMEOUT, HIBPError, _describe_request_error
+from pwned.config import _clean_credential
 from pwned.formatting import _is_str_list_mapping, format_output, serialize
 from pwned.models import _HIBPBase
 
@@ -185,6 +186,7 @@ def build_webhook_payload(
         cleaned_key = (routing_key or "").strip()
         if not cleaned_key:
             raise ValueError("PagerDuty notifications require a non-empty routing_key.")
+        cleaned_key = _clean_credential(cleaned_key, "PagerDuty routing_key")
         payload: dict[str, Any] = {
             "routing_key": cleaned_key,
             "event_action": "trigger",
@@ -367,6 +369,7 @@ def send_email_notification(
 class GitHubIssueNotifyConfig(_HIBPBase):
     """GitHub issue creation/commenting notification configuration."""
 
+    # Validation errors must not echo the token.
     model_config = ConfigDict(hide_input_in_errors=True)
 
     repo: str
@@ -389,10 +392,7 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     @field_validator("token")
     @classmethod
     def _validate_token(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("GitHub token must not be empty.")
-        return cleaned
+        return _clean_credential(value, "GitHub token")
 
 
 def send_github_issue_notification(
@@ -446,12 +446,16 @@ def send_github_issue_notification(
                     list_resp = c.get(issues_url, params=params, headers=headers, auth=auth)
                     list_resp.raise_for_status()
                     existing = decode_response(list_resp)
-                    if not isinstance(existing, list):
-                        break
+                    # Creating an issue on a malformed search result could duplicate one.
+                    if not isinstance(existing, list) or not all(
+                        isinstance(item, dict) for item in existing
+                    ):
+                        raise HIBPError(
+                            "GitHub issue notification failed: invalid search response."
+                        )
                     for item in existing:
                         if (
-                            isinstance(item, dict)
-                            and "pull_request" not in item
+                            "pull_request" not in item
                             and item.get("title") == title
                             and type(item.get("number")) is int
                             and item["number"] > 0
@@ -475,9 +479,7 @@ def send_github_issue_notification(
                     if len(existing) < 100:
                         break
                     numbers = [
-                        item["number"]
-                        for item in existing
-                        if isinstance(item, dict) and type(item.get("number")) is int
+                        item["number"] for item in existing if type(item.get("number")) is int
                     ]
                     if numbers == previous_numbers:
                         raise HIBPError("GitHub returned a repeated issue page.")
@@ -499,8 +501,11 @@ def send_github_issue_notification(
                 "number": issue_data["number"],
                 "url": str(issue_data.get("html_url", "")),
             }
-        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        except httpx.HTTPStatusError as exc:
             raise HIBPError(f"GitHub issue notification failed: {exc}") from exc
+        except httpx.RequestError as exc:
+            detail, cause = _describe_request_error(exc)
+            raise HIBPError(f"GitHub issue notification failed: {detail}") from cause
 
     if client is not None:
         return _send(client)

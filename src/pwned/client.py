@@ -11,7 +11,7 @@ import httpx
 from pydantic import TypeAdapter, ValidationError
 
 from pwned.cache import ResponseCache, _service_cache_key
-from pwned.config import DEFAULT_USER_AGENT
+from pwned.config import DEFAULT_USER_AGENT, _clean_api_key
 from pwned.models import (
     Breach,
     BreachedAccountRangeResult,
@@ -156,6 +156,20 @@ def _build_headers(api_key: str | None, user_agent: str) -> dict[str, str]:
     return headers
 
 
+def _describe_request_error(exc: httpx.RequestError) -> tuple[str, BaseException | None]:
+    """Return a printable detail and the exception that is safe to chain.
+
+    h11 quotes a rejected header value, such as an API key or token, in LocalProtocolError.
+    """
+    if isinstance(exc, httpx.LocalProtocolError):
+        return (
+            "invalid request headers or framing (LocalProtocolError); "
+            "check the API key, token and User-Agent values",
+            None,
+        )
+    return str(exc), exc
+
+
 def _raise_for_error_response(resp: httpx.Response) -> None:
     """Raise the appropriate HIBPError subclass for an HTTP error response."""
     if resp.status_code == 206:
@@ -257,6 +271,7 @@ class HIBPClient:
         self._max_retries = max_retries
         self._retry_jitter = _validate_retry_jitter(retry_jitter)
         self._cache = cache
+        api_key = _clean_api_key(api_key)
         self._injected_api_key = api_key if client is not None else None
         if client is not None:
             self._client = client
@@ -287,7 +302,8 @@ class HIBPClient:
             try:
                 resp = self._client.request(method, path, **kwargs)
             except httpx.RequestError as exc:
-                raise HIBPError(f"Request failed: {exc}") from exc
+                detail, cause = _describe_request_error(exc)
+                raise HIBPError(f"Request failed: {detail}") from cause
             if resp.status_code == 429:
                 if attempt == self._max_retries:
                     raise RateLimitError(

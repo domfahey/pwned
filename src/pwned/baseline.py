@@ -14,19 +14,29 @@ from pwned.models import Breach, Paste, SearchResult
 
 
 class BaselineError(ValueError):
-    """A saved baseline is unreadable or has the wrong shape."""
+    """A saved baseline is unreadable or has the wrong shape.
+
+    ``path`` is the file the error is about, set only when the message already names that file.
+    """
+
+    def __init__(self, message: str, *, path: Path | None = None) -> None:
+        super().__init__(message)
+        self.path = path
 
 
 @contextlib.contextmanager
 def baseline_file_errors(path: Path) -> Iterator[None]:
-    """Name ``path`` in any BaselineError raised while diffing data loaded from it."""
+    """Name ``path`` in any BaselineError raised while diffing data loaded from it.
+
+    An error that carries a ``path`` already names its file and passes through unchanged. The
+    message text is never searched: file names and aliases can match any part of it.
+    """
     try:
         yield
     except BaselineError as exc:
-        message = str(exc)
-        if message.startswith(f"Invalid baseline {path}:") or f" in {path}" in message:
+        if exc.path is not None:
             raise
-        raise BaselineError(f"Invalid baseline {path}: {exc}") from exc
+        raise BaselineError(f"Invalid baseline {path}: {exc}", path=path) from exc
 
 
 def save_baseline(path: Path, data: Any) -> Path:
@@ -51,7 +61,7 @@ def load_baseline(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise BaselineError(f"Invalid baseline JSON in {path}: {exc}") from exc
+        raise BaselineError(f"Invalid baseline JSON in {path}: {exc}", path=path) from exc
 
 
 def apply_baseline[T](

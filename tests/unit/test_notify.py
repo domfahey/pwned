@@ -860,13 +860,12 @@ def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: An
     assert send_github_issue_notification(cfg, []) is None
     assert len(httpx_mock.get_requests()) == 0
 
-    # dedup_title=True, no matching open issue (PRs, non-dicts, wrong title, non-int number ignored)
+    # dedup_title=True, no matching open issue (PRs, wrong title, non-int number ignored)
     issues_url = "https://api.github.com/repos/acme/sec-alerts/issues"
     httpx_mock.add_response(
         method="GET",
         url=f"{issues_url}?state=open&per_page=100&labels=security%2Cpwned",
         json=[
-            "not-a-dict",
             {"title": "pwned Exposure Alert", "number": 1, "pull_request": {"url": "..."}},
             {"title": "Other Issue", "number": 2},
             {"title": "pwned Exposure Alert", "number": "not-an-int"},
@@ -962,32 +961,6 @@ def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: An
         "url": "https://github.com/acme/sec-alerts/issues/300",
     }
 
-    # dedup_title=True with empty labels + non-list GET response falls back to creating issue
-    no_labels_cfg = GitHubIssueNotifyConfig(
-        repo="acme/sec-alerts",
-        token="ghp_token_123",
-        labels=[],
-        api_base_url="http://ghe.local/api/v3/",
-    )
-    ghe_issues = "http://ghe.local/api/v3/repos/acme/sec-alerts/issues"
-    httpx_mock.add_response(
-        method="GET",
-        url=f"{ghe_issues}?state=open&per_page=100",
-        json={"unexpected": "object"},
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=ghe_issues,
-        status_code=201,
-        json={"number": 9, "html_url": "http://ghe.local/acme/sec-alerts/issues/9"},
-    )
-    res_ghe = send_github_issue_notification(no_labels_cfg, data, allow_insecure_http=True)
-    assert res_ghe == {
-        "action": "created",
-        "number": 9,
-        "url": "http://ghe.local/acme/sec-alerts/issues/9",
-    }
-
     # dedup_title=False with injected client (client must NOT be closed!)
     no_dedup_cfg = GitHubIssueNotifyConfig(
         repo="acme/sec-alerts",
@@ -1033,6 +1006,18 @@ def test_github_bad_json_is_notification_error(httpx_mock: Any, stage: str, raw:
     httpx_mock.add_response(content=raw)
     with pytest.raises(HIBPError, match="GitHub"):
         send_github_issue_notification(cfg, ["exposure"], title="Alert")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{"unexpected": "object"}, "text", None, [[]], ["text"], [{"title": "Other"}, 1]],
+)
+def test_github_malformed_search_response_posts_nothing(httpx_mock: Any, payload: Any) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    httpx_mock.add_response(method="GET", content=json.dumps(payload).encode())
+    with pytest.raises(HIBPError, match="invalid search response"):
+        send_github_issue_notification(cfg, ["exposure"], title="Alert")
+    assert [request.method for request in httpx_mock.get_requests()] == ["GET"]
 
 
 @pytest.mark.parametrize(

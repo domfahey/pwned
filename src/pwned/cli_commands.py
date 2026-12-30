@@ -1141,10 +1141,15 @@ def monitor(
 ) -> None:
     """Run declarative account and domain monitoring from a TOML config.
 
-    With a history database, the report is printed and notifications are sent before
-    history is saved. A non-zero exit after the report means it was not saved, for example
-    because another run on the same targets saved first. Its findings are reported again by
-    the next run, or were already reported by the run that saved first.
+    With a history database, notifications are sent and the report is printed before
+    history is saved. A run that ends with an error such as exit code 7, or is
+    interrupted, may not have saved history, even if it printed its report.
+
+    "Monitor history changed during this run" (exit code 7, before or after the report)
+    means another run on the same targets saved first and this run saved nothing.
+
+    Exit code 8 (--fail-if-pwned) and the exit codes for targets that could not be checked,
+    such as 3 for a rejected API key, are returned after history is saved.
     """
     try:
         config = load_monitor_config(config_path)

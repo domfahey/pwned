@@ -10,6 +10,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 
 import httpx
@@ -3305,3 +3306,39 @@ def test_dump_long_destination_name(tmp_path: Path, httpx_mock: HTTPXMock, lengt
     httpx_mock.add_response(text="A" * 35 + ":7\n")
     asyncio.run(download_offline_db(target, end_prefix=1))
     assert target.read_text().strip() == "00000" + "A" * 35 + ":7"
+
+
+def _reject_long_names_like_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail ``stat`` with ERROR_INVALID_NAME for components over 255 characters, as NTFS does."""
+    original = Path.stat
+
+    def stat_like_windows(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        if len(path.name) > 255:
+            error: Any = OSError(errno.EINVAL, "The filename, directory name, or volume label")
+            error.winerror = 123
+            raise error
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_like_windows)
+
+
+def test_dump_long_destination_name_with_windows_error(
+    tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reject_long_names_like_windows(monkeypatch)
+    target = tmp_path / ("a" * 250)
+    httpx_mock.add_response(text="A" * 35 + ":7\n")
+    asyncio.run(download_offline_db(target, end_prefix=1))
+    assert target.read_text().strip() == "00000" + "A" * 35 + ":7"
+
+
+def test_dump_invalid_long_destination_name_fails_before_download(
+    tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reject_long_names_like_windows(monkeypatch)
+    # Windows reports exists() as False for such a name, where POSIX raises.
+    monkeypatch.setattr(Path, "exists", lambda path: False)
+    monkeypatch.setattr(Path, "is_dir", lambda path: False)
+    with pytest.raises(OSError, match="volume label"):
+        asyncio.run(download_offline_db(tmp_path / ("a" * 256), end_prefix=1))
+    assert httpx_mock.get_requests() == []

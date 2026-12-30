@@ -13,6 +13,8 @@ from pwned.cache import get_cache_dir
 from pwned.client import HIBPClient, HIBPError
 from pwned.config import (
     DEFAULT_USER_AGENT,
+    CredentialError,
+    _clean_api_key,
     get_api_key_source,
     keyring_available,
     mask_api_key,
@@ -321,7 +323,12 @@ def run_doctor(
 ) -> DoctorReport:
     """Verify credentials, keyring, cache, optional offline DB, and HIBP connectivity."""
     source = api_key_source if api_key_source is not None else get_api_key_source()
-    masked = mask_api_key(api_key)
+    key_error: str | None = None
+    try:
+        api_key = _clean_api_key(api_key)
+    except CredentialError as exc:
+        key_error, api_key = str(exc), None
+    masked = "(invalid)" if key_error else mask_api_key(api_key)
     has_keyring = keyring_available()
     resolved_cache_dir = cache_dir if cache_dir is not None else get_cache_dir()
     cache_entries, cache_bytes = _inspect_cache(resolved_cache_dir)
@@ -329,9 +336,11 @@ def run_doctor(
     checks: list[DoctorCheck] = [
         DoctorCheck(
             name="credentials",
-            status="ok" if api_key else "warn",
+            status="error" if key_error else "ok" if api_key else "warn",
             detail=(
-                f"Configured via {source} ({masked})"
+                f"Invalid key from {source}: {key_error}"
+                if key_error
+                else f"Configured via {source} ({masked})"
                 if api_key
                 else "No API key configured (free endpoints & Pwned Passwords still work)"
             ),
