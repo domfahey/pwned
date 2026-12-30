@@ -617,6 +617,7 @@ class TestPasswordCommand:
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{prefix}",
             status_code=500,
+            is_reusable=True,
         )
         result = cli_runner.invoke(cli, ["password", "password"])
         assert result.exit_code == 6

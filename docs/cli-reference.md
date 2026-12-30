@@ -68,6 +68,8 @@ Exit codes mirror the official [Have I Been Pwned CLI (`hibp`)](https://haveibee
 | `9` | `ExitCode.NOT_FOUND` | Resource missing (e.g., unknown `breach` name) or domain verification unsuccessful (`HTTP 404`) |
 | `130` | `ExitCode.CANCELLED` | Cancelled by user (`Ctrl+C` / prompt abort) |
 
+Password range lookups retry connection errors and HTTP `429`, `500`, `502`, `503` and `504` up to 2 more times before failing. Timeouts are not retried. See [Range request retries](python-api.md#range-request-retries).
+
 ---
 
 ## Commands by Plan Tier

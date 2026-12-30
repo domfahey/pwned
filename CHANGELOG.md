@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.8.0 tarball.
 
+### Fixed
+- Pwned Passwords lookups now retry connection errors and HTTP 429, 500, 502, 503 and 504 up to 2 more times, so a brief failure no longer fails a password check, batch item or audit. Timeouts are not retried. A lasting failure takes at least 1.5 seconds longer to report
+
 ### Tests & CI
 - Added a weekly CI job that runs the integration tests against the live Have I Been Pwned service with its public test key, so an API change is noticed. It is not required for merging
 
