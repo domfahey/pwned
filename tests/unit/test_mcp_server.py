@@ -943,6 +943,25 @@ def test_vault_parse_failures_are_tool_errors_and_stdio_continues(
     assert reply["id"] == 2 and reply["result"] == {}
 
 
+def test_unicode_error_is_reported_without_its_input(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> list[AuditEntry]:
+        "s3cret-\udcff".encode()
+        return []
+
+    monkeypatch.setattr("pwned.mcp_server.load_export", _boom)
+    path = tmp_path / "vault.csv"
+    path.write_text("name,password\nok,x\n", encoding="utf-8")
+    error, reply = _stdio_audit_then_ping(
+        _offline_server(tmp_path),
+        {"source": "csv", "path": str(path)},
+    )
+    assert error["result"]["isError"] is True
+    assert error["result"]["content"][0]["text"] == "Input contains text that is not valid UTF-8."
+    assert reply["id"] == 2 and reply["result"] == {}
+
+
 @pytest.mark.parametrize(
     "exc",
     [

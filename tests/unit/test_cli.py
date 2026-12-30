@@ -800,6 +800,11 @@ class TestGlobalOptionGroup:
             assert result.exit_code == 2
             assert "requires an argument" in result.output
 
+    def test_missing_subcommand_option_value_is_left_to_click(self, cli_runner: CliRunner) -> None:
+        result = cli_runner.invoke(cli, ["password", "--file"])
+        assert result.exit_code == 2
+        assert "Option '--file' requires an argument." in result.output
+
     def test_end_of_options_separator_preserved(
         self, httpx_mock: HTTPXMock, cli_runner: CliRunner
     ) -> None:

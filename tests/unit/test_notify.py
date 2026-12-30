@@ -1083,6 +1083,19 @@ def test_github_dedup_stops_on_repeated_full_page(httpx_mock: Any) -> None:
     assert len(httpx_mock.get_requests()) == 2
 
 
+def test_github_dedup_without_labels_searches_all_open_issues(httpx_mock: Any) -> None:
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", labels=[], allow_public_repo=True)
+    httpx_mock.add_response(method="GET", json=[{"title": "Alert", "number": 7}])
+    httpx_mock.add_response(method="POST", json={})
+
+    result = send_github_issue_notification(cfg, ["exposure"], title="Alert")
+
+    search, comment = httpx_mock.get_requests()
+    assert dict(search.url.params) == {"state": "open", "per_page": "100"}
+    assert comment.url.path == "/repos/acme/test/issues/7/comments"
+    assert result is not None and result["number"] == 7
+
+
 @pytest.mark.parametrize("authority", ["example.test:bad", "example.test:65536", ":443", "[::1"])
 def test_webhook_rejects_malformed_authority_before_dispatch(authority: str) -> None:
     with pytest.raises(ValueError, match="Invalid webhook URL"):

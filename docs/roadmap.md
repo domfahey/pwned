@@ -173,7 +173,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Test minimum dependency versions** — the `extras` CI job tests the declared minimums with `--resolution lowest-direct`.
 - [ ] **Precise Bitwarden decryption errors** — narrow the `except Exception` that reports any failure as "Invalid master password".
 - [x] **Scheduled integration tests** — `.github/workflows/integration.yml` runs the live tests every Monday with HIBP's public test key. It is not a required check.
-- [ ] **Raise the coverage gate to 100%** — line and branch coverage is already 100%, but CI enforces 95%.
+- [x] **Raise the coverage gate to 100%** — CI and releases require 100% line and branch coverage on Linux with Python 3.12. Extended CI keeps 95%, because Windows and macOS skip some platform code.
 - [x] **Reproducible GitHub Action installs** — the action runs the version named in `uses:` with the dependency versions in that version's `uv.lock`, and no longer falls back to `main`.
 - [x] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.
 

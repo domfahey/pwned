@@ -40,6 +40,7 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run ruff format --check src tests
       - run: uv run mypy
+      # CI requires 100% on Linux with Python 3.12; other systems skip some platform code.
       - run: uv run pytest --cov=pwned --cov-branch --cov-fail-under=95 --cov-report=term-missing
       - run: uv build
 

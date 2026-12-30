@@ -261,6 +261,18 @@ class TestDirectoryMode:
             monkeypatch.chdir(elsewhere)
             assert client.check_hash("A" * 40) == 7
 
+    def test_mode_detection_ignores_a_symlinked_legacy_shard(self, tmp_path: Path) -> None:
+        unrelated = tmp_path / "unrelated"
+        unrelated.write_text("A" * 35 + ":7\n", encoding="utf-8")
+        directory = tmp_path / "ranges"
+        directory.mkdir()
+        try:
+            (directory / "0000a.txt").symlink_to(unrelated)
+        except OSError:
+            pytest.skip("Symbolic links unavailable")
+
+        assert _detect_directory_mode(directory) is None
+
     def test_open_rejects_a_mode_observed_only_during_rollback(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1086,7 +1098,12 @@ def test_mode_probe_and_lookup_share_one_file(
     assert opens == 2  # The lookup reused the mode probe's handle.
 
 
-@pytest.mark.parametrize("bad_count", ["oops", "1_2", "+3", "-1"])
+@pytest.mark.parametrize(
+    "bad_count",
+    # The last one has more digits than int() converts by default.
+    ["oops", "1_2", "+3", "-1", "9" * 5000],
+    ids=["text", "underscore", "plus", "negative", "too-many-digits"],
+)
 def test_invalid_count_cannot_direct_binary_search(tmp_path: Path, bad_count: str) -> None:
     dump = tmp_path / "dump"
     dump.write_text("A" * 40 + ":1\n" + "F" * 40 + f":{bad_count}\n" + "B" * 40 + ":7\n")
