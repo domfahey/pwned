@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- The MCP `audit_vault` tool now checks up to 10 passwords at a time instead of one, like `pwned audit`. Account lookups still follow your subscription's rate limit
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.8.0 tarball.
 
 ### Fixed

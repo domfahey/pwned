@@ -75,6 +75,9 @@ ADHygieneIssue = Literal["empty_ntlm", "lm_hash_present", "username_as_password"
 WordlistMatchType = Literal["exact", "case_insensitive", "case_variant"]
 BreachCorrelationSource = Literal["site_domain", "account_breach", "stealer_log"]
 
+# Password range requests in flight at once, for the async audit and the surfaces that use it.
+DEFAULT_AUDIT_CONCURRENCY = 10
+
 
 @dataclass(frozen=True)
 class AuditEntry:
@@ -1898,7 +1901,7 @@ async def async_audit_entries(
     check_reuse: bool = False,
     check_strength: bool = False,
     min_strength_score: int = 2,
-    concurrency: int = 10,
+    concurrency: int = DEFAULT_AUDIT_CONCURRENCY,
     check_ad_hygiene: bool = False,
     custom_wordlist: Sequence[str] | AbstractSet[str] | None = None,
     check_breaches: bool = False,
