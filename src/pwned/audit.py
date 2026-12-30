@@ -618,13 +618,19 @@ def parse_keepass(path: Path, *, master_password: str) -> list[AuditEntry]:
 
     try:
         kp = PyKeePass(str(path), password=master_password)
+    except OSError:
+        raise
     except Exception as exc:
-        # pykeepass's CredentialsError subclasses Exception directly; map it for callers.
+        # pykeepass and its parser raise many types that share no base class but Exception.
         from pykeepass.exceptions import CredentialsError  # type: ignore[import-not-found]
 
         if isinstance(exc, CredentialsError):
             raise ValueError(f"Invalid KeePass master password or key file for {path}.") from None
-        raise
+        # Name only the type: a parser's message can quote decrypted data.
+        raise ValueError(
+            f"Could not read {path} as a KeePass database; the file may be corrupt "
+            f"({type(exc).__name__})."
+        ) from None
     entries: list[AuditEntry] = []
     for entry in kp.entries:
         password = entry.password

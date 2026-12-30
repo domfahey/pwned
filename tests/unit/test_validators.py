@@ -26,6 +26,9 @@ from pwned.validators import (
     validate_password_not_pwned,
 )
 
+# The service never returns an empty range; a padded one has rows with a count of 0.
+CLEAN_RANGE = "0" * 35 + ":0\n"
+
 PWNED_PW_BASE = "https://api.pwnedpasswords.com"
 
 
@@ -243,7 +246,7 @@ class TestAsyncValidatePasswordNotPwned:
         self, httpx_mock: HTTPXMock
     ) -> None:
         prefix, _ = _sha1_parts("clean-pw")
-        httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{prefix}", text="")
+        httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{prefix}", text=CLEAN_RANGE)
         aclose_calls = 0
         original_aclose = AsyncPwnedPasswordsClient.aclose
 
@@ -629,7 +632,7 @@ class TestSafePassword:
         pwned = "unique-pwned-password-xyz"
         clean_prefix, _ = _sha1_parts(clean)
         pwned_prefix, pwned_suffix = _sha1_parts(pwned)
-        httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{clean_prefix}", text="")
+        httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{clean_prefix}", text=CLEAN_RANGE)
         httpx_mock.add_response(
             url=f"{PWNED_PW_BASE}/range/{pwned_prefix}",
             text=f"{pwned_suffix}:4\r\n",

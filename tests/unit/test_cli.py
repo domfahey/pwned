@@ -22,6 +22,9 @@ from pwned.cli import cli, handle_errors
 from pwned.client import HIBPClient, HIBPError
 from pwned.passwords import AsyncPwnedPasswordsClient, _ntlm_hash
 
+# The service never returns an empty range; a padded one has rows with a count of 0.
+CLEAN_RANGE = "0" * 35 + ":0\n"
+
 BASE = "https://haveibeenpwned.com/api/v3"
 TEST_KEY = "00000000000000000000000000000000"
 
@@ -601,7 +604,7 @@ class TestPasswordCommand:
         prefix, _ = _sha1_parts("unique-pw")
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         result = cli_runner.invoke(cli, ["--json", "password", "unique-pw"])
         assert result.exit_code == 0
@@ -1287,7 +1290,7 @@ class TestPasswordExtended:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         result = cli_runner.invoke(
             cli,
@@ -1309,7 +1312,7 @@ class TestPasswordExtended:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_ok = cli_runner.invoke(
             cli,
@@ -1341,7 +1344,7 @@ class TestPasswordExtended:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_ok = cli_runner.invoke(
             cli,
@@ -1375,7 +1378,7 @@ class TestPasswordExtended:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         result = cli_runner.invoke(
             cli,
@@ -1421,7 +1424,7 @@ class TestPasswordExtended:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         result = cli_runner.invoke(
             cli,
@@ -1449,7 +1452,7 @@ class TestPasswordExtended:
 
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p1_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_clean_color = cli_runner.invoke(cli, ["password", "password"], color=True)
         assert res_clean_color.exit_code == 0
@@ -2113,7 +2116,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{h2[:5]}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res = cli_runner.invoke(
             cli,
@@ -2213,7 +2216,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
             )
             httpx_mock.add_response(
                 url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-                text="",
+                text=CLEAN_RANGE,
             )
             res = cli_runner.invoke(
                 cli,
@@ -2274,7 +2277,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p3_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_file = cli_runner.invoke(cli, ["--json", "password", "--file", str(pw_file)])
         assert res_file.exit_code == 0
@@ -2288,7 +2291,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
         clean_file.write_text("cleanpw\n\n", encoding="utf-8")
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p3_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_clean_fail = cli_runner.invoke(
             cli, ["--json", "password", "--file", str(clean_file), "--fail-if-pwned"]
@@ -2312,7 +2315,7 @@ class TestPasswordHashedOfflineConcurrencyStats:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p3_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_stdin = cli_runner.invoke(
             cli,
@@ -2564,7 +2567,7 @@ class TestPasswordCache:
         )
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{p2_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         pw_file = tmp_path / "passwords.txt"
         pw_file.write_text("alpha\nbeta\n", encoding="utf-8")
@@ -2899,7 +2902,7 @@ class TestGlobalOutfileOption:
         clean_file = tmp_path / "pw-clean.txt"
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{clean_prefix}",
-            text="",
+            text=CLEAN_RANGE,
         )
         res_clean = cli_runner.invoke(
             cli,

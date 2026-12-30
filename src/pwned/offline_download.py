@@ -846,7 +846,10 @@ async def _download_offline_db(
                 if resp.status_code != 200:
                     raise HIBPError(f"HTTP {resp.status_code} for prefix {prefix}")
 
-                counts = _validated_range(resp.text, ntlm=ntlm)
+                try:
+                    counts = _validated_range(resp.text, ntlm=ntlm, base=active_client.base_url)
+                except HIBPError as exc:
+                    raise HIBPError(f"{exc} for prefix {prefix}") from exc
                 _check_directory(output_path, opened)
                 with _atomic_open(shard_path, refresh=refresh, original=original) as handle:
                     handle.write(resp.text)

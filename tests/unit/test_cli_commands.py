@@ -28,6 +28,9 @@ from pwned.offline_download import DownloadStats
 from pwned.offline_index import build_bloom_filter, build_compact_index
 from pwned.passwords import _ntlm_hash
 
+# The service never returns an empty range; a padded one has rows with a count of 0.
+CLEAN_RANGE = "0" * 35 + ":0\n"
+
 BASE = "https://haveibeenpwned.com/api/v3"
 PASSWORDS_BASE = "https://api.pwnedpasswords.com"
 TEST_KEY = "00000000000000000000000000000000"
@@ -1446,7 +1449,7 @@ class TestAuditCommand:
         export_file = isolated_env / "generic.csv"
         export_file.write_text("title,email,password\nBank,a@b.com,goodpw\n", encoding="utf-8")
         p_ok, _ = _sha1_parts("goodpw")
-        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{p_ok}", text="")
+        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{p_ok}", text=CLEAN_RANGE)
 
         app = _make_cli()
         result = cli_runner.invoke(
@@ -1680,7 +1683,7 @@ class TestAuditCommand:
         p_shared, s_shared = _sha1_parts("sharedpw")
         p_unique, _ = _sha1_parts("uniquepw")
         httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{p_shared}", text=f"{s_shared}:20\n")
-        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{p_unique}", text="")
+        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{p_unique}", text=CLEAN_RANGE)
 
         app = _make_cli()
         result = cli_runner.invoke(
@@ -1883,11 +1886,11 @@ class TestAuditCommand:
         # Online mode: HIBP returns 0, yet --fail-if-pwned exits 8 due to AD/wordlist findings
         httpx_mock.add_response(
             url=f"{PASSWORDS_BASE}/range/{empty_ntlm[:5]}?mode=ntlm",
-            text="",
+            text="0" * 27 + ":0\n",
         )
         httpx_mock.add_response(
             url=f"{PASSWORDS_BASE}/range/{banned_ntlm[:5]}?mode=ntlm",
-            text="",
+            text="0" * 27 + ":0\n",
         )
 
         app = _make_cli()
@@ -2144,7 +2147,7 @@ class TestAuditCommand:
         export_file = isolated_env / "clean.csv"
         export_file.write_text("name,username,password\nSite,u1,safe!pw99\n", encoding="utf-8")
         prefix, _ = _sha1_parts("safe!pw99")
-        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{prefix}", text="")
+        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{prefix}", text=CLEAN_RANGE)
 
         app = _make_cli()
         result = cli_runner.invoke(
@@ -2426,7 +2429,7 @@ class TestAuditCommand:
             encoding="utf-8",
         )
         prefix, _ = _sha1_parts("UniqueSafe99!")
-        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{prefix}", text="")
+        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{prefix}", text=CLEAN_RANGE)
         httpx_mock.add_response(
             url=f"{BASE}/breaches",
             json=[{"Name": "Adobe", "Title": "Adobe", "Domain": "adobe.com"}],
@@ -2472,7 +2475,7 @@ class TestAuditCommand:
             encoding="utf-8",
         )
         prefix, _ = _sha1_parts("UniqueSafe99!")
-        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{prefix}", text="")
+        httpx_mock.add_response(url=f"{PASSWORDS_BASE}/range/{prefix}", text=CLEAN_RANGE)
         httpx_mock.add_response(
             url=f"{BASE}/breaches",
             json=[{"Name": "Adobe", "Title": "Adobe", "Domain": "adobe.com"}],
