@@ -7,16 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+### Upgrade notes
+- **Exit codes:** `pwned account` and `pwned password` batch checks and `pwned monitor` now exit non-zero when a lookup fails, with or without `--fail-if-pwned` (for example 3 for a rejected API key, 5 for a rate limit, 6 for a network or server failure). Before, they exited 0. A failed lookup takes priority over exit code 8.
+- **New alerts:** using the same file for `--baseline` and `--save-baseline` now reports new exposures. Before, it never did. Scheduled jobs set up this way can start alerting and exiting with code 8.
+- **Vault audits:** `pwned audit --fail-if-pwned` also exits with code 8 when HIBP rejects an account lookup, and a configured webhook is sent.
+- **Monitor state:** the first `--save-baselines` run writes new baseline files and leaves the old ones in place. Upgrade every process that shares a history database. See [Monitoring & CI](https://github.com/domfahey/pwned/blob/main/docs/monitoring-and-ci.md) for how old baselines are used.
+- **SMTP alerts:** a username and password now require `use_tls` or `use_ssl`, unless `allow_insecure_auth = true` is set.
+- **Dependencies:** the minimum versions of `pydantic`, `pydantic-settings` and `pykeepass` are higher (see Changed).
+
 ### Added
 - Added contributor `.pre-commit-config.yaml` (local `uv run` hooks for ruff and mypy) and `.editorconfig`. Enable the hooks with `uvx pre-commit install`.
 - Added `SafePassword` and `SafePasswordCheck` (used as `Annotated[SecretStr, SafePasswordCheck(...)]`, with optional `min_length`/`max_length`) so Pydantic/FastAPI password fields reject breached passwords without echoing the submitted value in errors raised by this field's breach check. Type errors, errors on other fields or in model validators, and validators or constraints you add to the field still record the input; the Python Library Guide has a FastAPI handler that removes it.
 
 ### Changed
 - Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. CI now tests the minimum versions, the optional extras and the Docker image build.
+- `python-dotenv` is now a direct dependency. It was already installed through `pydantic-settings`.
+- The container image is now based on Python 3.13.
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.6.1 tarball.
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
 ### Fixed
+- Batch `account` and `password` checks and `monitor` runs return a non-zero exit code when a lookup fails, so CI jobs no longer pass without having checked anything.
+- `--baseline` and `--save-baseline` can point to the same file. The comparison now happens before the file is replaced.
+- `monitor` saves baselines and history only after notifications succeed, so a failed delivery no longer loses the alert. One failing channel no longer stops the others, and an email refused for some recipients counts as a failed delivery.
+- `pwned audit --check-breaches` and `domain-report` warn when the breach catalog cannot be loaded instead of reporting no correlations.
+- `pwned audit` continues when HIBP rejects an account lookup. It counts the affected accounts in `rejected_accounts` and redacts their addresses.
+- Webhook delivery errors no longer print the webhook URL. Webhook hosts and ports are validated before sending.
+- New exposure history databases are created with owner-only permissions. Existing files keep their permissions.
+- A wrong KeePass master password, an unreadable history database and a corrupt monitor baseline exit with code 7. An API response that does not match the expected format exits with code 1.
+- Opening an offline dump with the wrong hash mode is an error, also when it has no index. Resuming a single-file download in a different hash mode is refused instead of mixing both hash types.
+- Malformed or partial Pwned Passwords responses are rejected and are not cached.
+- `--outfile` cannot replace a baseline, history database or offline dump used by the same command, and without `--force` it no longer overwrites a file created while the command was running.
+- `pwned monitor` honors an explicit `--format`, `--json`, `--markdown` or `--no-cache` over the TOML config.
+- `--fail-if-pwned` on domain searches ignores aliases with no findings.
+- SARIF output now includes monitor, domain report, single-password, paste and account range findings.
+- `pwned serve` releases its port when startup fails.
 - `pwned audit` no longer crashes on a vault password containing an invalid Unicode character (a lone surrogate). It stops with exit code 7 and gives the entry's position. In entry names, usernames and domains, such characters are shown as `?`. Checking such a password through the library raises a `ValueError` that omits it.
 - Error messages and tracebacks no longer include the API key, GitHub token or other header values that the HTTP library rejects.
 - Surrounding whitespace is now stripped from the HIBP API key. Keys, GitHub tokens and PagerDuty routing keys containing whitespace, control or non-ASCII characters are rejected with a message that omits the value (CLI exit code 2; `ValueError` in library use). Surrounding whitespace is also stripped from `HIBP_USER_AGENT`.
@@ -232,7 +259,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/domfahey/pwned/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/domfahey/pwned/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/domfahey/pwned/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/domfahey/pwned/compare/v0.4.1...v0.5.0

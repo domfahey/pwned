@@ -135,23 +135,23 @@ Prioritized from cross-ecosystem research (official `HaveIBeenPwned.Cli` / `have
 Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority)** come first.
 
 ### Correctness
-- [ ] **Same-file baselines never alert (priority)** — `account`, `domain`, and `search` write `--save-baseline` before diffing against `--baseline`, so the documented same-path setup diffs each snapshot against itself: no webhook, no exit 8. Diff first, then save.
-- [ ] **Exit non-zero when checks fail (priority)** — batch `account`/`password` runs and `monitor` record per-target errors (401, 429, network) but exit 0, even with `--fail-if-pwned`, so CI fails open. Exit with the most specific error code when any target errors.
+- [x] **Same-file baselines never alert (priority)** — `account`, `domain`, and `search` write `--save-baseline` before diffing against `--baseline`, so the documented same-path setup diffs each snapshot against itself: no webhook, no exit 8. Diff first, then save.
+- [x] **Exit non-zero when checks fail (priority)** — batch `account`/`password` runs and `monitor` record per-target errors (401, 429, network) but exit 0, even with `--fail-if-pwned`, so CI fails open. Exit with the most specific error code when any target errors.
 - [x] **False negatives from malformed dump lines (priority)** — the text-dump binary search in `OfflinePasswordsClient` returns "not found" as soon as a probe lands on a line without `:`. Skip malformed lines instead, and add property tests checking text, directory, `PWNB`, and `PWNL` lookups against a reference set.
-- [ ] **`monitor` loses alerts when a notification fails** — baselines and history are saved before notifications are sent, so a failed send drops the alert permanently, and one failing channel stops the rest. Save after delivery and send each channel independently.
-- [ ] **Single-file download resume ignores hash mode** — resuming `offline download --single` with `--ntlm` after an interrupted SHA-1 run merges both hash types into one file. Key the `.part` work directory by mode or refuse a mismatched resume.
-- [ ] **Exit codes for bad API responses and corrupt baselines** — `account-range` and `monitor` catch pydantic `ValidationError` as a `ValueError` usage error (exit 2), and corrupt `monitor` baselines also exit 2 instead of 7.
-- [ ] **Silent breach-catalog failures** — `audit --check-breaches` and `domain-report` treat a failed `/breaches` fetch as an empty catalog, producing zero correlations and default report fields without a warning.
+- [x] **`monitor` loses alerts when a notification fails** — baselines and history are saved before notifications are sent, so a failed send drops the alert permanently, and one failing channel stops the rest. Save after delivery and send each channel independently.
+- [x] **Single-file download resume ignores hash mode** — resuming `offline download --single` with `--ntlm` after an interrupted SHA-1 run merges both hash types into one file. Key the `.part` work directory by mode or refuse a mismatched resume.
+- [x] **Exit codes for bad API responses and corrupt baselines** — `account-range` and `monitor` catch pydantic `ValidationError` as a `ValueError` usage error (exit 2), and corrupt `monitor` baselines also exit 2 instead of 7.
+- [x] **Silent breach-catalog failures** — `audit --check-breaches` and `domain-report` treat a failed `/breaches` fetch as an empty catalog, producing zero correlations and default report fields without a warning.
 - [x] **CSV parser errors crash the MCP server** — a `csv.Error` (for example an oversized field) escapes the `audit_vault` tool's error handling, so one bad file ends the `pwned mcp` stdio loop.
-- [ ] **KeePass credential errors exit 1** — a wrong KeePass master password or corrupt `.kdbx` raises pykeepass's own exceptions, which `audit` doesn't catch, printing a traceback instead of exiting 7.
-- [ ] **Range server leaks its port on backend errors** — `PwnedRangeServer` binds the socket before opening its backend and doesn't close it if that fails.
+- [x] **KeePass credential errors exit 1** — a wrong KeePass master password or corrupt `.kdbx` raises pykeepass's own exceptions, which `audit` doesn't catch, printing a traceback instead of exiting 7.
+- [x] **Range server leaks its port on backend errors** — `PwnedRangeServer` binds the socket before opening its backend and doesn't close it if that fails.
 - [ ] **Directory refresh stats** — `hashes_written` omits prefixes skipped as unchanged (HTTP 304), so incremental refreshes under-report the dataset size.
 
 ### Security
 - [x] **Secrets in error output (priority)** — a failed webhook post echoes the full webhook URL (the credential) to stderr, and `monitor` config validation errors echo the expanded GitHub token or SMTP password. Report status code and host only, and set `hide_input_in_errors` on the notification config models.
 - [x] **Password validators echo the plaintext password (priority)** — the documented `SafePassword` Pydantic/FastAPI pattern includes the rejected password in `ValidationError` text and FastAPI 422 bodies. Ship a safe annotated type and update the examples to hide input.
 - [x] **Refuse SMTP login over cleartext** — `EmailNotifyConfig` accepts credentials with neither `use_tls` nor `use_ssl`; require TLS or an explicit opt-in.
-- [ ] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
+- [x] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
 - [ ] **Webhook URL from the environment** — `--notify-webhook` has no environment variable, so the URL (a credential) shows up in `ps` output and shell history; `--pagerduty-routing-key` already has one.
 - [ ] **Bound vault KDF parameters and archive sizes** — Bitwarden encrypted-export KDF iterations and memory, and 1PUX decompressed size, are unbounded, so a crafted file can hang `audit` or exhaust memory.
 - [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
