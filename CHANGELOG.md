@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.8.0 tarball.
 
 ### Fixed
+- `audit --check-breaches` now spaces account and stealer-log lookups to your subscription's rate limit, and one failed lookup no longer discards the report. Failures are counted in `failed_accounts`, and the command then exits `5` (rate limited) or `6` (network or server error). Large vaults take longer. In the Python API these failures no longer raise: check `AuditSummary.failed_accounts` or pass `on_lookup_error`
 - Pwned Passwords lookups now retry connection errors and HTTP 429, 500, 502, 503 and 504 up to 2 more times, so a brief failure no longer fails a password check, batch item or audit. Timeouts are not retried. A lasting failure takes at least 1.5 seconds longer to report
 
 ### Tests & CI

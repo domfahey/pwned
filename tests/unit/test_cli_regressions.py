@@ -380,6 +380,8 @@ def test_rejected_audit_account_stays_out_of_notification(
     def respond(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
             return httpx.Response(200)
+        if request.url.path.endswith("/subscription/status"):
+            return httpx.Response(404)
         if "rejected" in request.url.path:
             return httpx.Response(400)
         return httpx.Response(200, json=[{"Name": "Demo"}])

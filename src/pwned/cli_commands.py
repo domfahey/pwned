@@ -647,6 +647,7 @@ def audit(
 
     settings = ctx.obj["settings"]
     effective_ntlm = ntlm or mode == "ntlm" or source == "pwdump"
+    failures = CheckFailures()
     if offline_db is not None:
         try:
             offline_cm = OfflinePasswordsClient(offline_db, ntlm=effective_ntlm)
@@ -672,6 +673,7 @@ def audit(
                         check_breaches=True,
                         hibp_client=hibp_client,
                         include_stealer_logs=include_stealer_logs,
+                        on_lookup_error=failures,
                     )
             else:
                 summary = audit_entries(
@@ -712,6 +714,7 @@ def audit(
                             check_breaches=True,
                             hibp_client=hibp_client,
                             include_stealer_logs=include_stealer_logs,
+                            on_lookup_error=failures,
                         )
                 return await async_audit_entries(
                     entries,
@@ -736,14 +739,16 @@ def audit(
         summary,
         title="pwned Vault Audit Alert",
     )
-    if fail_if_pwned and (
-        summary.compromised_entries > 0
-        or summary.wordlist_matches > 0
-        or bool(summary.ad_findings)
-        or summary.breach_correlated_entries > 0
-        or summary.rejected_accounts > 0
-    ):
-        sys.exit(int(ExitCode.FINDINGS))
+    failures.finish(
+        findings=fail_if_pwned
+        and (
+            summary.compromised_entries > 0
+            or summary.wordlist_matches > 0
+            or bool(summary.ad_findings)
+            or summary.breach_correlated_entries > 0
+            or summary.rejected_accounts > 0
+        )
+    )
 
 
 def _is_stderr_tty() -> bool:

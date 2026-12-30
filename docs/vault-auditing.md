@@ -90,7 +90,7 @@ pwned audit vault.json \
   - Plaintext vaults report `exact` and full `casefold()` `case_insensitive` matches.
   - Pre-hashed `pwdump` / SHA-1 dumps cannot be case-folded directly, so they report exact digest matches (`exact`) and common capitalization variants (`lower`, `upper`, `capitalize`, `title`) explicitly as `case_variant` — list any custom mixed-case organizational variants directly in your wordlist file for guaranteed hash coverage.
 - For `--format sarif`, emits `HIBP005` (`ADCredentialHygiene`) and `HIBP006` (`BannedWordlistPassword`) alongside `HIBP002` (`CompromisedPassword`).
-- With `--fail-if-pwned`, exits with code `8` if compromised entries, AD hygiene findings, custom wordlist matches, breach correlation findings, or rejected account lookups occur.
+- With `--fail-if-pwned`, exits with code `8` if compromised entries, AD hygiene findings, custom wordlist matches, breach correlation findings, or rejected account lookups occur. A failed account lookup exits `5` or `6` instead (see below).
 
 ### Live Unix `pass` / `gopass` Store Audit (Zero Plaintext Exports)
 ```bash
@@ -134,12 +134,14 @@ pwned audit Work --source 1password-cli \
 - **Zero-API-key site-domain catalog correlation (`source="site_domain"`):** Extracts normalized login domains from vault entry URLs/URIs and matches them (exact hostname or parent domain) against HIBP's public `GET /breaches` catalog. Combine with `--cache` to reuse the catalog across runs without hitting the API repeatedly.
 - **Authenticated account email breach correlation (`source="account_breach"`):** When `HIBP_API_KEY` is configured, deduplicates email usernames across vault entries and queries `GET /breachedAccount/{email}` (truncated) for each unique email.
 - **Optional stealer-log correlation (`--include-stealer-logs`, `source="stealer_log"`):** Requires an HIBP Pro API key; additionally queries `GET /stealerLogsByEmail/{email}` to surface website domains captured by infostealers for each vault email.
+- **Rate limit:** Account and stealer-log lookups are made one at a time, spaced to your subscription's requests-per-minute limit (read from `GET /subscription/status`), so a large vault takes a while. If the limit cannot be read, the lookups are not spaced.
+- **Failed lookups:** If a lookup fails (`HTTP 429` after retries, a network error or a server error), the audit goes on with the other addresses. There is no limit on the number of failures. The report counts the affected accounts in `failed_accounts`, any configured webhook is sent only if there are findings, and `pwned audit` then exits with code **`5`** (rate limited) or **`6`** (network or server error), with or without `--fail-if-pwned`. A rejected API key or subscription (`HTTP 401` or `403`) stops the audit at once, with no report.
 - **Reports, SARIF & CI exit codes:**
   - Reported in `AuditSummary.breach_findings` (`BreachCorrelationFinding`) and `breach_correlated_entries` without exposing plaintext passwords.
   - `--format markdown` and `--format html` render dedicated breach correlation tables alongside compromised, reused, weak, AD hygiene, and banned-wordlist tables.
   - `--format sarif` emits rule **`HIBP007`** (`VaultBreachCorrelation`).
   - If HIBP rejects an account or stealer-log lookup with HTTP 400, the audit continues and sends any configured webhook even if there are no findings. The report counts distinct affected accounts in `rejected_accounts` and redacts their addresses from findings and reuse labels.
-  - `--fail-if-pwned` exits with code **`8`** for rejected lookups or breach correlation findings (as well as compromised passwords, AD hygiene findings, or custom wordlist matches).
+  - If there are no failed lookups, `--fail-if-pwned` exits with code **`8`** for rejected lookups or breach correlation findings (as well as compromised passwords, AD hygiene findings, or custom wordlist matches).
 
 ## Reuse Detection & Strength Scoring
 
