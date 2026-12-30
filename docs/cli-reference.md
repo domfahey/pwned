@@ -14,7 +14,7 @@ Global options are accepted **before or after** any subcommand:
 | `--json` | `False` | Shorthand for `--format json` (cannot be combined with `--markdown` or another `--format`) |
 | `--markdown` | `False` | Shorthand for `--format markdown` (cannot be combined with `--json` or another `--format`) |
 | `--outfile PATH` | `None` | Write formatted UTF-8 output atomically to a file in an existing directory (`auth` commands always write to stdout) |
-| `--force` | `False` | Overwrite an existing `--outfile` |
+| `--force` | `False` | Overwrite an existing `--outfile`. A file that the same command reads or writes is never replaced |
 | `--cache / --no-cache` | `False` | Cache public endpoints (`/breaches`, `/dataclasses*`) and `/range/{prefix}` lookups locally |
 | `--version` | — | Show CLI version and exit |
 

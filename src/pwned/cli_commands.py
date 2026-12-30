@@ -23,9 +23,12 @@ from pwned.audit import (
 from pwned.baseline import BaselineError, apply_baseline, diff_search_result
 from pwned.cache import ResponseCache
 from pwned.cli_helpers import (
+    _DUMP_FILE_RE,
     CheckFailures,
+    CommandPath,
     ExitCode,
     FileOrStoreError,
+    check_output_directory,
     check_output_path,
     emit_text,
     get_cache,
@@ -50,11 +53,11 @@ from pwned.doctor import run_doctor
 from pwned.formatting import format_output
 from pwned.mcp_server import MCPServer, serve_stdio
 from pwned.models import Breach, BreachedAccountRangeResult, EmailAlias, SearchResult
-from pwned.monitor import load_monitor_config, run_monitor
+from pwned.monitor import _BASELINE_FILE_RE, load_monitor_config, run_monitor
 from pwned.notify import WEBHOOK_FORMATS, WebhookFormat, send_webhook_notification
 from pwned.offline import OfflinePasswordsClient
-from pwned.offline_download import DEFAULT_INDEX_FILENAME, download_offline_db
-from pwned.offline_index import _PREFIX_FILE_RE, build_bloom_filter, build_compact_index
+from pwned.offline_download import download_offline_db
+from pwned.offline_index import build_bloom_filter, build_compact_index
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 from pwned.reporting import generate_domain_report
 from pwned.server import DEFAULT_HOST, DEFAULT_PORT, create_range_server
@@ -269,14 +272,14 @@ def auth_clear(backend: str) -> None:
 @click.option(
     "--baseline",
     "baseline_path",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Path to a previous search baseline JSON file to diff against.",
 )
 @click.option(
     "--save-baseline",
     "save_baseline_path",
-    type=click.Path(dir_okay=False, path_type=Path),
+    type=CommandPath(dir_okay=False, path_type=Path),
     default=None,
     help="Save full search results as a JSON baseline snapshot.",
 )
@@ -485,7 +488,7 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
 
 @click.command()
 @click.argument(
-    "path", required=False, type=click.Path(exists=False, dir_okay=True, path_type=Path)
+    "path", required=False, type=CommandPath(exists=False, dir_okay=True, path_type=Path)
 )
 @click.option(
     "--source",
@@ -542,7 +545,7 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
 )
 @click.option(
     "--custom-wordlist",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Path to a newline-delimited custom banned wordlist file.",
 )
@@ -568,7 +571,7 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
 )
 @click.option(
     "--offline-db",
-    type=click.Path(exists=True, dir_okay=True, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=True, path_type=Path),
     default=None,
     help="Path to a local HIBP password dump file or per-prefix directory for offline checking.",
 )
@@ -765,26 +768,15 @@ def offline() -> None:
 def _check_stats_path(
     ctx: click.Context, output: Path, *, directory: bool = False, index: Path | None = None
 ) -> None:
-    report: Path | None = ctx.obj.get("outfile")
-    if report is None:
-        return
     # Recheck after creation for case-insensitive filesystems and new parent directories.
-    report = report.parent.resolve() / report.name
-    if (
-        directory
-        and report.parent == output.resolve()
-        and (
-            _PREFIX_FILE_RE.fullmatch(report.name.lower())
-            or report.name.lower() == DEFAULT_INDEX_FILENAME
-        )
-    ):
-        raise click.UsageError("--outfile cannot replace an offline range or index.")
+    if directory:
+        check_output_directory(ctx, output, _DUMP_FILE_RE)
     check_output_path(ctx, output)
     check_output_path(ctx, index)
 
 
 @offline.command("download")
-@click.argument("output", type=click.Path(dir_okay=True, path_type=Path))
+@click.argument("output", type=CommandPath(dir_okay=True, path_type=Path))
 @click.option(
     "--single",
     "-s",
@@ -823,7 +815,7 @@ def _check_stats_path(
 )
 @click.option(
     "--etag-cache",
-    type=click.Path(dir_okay=False, path_type=Path),
+    type=CommandPath(dir_okay=False, path_type=Path),
     default=None,
     help="JSON file storing ETags for conditional HTTP 304 updates.",
 )
@@ -890,8 +882,8 @@ def offline_download(
 
 
 @offline.command("compact")
-@click.argument("source", type=click.Path(exists=True, dir_okay=True, path_type=Path))
-@click.argument("output", type=click.Path(dir_okay=False, path_type=Path))
+@click.argument("source", type=CommandPath(exists=True, dir_okay=True, path_type=Path))
+@click.argument("output", type=CommandPath(dir_okay=False, path_type=Path))
 @click.option(
     "--mode",
     type=click.Choice(_HASH_MODES),
@@ -940,8 +932,8 @@ def offline_compact(
 
 
 @offline.command("build-bloom")
-@click.argument("source", type=click.Path(exists=True, dir_okay=True, path_type=Path))
-@click.argument("output", type=click.Path(dir_okay=False, path_type=Path))
+@click.argument("source", type=CommandPath(exists=True, dir_okay=True, path_type=Path))
+@click.argument("output", type=CommandPath(dir_okay=False, path_type=Path))
 @click.option(
     "--mode",
     type=click.Choice(_HASH_MODES),
@@ -1015,7 +1007,7 @@ def offline_build_bloom(
 )
 @click.option(
     "--history-db",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="SQLite history database from 'pwned monitor --db' to include remediation trends.",
 )
@@ -1080,7 +1072,7 @@ def domain_report(
 @click.option(
     "--config",
     "config_path",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=Path("pwned.toml"),
     show_default=True,
     help="Path to declarative monitor TOML config.",
@@ -1098,7 +1090,7 @@ def domain_report(
 @click.option(
     "--db",
     "db_path",
-    type=click.Path(dir_okay=False, path_type=Path),
+    type=CommandPath(dir_okay=False, path_type=Path),
     default=None,
     help="SQLite database path for exposure history and remediation tracking.",
 )
@@ -1160,6 +1152,7 @@ def monitor(
     api_key = require_api_key(ctx)
     history_db = db_path if db_path is not None else config.db_path
     check_output_path(ctx, history_db)
+    check_output_directory(ctx, config.baseline_dir, _BASELINE_FILE_RE)
     root = ctx.find_root()
     format_explicit = any(
         root.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE
@@ -1204,7 +1197,7 @@ def monitor(
 @click.command("mcp")
 @click.option(
     "--offline-db",
-    type=click.Path(exists=True, dir_okay=True, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=True, path_type=Path),
     default=None,
     help="Local HIBP password dump file or per-prefix directory for offline MCP lookups.",
 )
@@ -1272,7 +1265,7 @@ def completion(ctx: click.Context, shell: str) -> None:
 @click.command("doctor")
 @click.option(
     "--offline-db",
-    type=click.Path(exists=False, path_type=Path),
+    type=CommandPath(exists=False, path_type=Path),
     default=None,
     help="Optional local HIBP password dump file or per-prefix directory to verify.",
 )
@@ -1335,7 +1328,7 @@ def doctor(
 )
 @click.option(
     "--offline-db",
-    type=click.Path(exists=True, dir_okay=True, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=True, path_type=Path),
     default=None,
     help="Local HIBP password dump file or per-prefix directory to serve offline.",
 )

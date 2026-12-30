@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -44,6 +45,10 @@ class ExitCode(IntEnum):
     FINDINGS = 8
     NOT_FOUND = 9
     CANCELLED = 130
+
+
+# Range files and the index in a per-prefix dump directory, in lowercase.
+_DUMP_FILE_RE = re.compile(r"[0-9a-f]{5}\.txt|\.pwned-index\.json")
 
 
 class FileOrStoreError(click.ClickException):
@@ -213,6 +218,48 @@ def check_output_path(ctx: click.Context, target: Path | None) -> None:
         report.exists() and target.exists() and report.samefile(target)
     ):
         raise click.UsageError(f"--outfile conflicts with {target}.")
+
+
+def check_output_directory(
+    ctx: click.Context, directory: Path | None, protected: re.Pattern[str]
+) -> None:
+    """Reject a report destination in *directory* whose lowercase name is *protected*."""
+    report: Path | None = ctx.obj.get("outfile")
+    if report is None or directory is None or not protected.fullmatch(report.name.lower()):
+        return
+    parent = report.parent
+    if parent.resolve() == directory.resolve() or (
+        parent.exists() and directory.exists() and parent.samefile(directory)
+    ):
+        raise click.UsageError(f"--outfile cannot replace {report.name} in {directory}.")
+
+
+class CommandPath(click.Path):
+    """A path that a command reads or writes, which ``--outfile`` must not replace.
+
+    Use it for every path parameter of a subcommand. Other files in a directory may be
+    replaced, so a report can be kept next to a dump.
+    """
+
+    def convert(
+        self,
+        value: str | os.PathLike[str],
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> str | bytes | os.PathLike[str]:
+        path = super().convert(value, param, ctx)
+        if ctx is not None and ctx.obj and isinstance(path, Path):
+            check_output_path(ctx, path)
+            check_output_directory(ctx, path, _DUMP_FILE_RE)
+            report: Path | None = ctx.obj.get("outfile")
+            if (
+                report is not None
+                and report.suffix.lower() == ".gpg"
+                and path.is_dir()
+                and report.resolve().is_relative_to(path.resolve())
+            ):
+                raise click.UsageError(f"--outfile cannot replace a password entry in {path}.")
+        return path
 
 
 def render_output(ctx: click.Context, data: Any, *, protect: Path | None = None) -> None:
