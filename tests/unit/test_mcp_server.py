@@ -991,7 +991,7 @@ def test_expected_errors_are_not_traced_to_stderr(
         _call_tool(_offline_server(tmp_path), "audit_vault", {"path": str(missing)})
     )
     assert err
-    assert str(missing) in text
+    assert repr(str(missing)) in text
     assert capsys.readouterr().err == ""
 
 

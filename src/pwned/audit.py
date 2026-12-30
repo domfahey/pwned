@@ -740,17 +740,19 @@ def _parse_pass_entry_output(entry_name: str, output: str) -> AuditEntry | None:
 
 
 def _run_store_cli(cmd: list[str], *, env: dict[str, str], label: str) -> str:
-    try:
-        proc = subprocess.run(  # noqa: S603
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
-    except UnicodeDecodeError:
-        # The decode error quotes a byte of the output, which may be part of a password.
-        raise ValueError(f"{label} returned output that is not valid text.") from None
+    # On Windows a strict decode error is raised in a reader thread, which prints it, so
+    # undecodable bytes are escaped here and rejected below. The message must not quote them:
+    # they may be part of a password.
+    proc = subprocess.run(  # noqa: S603
+        cmd,
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=False,
+        env=env,
+    )
+    if any("\udc80" <= char <= "\udcff" for char in (proc.stdout or "") + (proc.stderr or "")):
+        raise ValueError(f"{label} returned output that is not valid text.")
     if proc.returncode != 0:
         detail = " ".join((proc.stderr or "").split())
         if detail:

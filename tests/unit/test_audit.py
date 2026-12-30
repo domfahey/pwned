@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac as std_hmac
 import json
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -1752,6 +1753,7 @@ class TestParsePassAndGopass:
             *,
             capture_output: bool,
             text: bool,
+            errors: str,
             check: bool,
             env: dict[str, str],
         ) -> SimpleNamespace:
@@ -1829,6 +1831,7 @@ class TestParsePassAndGopass:
             *,
             capture_output: bool,
             text: bool,
+            errors: str,
             check: bool,
             env: dict[str, str],
         ) -> SimpleNamespace:
@@ -1890,25 +1893,30 @@ class TestParsePassAndGopass:
 
     @pytest.mark.parametrize("stream", ["stdout", "stderr"])
     def test_parse_gopass_store_undecodable_output_names_entry_without_bytes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: str
+        self, monkeypatch: pytest.MonkeyPatch, stream: str
     ) -> None:
-        redirect = " >&2" if stream == "stderr" else ""
-        exe = tmp_path / "gopass"
-        exe.write_text(
-            '#!/bin/sh\nif [ "$1" = ls ]; then echo work/jira; exit 0; fi\n'
-            f"printf 'hunter2\\377\\n'{redirect}\n",
-            encoding="utf-8",
+        # 0x81 is invalid in both UTF-8 and cp1252, the usual Windows locale encoding.
+        script = (
+            "import sys\n"
+            "if sys.argv[1] == 'ls':\n"
+            "    print('work/jira')\n"
+            "else:\n"
+            f"    sys.{stream}.buffer.write(b'hunter2\\x81\\n')\n"
         )
-        exe.chmod(0o755)
-        monkeypatch.setattr("pwned.audit.shutil.which", lambda _: str(exe))
+        real_run = subprocess.run
+
+        def run_script(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return real_run([sys.executable, "-c", script, *cmd[1:]], **kwargs)
+
+        monkeypatch.setattr("pwned.audit.shutil.which", lambda _: "gopass")
+        monkeypatch.setattr("pwned.audit.subprocess.run", run_script)
 
         with pytest.raises(ValueError) as excinfo:
             parse_gopass_store()
 
         assert type(excinfo.value) is ValueError
         assert str(excinfo.value) == "gopass show work/jira returned output that is not valid text."
-        assert excinfo.value.__cause__ is None
-        assert excinfo.value.__suppress_context__
+        assert excinfo.value.__context__ is None
 
 
 class TestLoadExportWave2A:
