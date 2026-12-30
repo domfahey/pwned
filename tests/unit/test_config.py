@@ -83,9 +83,9 @@ class TestLoadSettings:
         s = Settings.model_validate({"api_key": ""})
         assert s.api_key is None
 
-    def test_whitespace_api_key_preserved(self) -> None:
+    def test_whitespace_api_key_becomes_none(self) -> None:
         s = Settings.model_validate({"api_key": " "})
-        assert s.get_api_key() == " "
+        assert s.api_key is None
 
     def test_empty_user_agent_falls_back_to_default(self) -> None:
         with patch.dict(os.environ, {"HIBP_USER_AGENT": "   "}, clear=True):

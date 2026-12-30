@@ -26,6 +26,7 @@ from pwned.client import (
     RateLimitError,
     UnauthorizedError,
 )
+from pwned.config import CredentialError
 from pwned.formatting import OutputFormat, format_output, should_use_color
 
 
@@ -118,6 +119,9 @@ def handle_errors[**P, R](f: Callable[P, R]) -> Callable[P, R]:
             suffix = "" if detail.endswith(".") else "."
             click.echo(f"Error: {detail}{suffix}", err=True)
             sys.exit(int(ExitCode.AUTH_ERROR))
+        except CredentialError as e:
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(int(ExitCode.INVALID_USAGE))
         except HIBPError as e:
             click.echo(f"Error: {e}", err=True)
             sys.exit(int(_check_error_code(e)))
