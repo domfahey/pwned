@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import click
@@ -13,8 +14,12 @@ from pydantic import BaseModel
 
 from pwned.cache import ResponseCache
 from pwned.cli_helpers import (
+    _DUMP_FILE_RE,
+    CommandPath,
     ExitCode,
     FileOrStoreError,
+    _publish_new_output,
+    check_output_directory,
     emit_text,
     get_cache,
     get_output_format,
@@ -319,6 +324,20 @@ class TestWriteOutputFile:
 
         assert exc_info.value.exit_code == int(ExitCode.FILE_OR_STORE_ERROR)
         assert exc_info.value.message == f"Output path is a directory: {tmp_path}"
+
+    def test_windows_publishes_with_exclusive_rename(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source, target = tmp_path / "staged", tmp_path / "out.txt"
+        source.write_text("report\n", encoding="utf-8")
+        # Only this module sees "nt"; a global change would break pathlib on Python 3.12.
+        # There is no link() here, so reaching the POSIX path would raise.
+        monkeypatch.setattr("pwned.cli_helpers.os", SimpleNamespace(name="nt", rename=os.rename))
+
+        _publish_new_output(source, target, "report\n")
+
+        assert target.read_text(encoding="utf-8") == "report\n"
+        assert not source.exists()
 
     def test_refuses_missing_parent_directory(self, tmp_path: Path) -> None:
         missing_parent = tmp_path / "does-not-exist"
@@ -667,3 +686,24 @@ def test_report_long_destination_name(tmp_path: Path) -> None:
     target = tmp_path / ("a" * 250)
     write_output_file(target, "空")
     assert target.read_text(encoding="utf-8") == "空\n"
+
+
+class TestOutfileProtection:
+    def test_dump_file_name_is_allowed_outside_the_protected_directory(
+        self, tmp_path: Path
+    ) -> None:
+        dump, reports = tmp_path / "dump", tmp_path / "reports"
+        dump.mkdir()
+        reports.mkdir()
+
+        check_output_directory(_make_ctx({"outfile": reports / "00000.txt"}), dump, _DUMP_FILE_RE)
+
+        with pytest.raises(click.UsageError, match="cannot replace 00000.txt"):
+            check_output_directory(_make_ctx({"outfile": dump / "00000.txt"}), dump, _DUMP_FILE_RE)
+
+    @pytest.mark.parametrize("path_type", [Path, str])
+    def test_command_path_without_context_only_converts(
+        self, path_type: type[Path] | type[str]
+    ) -> None:
+        converted = CommandPath(path_type=path_type).convert("dump", None, None)
+        assert converted == path_type("dump")

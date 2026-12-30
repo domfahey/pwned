@@ -1594,6 +1594,17 @@ class TestResumeAndETags:
             offline_download_module._rename_without_replacement(source, destination)
         rename.assert_called_once_with(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
 
+    def test_macos_rollback_rename_uses_exclusive_native_flag(self, tmp_path: Path) -> None:
+        source, destination = tmp_path / "source", tmp_path / "destination"
+        with (
+            patch("pwned._publication.sys", platform="darwin"),
+            patch("ctypes.CDLL") as native,
+        ):
+            rename = native.return_value.renamex_np
+            rename.return_value = 0
+            offline_download_module._rename_without_replacement(source, destination)
+        rename.assert_called_once_with(os.fsencode(source), os.fsencode(destination), 4)
+
     @pytest.mark.parametrize("native_errno", [None, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS])
     @pytest.mark.parametrize("occupied", [False, True])
     def test_unsupported_exclusive_rename_falls_back_without_replacing(
@@ -3345,3 +3356,133 @@ def test_dump_invalid_long_destination_name_fails_before_download(
     with pytest.raises(OSError, match="volume label"):
         asyncio.run(download_offline_db(tmp_path / ("a" * 256), end_prefix=1))
     assert httpx_mock.get_requests() == []
+
+
+def _simulate_case_insensitive_lookup(
+    monkeypatch: pytest.MonkeyPatch, canonical: Path, actual: Path
+) -> None:
+    """Let lstat of the canonical name find the other spelling, as on macOS and Windows."""
+    lstat = Path.lstat
+
+    def fold_case(path: Path) -> os.stat_result:
+        try:
+            return lstat(path)
+        except FileNotFoundError:
+            if path != canonical:
+                raise
+            return lstat(actual)
+
+    monkeypatch.setattr(Path, "lstat", fold_case)
+
+
+def test_refresh_accepts_a_range_known_only_by_its_lowercase_name(
+    tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path.resolve() / "ranges"
+    target.mkdir()
+    (target / "0000a.txt").write_text("A" * 35 + ":7\n")
+    _simulate_case_insensitive_lookup(monkeypatch, target / "0000A.txt", target / "0000a.txt")
+    httpx_mock.add_response(text="B" * 35 + ":2\n")
+
+    stats = asyncio.run(download_offline_db(target, directory=True, start_prefix=10, end_prefix=11))
+
+    assert stats.prefixes_downloaded == 1
+    assert (target / "0000A.txt").read_text() == "B" * 35 + ":2\n"
+
+
+@pytest.mark.parametrize("name", ["0000a.txt", "0000a.TXT"])
+def test_refresh_keeps_an_unrecognized_file_under_a_range_name(
+    tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    target = tmp_path.resolve() / "ranges"
+    target.mkdir()
+    # A valid range under an unusable extension is still not one the reader would open.
+    content = "notes\n" if name.endswith(".txt") else "A" * 35 + ":7\n"
+    (target / name).write_text(content)
+    _simulate_case_insensitive_lookup(monkeypatch, target / "0000A.txt", target / name)
+
+    with pytest.raises(ValueError, match=f"unrecognized offline range file: .*{name}"):
+        asyncio.run(download_offline_db(target, directory=True, start_prefix=10, end_prefix=11))
+
+    assert [(p.name, p.read_text()) for p in target.iterdir()] == [(name, content)]
+    assert not httpx_mock.get_requests()
+
+
+def test_refresh_leaves_ranges_outside_the_selection_alone(
+    tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    target = tmp_path / "ranges"
+    target.mkdir()
+    (target / "00005.txt").write_text("A" * 35 + ":7\n")
+    httpx_mock.add_response(text="B" * 35 + ":2\n")
+
+    asyncio.run(download_offline_db(target, directory=True, end_prefix=1))
+
+    assert (target / "00005.txt").read_text() == "A" * 35 + ":7\n"
+    assert (target / "00000.txt").read_text() == "B" * 35 + ":2\n"
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_refresh_keeps_a_shard_written_during_its_request(
+    tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    target = tmp_path / "ranges"
+    target.mkdir()
+    shard = target / "00000.txt"
+    shard.write_text("A" * 35 + ":7\n")
+
+    def concurrent_writer(request: httpx.Request) -> httpx.Response:
+        shard.write_text("written by another process\n")
+        return httpx.Response(200, text="B" * 35 + ":2\n")
+
+    httpx_mock.add_callback(concurrent_writer)
+
+    with pytest.raises(OSError, match="Offline range changed during refresh"):
+        asyncio.run(download_offline_db(target, directory=True, end_prefix=1))
+
+    assert shard.read_text() == "written by another process\n"
+    assert not list(target.glob("*.tmp"))
+
+
+def test_publication_without_hard_links_needs_no_lock_after_exclusive_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, destination = tmp_path / "staged", tmp_path / "dump"
+    source.write_bytes(b"new")
+
+    def no_links(src: Path, dst: Path) -> None:
+        raise OSError(errno.EPERM, "unsupported")
+
+    def exclusive_rename(src: Path, dst: Path) -> bool:
+        os.rename(src, dst)
+        return True
+
+    monkeypatch.setattr(offline_download_module, "os", SimpleNamespace(name="posix", link=no_links))
+    monkeypatch.setattr(offline_download_module, "try_exclusive_rename", exclusive_rename)
+    lock = Mock(side_effect=AssertionError("the fallback lock is not needed"))
+    monkeypatch.setattr(offline_download_module, "_lock_directory_name", lock)
+
+    offline_download_module._publish_new_shard(source, destination, locked=False)
+
+    assert destination.read_bytes() == b"new"
+    assert not source.exists()
+
+
+def test_macos_directory_metadata_copy_takes_attributes_and_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, staged = tmp_path / "source", tmp_path / "staged"
+    source.mkdir()
+    staged.mkdir()
+    source.chmod(0o750)
+    staged.chmod(0o700)
+    monkeypatch.setattr(offline_download_module, "sys", SimpleNamespace(platform="darwin"))
+    native = Mock()
+    native.copyfile.return_value = 0
+
+    with patch("ctypes.CDLL", return_value=native):
+        offline_download_module._copy_directory_metadata(source, staged)
+
+    # COPYFILE_XATTR | COPYFILE_ACL, without COPYFILE_DATA or COPYFILE_RECURSIVE.
+    native.copyfile.assert_called_once_with(os.fsencode(source), os.fsencode(staged), None, 5)
+    assert staged.stat().st_mode == source.stat().st_mode

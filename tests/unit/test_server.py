@@ -8,12 +8,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
 from pwned._parsers import _parse_range_response
 from pwned.cache import ResponseCache
+from pwned.offline import OfflinePasswordsClient
 from pwned.offline_index import build_bloom_filter, build_compact_index
 from pwned.passwords import PwnedPasswordsClient, _hash_password
 from pwned.server import (
@@ -23,6 +25,8 @@ from pwned.server import (
     PwnedRangeServer,
     ServerHealth,
     ServerMetrics,
+    _OfflineCompactBackend,
+    _OfflineFileBackend,
     _read_file_range,
     create_range_server,
 )
@@ -1062,6 +1066,11 @@ class TestReadFileRangeMalformedLines:
         body = "A" * 40 + f":1\n{first}:1\n" + "F" * 40 + f":-1\n{last}:2\n"
         assert self._read(tmp_path, body, "BBBBB") == {"0" * 35: 1, "1" * 35: 2}
 
+    def test_probe_in_a_malformed_tail_searches_the_earlier_records(self, tmp_path: Path) -> None:
+        body = "A" * 40 + ":1\n" + "B" * 40 + ":2\n" + "GARBAGE\n" * 100
+        assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
+        assert self._read(tmp_path, body, "BBBBB") == {"B" * 35: 2}
+
     def test_zero_count_record_still_orders_search(self, tmp_path: Path) -> None:
         body = "A" * 40 + ":1\n" + "B" * 40 + ":0\n" + "C" * 40 + ":2\n"
         assert self._read(tmp_path, body, "AAAAA") == {"A" * 35: 1}
@@ -1096,3 +1105,12 @@ def test_server_keeps_validated_dump_across_bind(
     monkeypatch.setattr(server_module, "_RangeThreadingHTTPServer", FakeListener)
     with PwnedRangeServer(offline_db=dump) as server:
         assert server.lookup_range("AAAAA") == {"A" * 35: 7}
+
+
+@pytest.mark.parametrize("backend", [_OfflineFileBackend, _OfflineCompactBackend])
+def test_backend_rejects_a_client_of_another_dump_format(
+    backend: type[_OfflineFileBackend] | type[_OfflineCompactBackend],
+) -> None:
+    client = Mock(spec=OfflinePasswordsClient, ntlm=False, _file=None, _compact=None)
+    with pytest.raises(ValueError, match="Unexpected offline dump format"):
+        backend(client)

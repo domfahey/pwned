@@ -810,6 +810,26 @@ def test_disabled_domain_target_preserves_logs_checked_earlier_in_run(tmp_path: 
     assert run_monitor(config, client).new_exposures == 0
 
 
+def test_null_stealer_logs_baseline_reports_current_logs_as_new(tmp_path: Path) -> None:
+    target = MonitorAccountTarget(email="alice@example.com", include_stealer_logs=True)
+    config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])
+    path = tmp_path / f"account_{_account_hash(target.email)}_stealer_logs.json"
+    path.write_text('{"stealer_logs": null}')
+    client = Mock(spec=HIBPClient)
+    client.search_account.return_value = SearchResult(stealer_logs=["log.example"])
+
+    report = run_monitor(config, client, save_baselines=True)
+
+    assert report.accounts[0].new_stealer_logs == ["log.example"]
+    assert json.loads(path.read_text())["stealer_logs"] == ["log.example"]
+
+
+def test_explicit_null_since_means_no_date_filter() -> None:
+    target = MonitorAccountTarget(email="alice@example.com", since=None)
+    assert target.since is None
+    assert not target.has_breach_filters
+
+
 def test_invalid_account_snapshot_is_preserved_on_error(tmp_path: Path) -> None:
     target = MonitorAccountTarget(email="alice@example.com")
     config = MonitorConfig(baseline_dir=tmp_path, accounts=[target])

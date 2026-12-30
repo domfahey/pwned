@@ -790,6 +790,9 @@ class TestRetryAfterHelpers:
         assert _parse_raw_retry_after(httpx.Response(429, headers={"retry-after": "-1"})) is None
         assert _parse_raw_retry_after(httpx.Response(429, headers={"retry-after": "bad"})) is None
         assert _parse_raw_retry_after(httpx.Response(429)) is None
+        # More digits than int() converts by default.
+        huge = httpx.Response(429, headers={"retry-after": "9" * 5000})
+        assert _parse_raw_retry_after(huge) is None
 
 
 class TestClientConfig:

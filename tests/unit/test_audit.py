@@ -361,6 +361,38 @@ class TestParseKeepass:
         with pytest.raises(ValueError, match="master password"):
             load_export(kdbx, source="keepass", master_password="sentinel-master")
 
+    def test_os_error_is_passed_through(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        error = PermissionError("vault is locked by another process")
+        fake_module = ModuleType("pykeepass")
+        fake_module.PyKeePass = MagicMock(side_effect=error)  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "pykeepass", fake_module)
+
+        with pytest.raises(PermissionError) as excinfo:
+            parse_keepass(tmp_path / "vault.kdbx", master_password="master")
+        assert excinfo.value is error
+
+    def test_unreadable_database_names_only_the_error_type(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class CredentialsError(Exception):
+            pass
+
+        fake_module = ModuleType("pykeepass")
+        fake_module.PyKeePass = MagicMock(side_effect=KeyError("decrypted-secret"))  # type: ignore[attr-defined]
+        fake_exceptions = ModuleType("pykeepass.exceptions")
+        fake_exceptions.CredentialsError = CredentialsError  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "pykeepass", fake_module)
+        monkeypatch.setitem(sys.modules, "pykeepass.exceptions", fake_exceptions)
+        kdbx = tmp_path / "vault.kdbx"
+
+        with pytest.raises(ValueError) as excinfo:
+            parse_keepass(kdbx, master_password="master")
+        assert str(excinfo.value) == (
+            f"Could not read {kdbx} as a KeePass database; the file may be corrupt (KeyError)."
+        )
+
 
 class TestLoadExport:
     def test_dispatches_bitwarden_json(self, tmp_path: Path) -> None:

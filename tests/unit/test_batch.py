@@ -934,6 +934,36 @@ class TestAsyncBatchCheckPasswords:
             PasswordBatchItem(index=3, pwn_count=999, status="pwned"),
         ]
 
+    def test_unexpected_failure_cancels_the_other_checks(self) -> None:
+        outcomes: list[str] = []
+
+        async def _run() -> None:
+            started = asyncio.Event()
+
+            async def check(value: str, **_: object) -> int:
+                if value == "boom":
+                    await started.wait()
+                    raise RuntimeError("client broke")
+                started.set()
+                try:
+                    # Finishes by itself, so a missing cancellation fails instead of hanging.
+                    for _tick in range(100):
+                        await asyncio.sleep(0)
+                except asyncio.CancelledError:
+                    outcomes.append("cancelled")
+                    raise
+                outcomes.append("completed")
+                return 0
+
+            client = MagicMock()
+            client.check_password = AsyncMock(side_effect=check)
+            with pytest.raises(RuntimeError, match="client broke"):
+                await async_batch_check_passwords(["slow", "boom"], client, concurrency=2)
+            # Checked before the loop closes, which would cancel leftover tasks itself.
+            assert outcomes == ["cancelled"]
+
+        asyncio.run(_run())
+
 
 class TestAsyncBatchCheckAccounts:
     @pytest.mark.parametrize("bad_rpm", [0, -1, -60])

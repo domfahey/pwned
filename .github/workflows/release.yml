@@ -40,7 +40,7 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run ruff format --check src tests
       - run: uv run mypy
-      - run: uv run pytest --cov=pwned --cov-branch --cov-fail-under=95 --cov-report=term-missing
+      - run: uv run pytest --cov=pwned --cov-branch --cov-fail-under=100 --cov-report=term-missing
       - run: uv build
       - name: Generate CycloneDX SBOM
         run: |

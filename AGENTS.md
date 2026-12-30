@@ -77,6 +77,8 @@ Client families and features:
 ## Testing
 
 - Unit tests use **pytest-httpx** for HTTP mocking and **click.testing.CliRunner** for CLI tests.
+- CI requires 100% line and branch coverage on Linux with Python 3.12. macOS reports slightly less, because a few
+  lines need a case-sensitive filesystem.
 - Test layout: `tests/unit/` and `tests/integration/`, shared fixtures in `tests/conftest.py`.
 - Tests of the real optional packages (`tests/unit/test_extras.py`) are marked `@pytest.mark.extras` and excluded
   by default. Run with `make test-extras`. Other tests replace those packages with fakes.
