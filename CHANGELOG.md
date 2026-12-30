@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Tests & CI
 - CI now requires 100% line and branch coverage on Linux with Python 3.12, up from 95%, with tests for the lines that were still uncovered
 
+### Fixed
+- A damaged Bitwarden encrypted export is no longer always reported as "Invalid master password". If the password is right and only the vault data is damaged, the error now says so
+
 ## [0.9.0] - 2026-12-30
 
 ### Upgrade notes
