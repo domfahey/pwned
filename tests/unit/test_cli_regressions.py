@@ -562,7 +562,9 @@ def test_password_batch_ignores_leading_utf8_bom(
     def ranges(request: httpx.Request) -> httpx.Response:
         prefix = request.url.path.rsplit("/", 1)[-1]
         requested.append(prefix)
-        return httpx.Response(200, text=f"{pwned[5:]}:9" if prefix == pwned[:5] else "")
+        return httpx.Response(
+            200, text=f"{pwned[5:]}:9" if prefix == pwned[:5] else "0" * 35 + ":0"
+        )
 
     httpx_mock.add_callback(ranges, is_reusable=True)
     body = "\ufeffpassword\n\ufeffsecond\n"

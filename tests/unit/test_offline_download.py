@@ -34,6 +34,9 @@ from pwned.offline_download import (
 )
 from pwned.passwords import BASE_URL
 
+# The service never returns an empty range; a padded one has rows with a count of 0.
+CLEAN_RANGE = "0" * 35 + ":0\n"
+
 
 def _sha1_hex(password: str) -> str:
     return hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
@@ -340,7 +343,7 @@ class TestBasicDownloadAndOfflineIntegration:
     def test_empty_shards_produce_empty_output_file(
         self, tmp_path: Path, httpx_mock: HTTPXMock
     ) -> None:
-        httpx_mock.add_response(url=f"{BASE_URL}/range/00000", text="")
+        httpx_mock.add_response(url=f"{BASE_URL}/range/00000", text=CLEAN_RANGE)
         httpx_mock.add_response(url=f"{BASE_URL}/range/00001", text=f"{'0' * 35}:0\n")
 
         output = tmp_path / "empty.txt"
