@@ -37,6 +37,7 @@ from pwned.cli_helpers import (
     read_stdin_line,
     render_output,
     require_api_key,
+    webhook_url_option,
 )
 from pwned.client import HIBPClient, NotFoundError
 from pwned.config import (
@@ -283,11 +284,7 @@ def auth_clear(backend: str) -> None:
     default=None,
     help="Save full search results as a JSON baseline snapshot.",
 )
-@click.option(
-    "--notify-webhook",
-    default=None,
-    help="HTTPS webhook URL to notify on exposures.",
-)
+@webhook_url_option("HTTPS webhook URL to notify on exposures (or set PWNED_NOTIFY_WEBHOOK).")
 @click.option(
     "--webhook-format",
     type=click.Choice(WEBHOOK_FORMATS),
@@ -575,11 +572,7 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
     default=None,
     help="Path to a local HIBP password dump file or per-prefix directory for offline checking.",
 )
-@click.option(
-    "--notify-webhook",
-    default=None,
-    help="HTTPS webhook URL to notify on exposures.",
-)
+@webhook_url_option("HTTPS webhook URL to notify on exposures (or set PWNED_NOTIFY_WEBHOOK).")
 @click.option(
     "--webhook-format",
     type=click.Choice(WEBHOOK_FORMATS),
@@ -1011,11 +1004,7 @@ def offline_build_bloom(
     default=None,
     help="SQLite history database from 'pwned monitor --db' to include remediation trends.",
 )
-@click.option(
-    "--notify-webhook",
-    default=None,
-    help="HTTPS webhook URL to notify on exposures.",
-)
+@webhook_url_option("HTTPS webhook URL to notify on exposures (or set PWNED_NOTIFY_WEBHOOK).")
 @click.option(
     "--webhook-format",
     type=click.Choice(WEBHOOK_FORMATS),
@@ -1094,10 +1083,8 @@ def domain_report(
     default=None,
     help="SQLite database path for exposure history and remediation tracking.",
 )
-@click.option(
-    "--notify-webhook",
-    default=None,
-    help="Override webhook URL from config.",
+@webhook_url_option(
+    "Override webhook URL from config. PWNED_NOTIFY_WEBHOOK applies only if the config sets none."
 )
 @click.option(
     "--webhook-format",
@@ -1164,6 +1151,10 @@ def monitor(
     use_cache = config.cache
     if root.get_parameter_source("use_cache") is click.core.ParameterSource.COMMANDLINE:
         use_cache = ctx.obj["use_cache"]
+    # Unlike the flag, PWNED_NOTIFY_WEBHOOK must not replace a URL set in the config.
+    webhook_source = ctx.get_parameter_source("notify_webhook")
+    if webhook_source is click.core.ParameterSource.ENVIRONMENT and config.notify.webhook_url:
+        notify_webhook = None
     cache_backend = ResponseCache() if use_cache else None
     with HIBPClient(
         api_key=api_key,
