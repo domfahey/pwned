@@ -7,14 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-30
+
+### Upgrade notes
+- **Bitwarden audits:** if you audited a Bitwarden JSON export that contains `"encrypted": true` with the default `--source bitwarden-json`, that result is not valid, because no real password was checked. This affects earlier versions too. Export again as password-protected JSON and audit it with `--source bitwarden-encrypted-json`.
+- **GitHub issue alerts:** `pwned monitor` no longer posts to a public repository. It exits with code 6, posts no issue and saves no baselines, so the alert is tried again on the next run. Use a private repository, or set `allow_public_repo = true` under `[notify.github_issue]`.
+- **Exit code:** pointing `--outfile` at a file the same command uses now exits with code 2. Without `--force` it exited with code 7 before.
+
 ### Changed
-- Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.0 tarball.
 - **GitHub issue alerts:** `pwned monitor` and `send_github_issue_notification()` no longer post to a public repository, because reports contain monitored email addresses. The notification fails instead, and nothing is posted. Set `allow_public_repo = true` under `[notify.github_issue]` to keep posting there. Private repositories need one extra API request per alert.
+- Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.0 tarball.
 
 ### Fixed
-- `--outfile` with `--force` can no longer replace a file that the same command reads, such as a `--baseline` file, batch input, vault export, offline dump or monitor config. It also refuses range files in a dump directory, entries in a password store and baselines in the monitor's `baseline_dir`. The command exits with code 2 before doing any work. Other files in those directories can still be replaced.
 - `pwned audit` no longer reports a Bitwarden export encrypted with an account key as clean. The default `bitwarden-json` source read the encrypted text as the passwords, so nothing was really checked. It now exits with code 7 and says to export again as password-protected JSON.
 - `pwned audit` names the right `--source` when it is given a KeePass database or a password-protected Bitwarden export, instead of reporting invalid JSON or a missing `items` list.
+- `--outfile` with `--force` can no longer replace a file that the same command reads, such as a `--baseline` file, batch input, vault export, offline dump or monitor config. It also refuses range files in a dump directory, entries in a password store and baselines in the monitor's `baseline_dir`. The command exits with code 2 before doing any work. Other files in those directories can still be replaced.
 
 ## [0.7.0] - 2026-12-30
 
@@ -269,7 +276,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/domfahey/pwned/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/domfahey/pwned/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/domfahey/pwned/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/domfahey/pwned/compare/v0.5.0...v0.6.0

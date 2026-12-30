@@ -248,7 +248,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: domfahey/pwned@v0.7.0
+      - uses: domfahey/pwned@v0.7.1
         with:
           args: monitor --config pwned.toml --save-baselines --fail-if-pwned
           api-key: ${{ secrets.HIBP_API_KEY }}
@@ -259,7 +259,7 @@ jobs:
 ```yaml
 repos:
   - repo: https://github.com/domfahey/pwned
-    rev: v0.7.0
+    rev: v0.7.1
     hooks:
       - id: pwned-audit
 ```
@@ -276,9 +276,9 @@ Published for `linux/amd64` and `linux/arm64` on every release tag with SLSA bui
 
 ```bash
 # Password check over stdin
-printf 'hunter2\n' | docker run --rm -i ghcr.io/domfahey/pwned:0.7.0 password --stdin
+printf 'hunter2\n' | docker run --rm -i ghcr.io/domfahey/pwned:0.7.1 password --stdin
 
 # Mount a local vault or monitor config read-only
 docker run --rm -v "$(pwd):/data:ro" \
-  ghcr.io/domfahey/pwned:0.7.0 audit /data/vault.json --source bitwarden-json --check-reuse --format markdown
+  ghcr.io/domfahey/pwned:0.7.1 audit /data/vault.json --source bitwarden-json --check-reuse --format markdown
 ```
