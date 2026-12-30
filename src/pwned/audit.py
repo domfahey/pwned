@@ -231,6 +231,17 @@ def parse_bitwarden_json(path: Path) -> list[AuditEntry]:
     except (ValueError, RecursionError) as exc:
         raise ValueError(f"Invalid JSON in {path}: {describe_json_error(exc)}.") from exc
 
+    # An account-encrypted export has the normal layout, so its ciphertext would be audited.
+    if isinstance(data, dict) and data.get("encrypted") is True:
+        if data.get("passwordProtected") is True:
+            raise ValueError(
+                f"{path} is a password-protected Bitwarden export. "
+                "Use --source bitwarden-encrypted-json."
+            )
+        raise ValueError(
+            f"{path} is a Bitwarden export encrypted with an account key, which cannot be "
+            "read. Export it again as password-protected encrypted JSON."
+        )
     return _extract_bitwarden_entries(data)
 
 
@@ -1001,6 +1012,8 @@ def parse_1password_cli(vault: Path | str | None = None) -> list[AuditEntry]:
     return entries
 
 
+_KDBX_SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")
+
 _SIMPLE_PARSERS: dict[str, Callable[[Path], list[AuditEntry]]] = {
     "bitwarden-json": parse_bitwarden_json,
     "bitwarden-csv": parse_bitwarden_csv,
@@ -1015,6 +1028,11 @@ _SIMPLE_PARSERS: dict[str, Callable[[Path], list[AuditEntry]]] = {
     "dashlane-csv": parse_dashlane_csv,
     "protonpass-csv": parse_protonpass_csv,
 }
+
+
+def _is_keepass_database(path: Path) -> bool:
+    with path.open("rb") as fh:
+        return fh.read(len(_KDBX_SIGNATURE)) == _KDBX_SIGNATURE
 
 
 def _replace_surrogates(text: str) -> str:
@@ -1066,6 +1084,8 @@ def load_export(
             raise ValueError(f"Unsupported export source: {source!r}")
         if path is None:
             raise ValueError(f"A file path is required for source {source!r}.")
+        if source != "keepass" and _is_keepass_database(path):
+            raise ValueError(f"{path} is a KeePass database. Use --source keepass.")
         if source == "keepass":
             if master_password is None:
                 raise ValueError("master_password is required for KeePass exports.")

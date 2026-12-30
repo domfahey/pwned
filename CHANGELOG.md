@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `--outfile` with `--force` can no longer replace a file that the same command reads, such as a `--baseline` file, batch input, vault export, offline dump or monitor config. It also refuses range files in a dump directory, entries in a password store and baselines in the monitor's `baseline_dir`. The command exits with code 2 before doing any work. Other files in those directories can still be replaced.
+- `pwned audit` no longer reports a Bitwarden export encrypted with an account key as clean. The default `bitwarden-json` source read the encrypted text as the passwords, so nothing was really checked. It now exits with code 7 and says to export again as password-protected JSON.
+- `pwned audit` names the right `--source` when it is given a KeePass database or a password-protected Bitwarden export, instead of reporting invalid JSON or a missing `items` list.
 
 ## [0.7.0] - 2026-12-30
 
