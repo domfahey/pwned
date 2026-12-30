@@ -15,7 +15,7 @@ import zipfile
 import zlib
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Literal, NamedTuple, TypedDict
@@ -1011,6 +1011,34 @@ _SIMPLE_PARSERS: dict[str, Callable[[Path], list[AuditEntry]]] = {
 }
 
 
+def _replace_surrogates(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _make_encodable(entries: Sequence[AuditEntry]) -> list[AuditEntry]:
+    """Replace lone surrogates in labels, and reject a password that contains one.
+
+    JSON exports can hold them. Such a password cannot be hashed, and counting it as not
+    found would make it look safe.
+    """
+    result: list[AuditEntry] = []
+    for position, entry in enumerate(entries, start=1):
+        if _replace_surrogates(entry.password) != entry.password:
+            raise ValueError(
+                f"The password of entry {position} of {len(entries)} (counting only entries "
+                "with a password) contains characters that cannot be encoded as UTF-8."
+            )
+        result.append(
+            replace(
+                entry,
+                name=_replace_surrogates(entry.name),
+                username=_replace_surrogates(entry.username),
+                domains=tuple(map(_replace_surrogates, entry.domains)),
+            )
+        )
+    return result
+
+
 def load_export(
     path: Path | None,
     *,
@@ -1049,6 +1077,7 @@ def load_export(
                 raise ValueError(f"Invalid CSV export: {exc}") from exc
             except UnicodeError as exc:
                 raise ValueError(f"Could not decode {path} as UTF-8.") from exc
+    entries = _make_encodable(entries)
     if exclude_machines:
         return [entry for entry in entries if not entry.username.endswith("$")]
     return entries
