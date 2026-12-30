@@ -14,7 +14,7 @@ from pwned.client import (
     _describe_request_error,
     _parse_raw_retry_after,
 )
-from pwned.config import DEFAULT_USER_AGENT
+from pwned.config import DEFAULT_USER_AGENT, _clean_user_agent
 
 BASE_URL = "https://api.pwnedpasswords.com"
 
@@ -121,7 +121,7 @@ class PwnedPasswordsClient:
         else:
             self._client = httpx.Client(
                 base_url=BASE_URL,
-                headers={"User-Agent": user_agent},
+                headers={"User-Agent": _clean_user_agent(user_agent)},
                 timeout=timeout,
                 proxy=proxy,
             )
@@ -241,7 +241,7 @@ class AsyncPwnedPasswordsClient:
         else:
             self._client = httpx.AsyncClient(
                 base_url=BASE_URL,
-                headers={"User-Agent": user_agent},
+                headers={"User-Agent": _clean_user_agent(user_agent)},
                 timeout=timeout,
                 proxy=proxy,
             )

@@ -23,7 +23,7 @@ from pydantic import Field
 from pwned._parsers import _parse_range_response
 from pwned._publication import try_exclusive_rename
 from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError, _describe_request_error
-from pwned.config import DEFAULT_USER_AGENT
+from pwned.config import DEFAULT_USER_AGENT, _clean_user_agent
 from pwned.models import NonNegativeInt, _HIBPBase
 from pwned.offline import _CONVERSION_PREFIX, _detect_directory_mode, _is_range_file
 from pwned.offline_index import _PREFIX_FILE_RE, _read_directory_mode
@@ -611,6 +611,8 @@ async def download_offline_db(
         start_prefix=start_prefix,
         end_prefix=end_prefix,
     )
+    if client is None:
+        user_agent = _clean_user_agent(user_agent)
     with _directory_writer(output_path) if directory else contextlib.nullcontext() as locked_dir:
         return await _download_offline_db(
             output_path,

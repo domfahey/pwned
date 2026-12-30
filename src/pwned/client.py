@@ -11,7 +11,7 @@ import httpx
 from pydantic import TypeAdapter, ValidationError
 
 from pwned.cache import ResponseCache, _service_cache_key
-from pwned.config import DEFAULT_USER_AGENT, _clean_api_key
+from pwned.config import DEFAULT_USER_AGENT, _clean_api_key, _clean_user_agent
 from pwned.models import (
     Breach,
     BreachedAccountRangeResult,
@@ -150,7 +150,7 @@ def _compute_retry_delay(resp: httpx.Response, *, jitter: float = 0.0) -> float:
 
 
 def _build_headers(api_key: str | None, user_agent: str) -> dict[str, str]:
-    headers: dict[str, str] = {"User-Agent": user_agent}
+    headers: dict[str, str] = {"User-Agent": _clean_user_agent(user_agent)}
     if api_key:
         headers["hibp-api-key"] = api_key
     return headers
