@@ -773,6 +773,76 @@ def test_github_issue_notify_config_hides_token_in_validation_errors() -> None:
     assert gh_cred not in repr(exc_info.value)
 
 
+def test_email_notify_config_repr_hides_username() -> None:
+    user_cred = "SMTPUSERSECRET99"
+    cfg = EmailNotifyConfig(
+        host="smtp.example.com",
+        from_addr="a@example.com",
+        to_addrs=["b@example.com"],
+        username=user_cred,
+        password="pw",
+    )
+    assert user_cred not in repr(cfg)
+    assert user_cred not in str(cfg)
+
+
+def test_github_issue_notify_config_repr_hides_api_base_url() -> None:
+    url_cred = "URLSECRET99"
+    cfg = GitHubIssueNotifyConfig(
+        repo="o/r", token="ghp_tok", api_base_url=f"https://user:{url_cred}@ghe.example.com"
+    )
+    assert url_cred not in repr(cfg)
+    assert url_cred not in str(cfg)
+
+
+@pytest.mark.parametrize("dedup_title", [True, False])
+def test_github_issue_errors_do_not_expose_url_userinfo(dedup_title: bool) -> None:
+    url_cred = "URLSECRET99"
+    cfg = GitHubIssueNotifyConfig(
+        repo="o/r",
+        token="ghp_tok",
+        api_base_url=f"https://user:{url_cred}@ghe.example.com/api/v3",
+        dedup_title=dedup_title,
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(401)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(HIBPError, match="401") as exc_info,
+    ):
+        send_github_issue_notification(cfg, {"breaches": [{"Name": "Adobe"}]}, client=client)
+
+    assert url_cred not in str(exc_info.value)
+    assert url_cred not in str(exc_info.value.__cause__)
+    # The URL credentials are still sent, as Basic auth.
+    assert requests[0].headers["authorization"] == httpx.BasicAuth("user", url_cred)._auth_header
+    assert requests[0].url.host == "ghe.example.com"
+    assert requests[0].url.path == "/api/v3/repos/o/r/issues"
+
+
+def test_github_issue_comment_keeps_url_userinfo_auth() -> None:
+    cfg = GitHubIssueNotifyConfig(
+        repo="o/r", token="ghp_tok", api_base_url="https://user:p%40ss@ghe.example.com"
+    )
+    expected = httpx.BasicAuth("user", "p@ss")._auth_header
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"title": "pwned Exposure Alert", "number": 7}])
+        return httpx.Response(201, json={"html_url": "https://ghe.example.com/c/1"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        send_github_issue_notification(cfg, {"breaches": [{"Name": "Adobe"}]}, client=client)
+
+    assert [r.headers["authorization"] for r in requests] == [expected, expected]
+
+
 def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: Any) -> None:
     cfg = GitHubIssueNotifyConfig(repo="acme/sec-alerts", token="ghp_token_123")
     data = {"breaches": [{"Name": "Adobe"}]}

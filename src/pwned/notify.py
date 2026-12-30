@@ -276,7 +276,7 @@ class EmailNotifyConfig(_HIBPBase):
     port: int = Field(default=587, ge=1, le=65535)
     from_addr: str
     to_addrs: list[str]
-    username: str | None = None
+    username: str | None = Field(default=None, repr=False)
     password: str | None = Field(default=None, repr=False)
     use_tls: bool = True
     use_ssl: bool = False
@@ -372,7 +372,7 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     repo: str
     token: str = Field(repr=False)
     labels: list[str] = Field(default_factory=lambda: ["security", "pwned"])
-    api_base_url: str = DEFAULT_GITHUB_API_URL
+    api_base_url: str = Field(default=DEFAULT_GITHUB_API_URL, repr=False)
     dedup_title: bool = True
 
     @field_validator("repo")
@@ -410,6 +410,14 @@ def send_github_issue_notification(
     if not has_exposures(data):
         return None
 
+    # HTTPX errors print the request URL, password included, so URL credentials are passed
+    # separately. As before, they are sent as Basic auth, which replaces the token header.
+    auth: Any = httpx.USE_CLIENT_DEFAULT
+    parsed_base = httpx.URL(base_url)
+    if parsed_base.userinfo:
+        auth = httpx.BasicAuth(parsed_base.username, parsed_base.password)
+        base_url = str(parsed_base.copy_with(userinfo=b"")).rstrip("/")
+
     body = format_output(data, fmt="markdown")
     headers = {
         "Authorization": f"Bearer {config.token}",
@@ -435,7 +443,7 @@ def send_github_issue_notification(
                         params["labels"] = ",".join(config.labels)
                     if page > 1:
                         params["page"] = str(page)
-                    list_resp = c.get(issues_url, params=params, headers=headers)
+                    list_resp = c.get(issues_url, params=params, headers=headers, auth=auth)
                     list_resp.raise_for_status()
                     existing = decode_response(list_resp)
                     if not isinstance(existing, list):
@@ -453,6 +461,7 @@ def send_github_issue_notification(
                                 f"{issues_url}/{number}/comments",
                                 json={"body": body},
                                 headers=headers,
+                                auth=auth,
                             )
                             comment_resp.raise_for_status()
                             comment_data = decode_response(comment_resp)
@@ -479,6 +488,7 @@ def send_github_issue_notification(
                 issues_url,
                 json={"title": title, "body": body, "labels": list(config.labels)},
                 headers=headers,
+                auth=auth,
             )
             create_resp.raise_for_status()
             issue_data = decode_response(create_resp)
