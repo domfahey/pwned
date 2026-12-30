@@ -2290,6 +2290,178 @@ email = "alice@example.com"
         load_monitor_config(missing_gh)
 
 
+def test_monitor_notify_config_repr_hides_webhook_url() -> None:
+    webhook_cred = "WEBHOOKSECRET99"
+    notify = MonitorNotifyConfig(webhook_url=f"https://hooks.slack.com/services/{webhook_cred}")
+    assert webhook_cred not in repr(notify)
+    assert webhook_cred not in str(notify)
+
+    config = MonitorConfig(notify=notify, accounts=[MonitorAccountTarget(email="a@example.com")])
+    assert webhook_cred not in repr(config)
+    assert webhook_cred not in str(config)
+    assert config.notify.webhook_url == f"https://hooks.slack.com/services/{webhook_cred}"
+
+
+def test_monitor_notify_config_validation_error_hides_input() -> None:
+    """Guards ``hide_input_in_errors`` on ``MonitorNotifyConfig`` validated on its own."""
+    webhook_cred = "WEBHOOKSECRET99"
+    pd_cred = "PDSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        MonitorNotifyConfig.model_validate(
+            {
+                "webhook_url": f"https://hooks.slack.com/services/{webhook_cred}",
+                "pagerduty_routing_key": pd_cred,
+                "format": f"not-a-format-{webhook_cred}",
+                "pagerduty_severity": pd_cred,
+            }
+        )
+    assert exc_info.value.error_count() == 2
+    for rendered in (str(exc_info.value), repr(exc_info.value)):
+        assert webhook_cred not in rendered
+        assert pd_cred not in rendered
+
+
+def test_monitor_config_validation_error_hides_input() -> None:
+    """Guards ``hide_input_in_errors`` on ``MonitorConfig`` validated on its own."""
+    webhook_cred = "WEBHOOKSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        MonitorConfig.model_validate(
+            {
+                "notify": f"https://hooks.example.test/{webhook_cred}",
+                "accounts": [{"email": "alice@example.com"}],
+            }
+        )
+    assert webhook_cred not in str(exc_info.value)
+    assert webhook_cred not in repr(exc_info.value)
+
+
+def test_load_monitor_config_hides_secrets_in_validation_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``load_monitor_config`` rebuilds the error text without input values.
+
+    This guards the loader's own stripping, not ``hide_input_in_errors`` on the models.
+    """
+    smtp_cred = "SMTPSECRET99"
+    gh_cred = "GHSECRET99"
+    webhook_cred = "WEBHOOKSECRET99"
+    monkeypatch.setenv("SMTP_PASS", smtp_cred)
+    monkeypatch.setenv("GH_TOKEN", gh_cred)
+
+    smtp_toml = tmp_path / "smtp_secret.toml"
+    smtp_toml.write_text(
+        """
+[notify.email]
+host = "smtp.example.com"
+from_addr = "a@b.com"
+to_addrs = ["c@d.com"]
+password = "${SMTP_PASS}"
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid monitor config") as smtp_exc:
+        load_monitor_config(smtp_toml)
+    assert smtp_cred not in str(smtp_exc.value)
+    assert smtp_cred not in repr(smtp_exc.value)
+
+    gh_toml = tmp_path / "gh_secret.toml"
+    gh_toml.write_text(
+        """
+[notify.github_issue]
+token = "${GH_TOKEN}"
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid monitor config") as gh_exc:
+        load_monitor_config(gh_toml)
+    assert gh_cred not in str(gh_exc.value)
+    assert gh_cred not in repr(gh_exc.value)
+
+    webhook_url = f"https://hooks.example.test/{webhook_cred}"
+    webhook_toml = tmp_path / "webhook_secret.toml"
+    webhook_toml.write_text(
+        f"""
+[notify]
+webhook_url = "{webhook_url}"
+
+[notify.email]
+host = "smtp.example.com"
+from_addr = "a@b.com"
+to_addrs = ["c@d.com"]
+password = "${{SMTP_PASS}}"
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid monitor config") as webhook_toml_exc:
+        load_monitor_config(webhook_toml)
+    assert webhook_cred not in str(webhook_toml_exc.value)
+    assert smtp_cred not in str(webhook_toml_exc.value)
+
+
+def test_load_monitor_config_smtp_cleartext_auth(
+    tmp_path: Path,
+) -> None:
+    rejected = tmp_path / "cleartext_auth.toml"
+    rejected.write_text(
+        """
+[notify.email]
+host = "localhost"
+port = 25
+from_addr = "alerts@example.com"
+to_addrs = ["sec@example.com"]
+username = "alerts"
+password = "smtp-password"
+use_tls = false
+use_ssl = false
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"SMTP authentication requires use_tls or use_ssl unless "
+            r"allow_insecure_auth is True\."
+        ),
+    ):
+        load_monitor_config(rejected)
+
+    opted_in = tmp_path / "cleartext_auth_opt_in.toml"
+    opted_in.write_text(
+        """
+[notify.email]
+host = "localhost"
+port = 25
+from_addr = "alerts@example.com"
+to_addrs = ["sec@example.com"]
+username = "alerts"
+password = "smtp-password"
+use_tls = false
+use_ssl = false
+allow_insecure_auth = true
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+        encoding="utf-8",
+    )
+    cfg = load_monitor_config(opted_in)
+    assert cfg.notify.email is not None
+    assert cfg.notify.email.allow_insecure_auth is True
+    assert cfg.notify.email.username == "alerts"
+
+
 class _MonitorFakeSMTP:
     def __init__(self, host: str, port: int, timeout: float = 30.0) -> None:
         self.host = host

@@ -19,7 +19,7 @@ from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
 import httpx
-from pydantic import Field, ValidationError, field_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from pwned.baseline import (
     BaselineError,
@@ -139,7 +139,9 @@ class MonitorDomainTarget(_HIBPBase):
 class MonitorNotifyConfig(_HIBPBase):
     """Notification configuration for monitor alerts."""
 
-    webhook_url: str | None = None
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    webhook_url: str | None = Field(default=None, repr=False)
     format: WebhookFormat = "auto"
     pagerduty_routing_key: str | None = Field(default=None, repr=False)
     pagerduty_severity: PagerDutySeverity = "error"
@@ -149,6 +151,8 @@ class MonitorNotifyConfig(_HIBPBase):
 
 class MonitorConfig(_HIBPBase):
     """Declarative monitoring configuration loaded from pwned.toml."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     baseline_dir: Path | None = None
     db_path: Path | None = None

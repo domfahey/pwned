@@ -410,6 +410,92 @@ def test_email_notify_config_validation_and_redaction() -> None:
         )
 
 
+def test_email_notify_config_hides_secrets_in_validation_errors() -> None:
+    smtp_cred = "SMTPSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        EmailNotifyConfig(
+            host="smtp.example.com",
+            from_addr="a@b.com",
+            to_addrs=["c@d.com"],
+            password=smtp_cred,
+        )
+    assert smtp_cred not in str(exc_info.value)
+    assert smtp_cred not in repr(exc_info.value)
+
+
+def test_email_notify_config_refuses_cleartext_smtp_auth() -> None:
+    smtp_cred = "smtp-cred-value"
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"SMTP authentication requires use_tls or use_ssl unless "
+            r"allow_insecure_auth is True\."
+        ),
+    ):
+        EmailNotifyConfig(
+            host="localhost",
+            port=25,
+            from_addr="alerts@example.com",
+            to_addrs=["sec@example.com"],
+            username="alerts",
+            password=smtp_cred,
+            use_tls=False,
+            use_ssl=False,
+        )
+
+    opted_in = EmailNotifyConfig(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password=smtp_cred,
+        use_tls=False,
+        use_ssl=False,
+        allow_insecure_auth=True,
+    )
+    assert opted_in.username == "alerts"
+    assert opted_in.password == smtp_cred
+    assert opted_in.use_tls is False
+    assert opted_in.use_ssl is False
+    assert opted_in.allow_insecure_auth is True
+
+    unauthenticated = EmailNotifyConfig(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        use_tls=False,
+        use_ssl=False,
+    )
+    assert unauthenticated.username is None
+    assert unauthenticated.password is None
+    assert unauthenticated.allow_insecure_auth is False
+
+    starttls = EmailNotifyConfig(
+        host="smtp.example.com",
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password=smtp_cred,
+        use_tls=True,
+        use_ssl=False,
+    )
+    assert starttls.use_tls is True
+
+    implicit_ssl = EmailNotifyConfig(
+        host="smtp.example.com",
+        port=465,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password=smtp_cred,
+        use_tls=False,
+        use_ssl=True,
+    )
+    assert implicit_ssl.use_ssl is True
+
+
 class _FakeSMTP:
     def __init__(
         self,
@@ -448,6 +534,82 @@ class _FakeSMTP:
         if self.fail_with is not None:
             raise self.fail_with
         self.sent_messages.append(msg)
+
+
+def _cleartext_auth_config_via_model_copy() -> EmailNotifyConfig:
+    validated = EmailNotifyConfig(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password="CLEARTEXTSECRET99",
+    )
+    return validated.model_copy(update={"use_tls": False})
+
+
+def _cleartext_auth_config_via_model_construct() -> EmailNotifyConfig:
+    return EmailNotifyConfig.model_construct(
+        host="localhost",
+        port=25,
+        from_addr="alerts@example.com",
+        to_addrs=["sec@example.com"],
+        username="alerts",
+        password="CLEARTEXTSECRET99",
+        use_tls=False,
+        use_ssl=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "make_config",
+    [_cleartext_auth_config_via_model_copy, _cleartext_auth_config_via_model_construct],
+)
+def test_send_email_refuses_cleartext_login_when_validation_was_skipped(
+    monkeypatch: pytest.MonkeyPatch, make_config: Any
+) -> None:
+    created: list[_FakeSMTP] = []
+
+    def fake_smtp(host: str, port: int, timeout: float = 30.0) -> _FakeSMTP:
+        inst = _FakeSMTP(host, port, timeout=timeout)
+        created.append(inst)
+        return inst
+
+    monkeypatch.setattr(smtplib, "SMTP", fake_smtp)
+    config = make_config()
+    assert config.use_tls is False
+    assert config.use_ssl is False
+    assert config.allow_insecure_auth is False
+
+    with pytest.raises(HIBPError, match="requires use_tls or use_ssl") as exc_info:
+        send_email_notification(config, {"new_exposures": 1})
+
+    assert "CLEARTEXTSECRET99" not in str(exc_info.value)
+    assert "CLEARTEXTSECRET99" not in repr(exc_info.value)
+    assert [conn.login_calls for conn in created] == [[] for _ in created]
+    assert [conn.sent_messages for conn in created] == [[] for _ in created]
+
+
+def test_send_email_allows_cleartext_login_when_opted_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_FakeSMTP] = []
+
+    def fake_smtp(host: str, port: int, timeout: float = 30.0) -> _FakeSMTP:
+        inst = _FakeSMTP(host, port, timeout=timeout)
+        created.append(inst)
+        return inst
+
+    monkeypatch.setattr(smtplib, "SMTP", fake_smtp)
+    config = _cleartext_auth_config_via_model_copy().model_copy(
+        update={"allow_insecure_auth": True}
+    )
+
+    assert send_email_notification(config, {"new_exposures": 1}) is True
+    assert len(created) == 1
+    assert created[0].starttls_calls == []
+    assert created[0].login_calls == [("alerts", "CLEARTEXTSECRET99")]
+    assert len(created[0].sent_messages) == 1
 
 
 def test_partial_email_refusal_is_a_delivery_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -601,6 +763,84 @@ def test_github_issue_notify_config_validation_and_redaction() -> None:
 def test_github_repo_rejects_url_syntax(repo: str) -> None:
     with pytest.raises(ValidationError, match="GitHub repo"):
         GitHubIssueNotifyConfig(repo=repo, token="ghp_tok")
+
+
+def test_github_issue_notify_config_hides_token_in_validation_errors() -> None:
+    gh_cred = "GHSECRET99"
+    with pytest.raises(ValidationError) as exc_info:
+        GitHubIssueNotifyConfig.model_validate({"token": gh_cred})
+    assert gh_cred not in str(exc_info.value)
+    assert gh_cred not in repr(exc_info.value)
+
+
+def test_email_notify_config_repr_hides_username() -> None:
+    user_cred = "SMTPUSERSECRET99"
+    cfg = EmailNotifyConfig(
+        host="smtp.example.com",
+        from_addr="a@example.com",
+        to_addrs=["b@example.com"],
+        username=user_cred,
+        password="pw",
+    )
+    assert user_cred not in repr(cfg)
+    assert user_cred not in str(cfg)
+
+
+def test_github_issue_notify_config_repr_hides_api_base_url() -> None:
+    url_cred = "URLSECRET99"
+    cfg = GitHubIssueNotifyConfig(
+        repo="o/r", token="ghp_tok", api_base_url=f"https://user:{url_cred}@ghe.example.com"
+    )
+    assert url_cred not in repr(cfg)
+    assert url_cred not in str(cfg)
+
+
+@pytest.mark.parametrize("dedup_title", [True, False])
+def test_github_issue_errors_do_not_expose_url_userinfo(dedup_title: bool) -> None:
+    url_cred = "URLSECRET99"
+    cfg = GitHubIssueNotifyConfig(
+        repo="o/r",
+        token="ghp_tok",
+        api_base_url=f"https://user:{url_cred}@ghe.example.com/api/v3",
+        dedup_title=dedup_title,
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(401)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(HIBPError, match="401") as exc_info,
+    ):
+        send_github_issue_notification(cfg, {"breaches": [{"Name": "Adobe"}]}, client=client)
+
+    assert url_cred not in str(exc_info.value)
+    assert url_cred not in str(exc_info.value.__cause__)
+    # The URL credentials are still sent, as Basic auth.
+    assert requests[0].headers["authorization"] == httpx.BasicAuth("user", url_cred)._auth_header
+    assert requests[0].url.host == "ghe.example.com"
+    assert requests[0].url.path == "/api/v3/repos/o/r/issues"
+
+
+def test_github_issue_comment_keeps_url_userinfo_auth() -> None:
+    cfg = GitHubIssueNotifyConfig(
+        repo="o/r", token="ghp_tok", api_base_url="https://user:p%40ss@ghe.example.com"
+    )
+    expected = httpx.BasicAuth("user", "p@ss")._auth_header
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"title": "pwned Exposure Alert", "number": 7}])
+        return httpx.Response(201, json={"html_url": "https://ghe.example.com/c/1"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        send_github_issue_notification(cfg, {"breaches": [{"Name": "Adobe"}]}, client=client)
+
+    assert [r.headers["authorization"] for r in requests] == [expected, expected]
 
 
 def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: Any) -> None:

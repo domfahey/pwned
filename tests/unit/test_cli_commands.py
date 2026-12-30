@@ -3556,6 +3556,74 @@ class TestMonitorCommand:
         assert "notify.email" in res.output
         assert "username and password must be provided together" in res.output
 
+    def test_monitor_invalid_config_output_omits_notify_secrets(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cli_runner: CliRunner,
+    ) -> None:
+        """The CLI error for an invalid config omits the SMTP password, token and webhook URL.
+
+        ``load_monitor_config`` rebuilds the message without input values, and that is what
+        this guards. ``hide_input_in_errors`` on the models is tested in ``test_notify.py``
+        and ``test_monitor.py``.
+        """
+        smtp_cred = "SMTPSECRET99"
+        gh_cred = "GHSECRET99"
+        webhook_cred = "WEBHOOKSECRET99"
+        monkeypatch.setenv("SMTP_PASS", smtp_cred)
+        monkeypatch.setenv("GH_TOKEN", gh_cred)
+        app = _make_cli()
+
+        smtp_cfg = isolated_env / "smtp_secret.toml"
+        smtp_cfg.write_text(
+            """
+[notify.email]
+host = "smtp.example.com"
+from_addr = "a@b.com"
+to_addrs = ["c@d.com"]
+password = "${SMTP_PASS}"
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+            encoding="utf-8",
+        )
+        smtp_result = cli_runner.invoke(app, ["monitor", "--config", str(smtp_cfg)])
+        assert smtp_result.exit_code == 7
+        assert smtp_cred not in smtp_result.output
+
+        gh_cfg = isolated_env / "gh_secret.toml"
+        gh_cfg.write_text(
+            """
+[notify.github_issue]
+token = "${GH_TOKEN}"
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+            encoding="utf-8",
+        )
+        gh_result = cli_runner.invoke(app, ["monitor", "--config", str(gh_cfg)])
+        assert gh_result.exit_code == 7
+        assert gh_cred not in gh_result.output
+
+        webhook_cfg = isolated_env / "webhook_secret.toml"
+        webhook_cfg.write_text(
+            f"""
+[notify]
+webhook_url = "https://hooks.example.test/{webhook_cred}"
+format = "not-a-format"
+
+[[accounts]]
+email = "alice@example.com"
+""".strip(),
+            encoding="utf-8",
+        )
+        webhook_result = cli_runner.invoke(app, ["monitor", "--config", str(webhook_cfg)])
+        assert webhook_result.exit_code == 7
+        assert webhook_cred not in webhook_result.output
+
     def test_monitor_save_baselines_webhook_override_and_invalid_webhook(
         self, isolated_env: Path, httpx_mock: HTTPXMock, cli_runner: CliRunner
     ) -> None:

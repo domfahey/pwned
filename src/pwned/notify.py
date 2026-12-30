@@ -264,17 +264,25 @@ def send_webhook_notification(
     return True
 
 
+_CLEARTEXT_AUTH_ERROR = (
+    "SMTP authentication requires use_tls or use_ssl unless allow_insecure_auth is True."
+)
+
+
 class EmailNotifyConfig(_HIBPBase):
     """SMTP email notification configuration."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     host: str
     port: int = Field(default=587, ge=1, le=65535)
     from_addr: str
     to_addrs: list[str]
-    username: str | None = None
+    username: str | None = Field(default=None, repr=False)
     password: str | None = Field(default=None, repr=False)
     use_tls: bool = True
     use_ssl: bool = False
+    allow_insecure_auth: bool = False
 
     @field_validator("host", "from_addr")
     @classmethod
@@ -298,7 +306,18 @@ class EmailNotifyConfig(_HIBPBase):
             raise ValueError("use_tls and use_ssl cannot both be True.")
         if bool(self.username) != bool(self.password):
             raise ValueError("Both username and password must be provided together for SMTP auth.")
+        if self._is_cleartext_auth_refused():
+            raise ValueError(_CLEARTEXT_AUTH_ERROR)
         return self
+
+    def _is_cleartext_auth_refused(self) -> bool:
+        return bool(
+            self.username
+            and self.password
+            and not self.use_tls
+            and not self.use_ssl
+            and not self.allow_insecure_auth
+        )
 
 
 def send_email_notification(
@@ -310,6 +329,11 @@ def send_email_notification(
 ) -> bool:
     if not has_exposures(data):
         return False
+
+    # The model validator is skipped by model_copy(update=...) and model_construct(), so the
+    # rule is checked again here, before any connection is opened.
+    if config._is_cleartext_auth_refused():
+        raise HIBPError(f"Email notification refused: {_CLEARTEXT_AUTH_ERROR}")
 
     msg = EmailMessage()
     msg["Subject"] = title
@@ -351,7 +375,7 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     repo: str
     token: str = Field(repr=False)
     labels: list[str] = Field(default_factory=lambda: ["security", "pwned"])
-    api_base_url: str = DEFAULT_GITHUB_API_URL
+    api_base_url: str = Field(default=DEFAULT_GITHUB_API_URL, repr=False)
     dedup_title: bool = True
 
     @field_validator("repo")
@@ -386,6 +410,14 @@ def send_github_issue_notification(
     if not has_exposures(data):
         return None
 
+    # HTTPX errors print the request URL, password included, so URL credentials are passed
+    # separately. As before, they are sent as Basic auth, which replaces the token header.
+    auth: Any = httpx.USE_CLIENT_DEFAULT
+    parsed_base = httpx.URL(base_url)
+    if parsed_base.userinfo:
+        auth = httpx.BasicAuth(parsed_base.username, parsed_base.password)
+        base_url = str(parsed_base.copy_with(userinfo=b"")).rstrip("/")
+
     body = format_output(data, fmt="markdown")
     headers = {
         "Authorization": f"Bearer {config.token}",
@@ -411,7 +443,7 @@ def send_github_issue_notification(
                         params["labels"] = ",".join(config.labels)
                     if page > 1:
                         params["page"] = str(page)
-                    list_resp = c.get(issues_url, params=params, headers=headers)
+                    list_resp = c.get(issues_url, params=params, headers=headers, auth=auth)
                     list_resp.raise_for_status()
                     existing = decode_response(list_resp)
                     # Creating an issue on a malformed search result could duplicate one.
@@ -433,6 +465,7 @@ def send_github_issue_notification(
                                 f"{issues_url}/{number}/comments",
                                 json={"body": body},
                                 headers=headers,
+                                auth=auth,
                             )
                             comment_resp.raise_for_status()
                             comment_data = decode_response(comment_resp)
@@ -457,6 +490,7 @@ def send_github_issue_notification(
                 issues_url,
                 json={"title": title, "body": body, "labels": list(config.labels)},
                 headers=headers,
+                auth=auth,
             )
             create_resp.raise_for_status()
             issue_data = decode_response(create_resp)
