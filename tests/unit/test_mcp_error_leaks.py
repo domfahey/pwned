@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from pwned.mcp_server import MCPServer
+from pwned.passwords import _hash_password
 
 MARKER = "ZQLEAK7319"
 # A fragment of the marker counts as a leak too, and so does the undecodable byte.
@@ -228,7 +229,7 @@ def test_successful_audit_never_returns_a_password_or_hash(tmp_path: Path, sourc
 
     assert not is_error, text
     assert json.loads(text)["total_entries"] == 2
-    secrets = [password, hashlib.sha1(password.encode()).hexdigest(), nt_hash, "a" * 32]
+    secrets = [password, _hash_password(password, ntlm=False), nt_hash, "a" * 32]
     assert not [secret for secret in secrets if secret.lower() in text.lower()]
 
 
