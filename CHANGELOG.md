@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.0 tarball.
 
+### Fixed
+- `--outfile` with `--force` can no longer replace a file that the same command reads, such as a `--baseline` file, batch input, vault export, offline dump or monitor config. It also refuses range files in a dump directory, entries in a password store and baselines in the monitor's `baseline_dir`. The command exits with code 2 before doing any work. Other files in those directories can still be replaced.
+
 ## [0.7.0] - 2026-12-30
 
 ### Upgrade notes

@@ -31,6 +31,7 @@ from pwned.cache import ResponseCache
 from pwned.cli_commands import _maybe_notify, register_extra_commands
 from pwned.cli_helpers import (
     CheckFailures,
+    CommandPath,
     ExitCode,
     FileOrStoreError,
     check_output_path,
@@ -455,7 +456,7 @@ def _run_account_single(
 @click.option(
     "--file",
     "input_file",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Read accounts (one per line) from a file.",
 )
@@ -473,14 +474,14 @@ def _run_account_single(
 )
 @click.option(
     "--baseline",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Compare results against a saved JSON baseline file.",
 )
 @click.option(
     "--save-baseline",
     "save_baseline_path",
-    type=click.Path(dir_okay=False, path_type=Path),
+    type=CommandPath(dir_okay=False, path_type=Path),
     default=None,
     help="Save results to a JSON baseline file.",
 )
@@ -614,14 +615,14 @@ def account(
 @click.argument("domain")
 @click.option(
     "--baseline",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Compare results against a saved JSON baseline file.",
 )
 @click.option(
     "--save-baseline",
     "save_baseline_path",
-    type=click.Path(dir_okay=False, path_type=Path),
+    type=CommandPath(dir_okay=False, path_type=Path),
     default=None,
     help="Save results to a JSON baseline file.",
 )
@@ -1007,7 +1008,7 @@ def _check_batch_passwords(
 @click.option(
     "--file",
     "input_file",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Check passwords (one per line) from a file.",
 )
@@ -1037,7 +1038,7 @@ def _check_batch_passwords(
 )
 @click.option(
     "--offline-db",
-    type=click.Path(exists=True, dir_okay=True, path_type=Path),
+    type=CommandPath(exists=True, dir_okay=True, path_type=Path),
     default=None,
     help=(
         "Query a local sorted HIBP dump file or per-prefix range directory "

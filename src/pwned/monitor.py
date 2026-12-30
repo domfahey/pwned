@@ -326,6 +326,12 @@ def _baseline_digest(identifier: str) -> str:
     return hashlib.sha256(identifier.lower().encode("utf-8")).hexdigest()[:16]
 
 
+# Every file name that _baseline_path and the account baselines can produce.
+_BASELINE_FILE_RE = re.compile(
+    r"(?:account|domain)_[0-9a-f]{16}(?:_(?:[0-9a-f]{16}|pastes|stealer_logs))?\.json"
+)
+
+
 def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], identifier: str) -> Path:
     digest = _baseline_digest(identifier)
     return baseline_dir / f"{kind}_{digest}.json"
