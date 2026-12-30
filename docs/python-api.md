@@ -2,6 +2,10 @@
 
 `pwned` ships a strictly typed (PEP 561 `py.typed`) synchronous and asynchronous Python API built on `httpx` and Pydantic v2. All public types and helpers are re-exported from the top-level `pwned` package.
 
+## Response Cache (`ResponseCache`)
+
+`ResponseCache` keeps each response in one file for `ttl_seconds` (default 3600). Storing a response also sweeps the directory, on the instance's first store and then at most once an hour, deleting expired or unreadable entries and temporary files older than an hour. Other files, symlinks and subdirectories are left alone. The sweep runs in the calling thread (for the async clients, on the event loop), so that one call takes longer when the cache is large.
+
 ## Synchronous HIBP Client (`HIBPClient`)
 
 ```python
