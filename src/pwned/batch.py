@@ -150,6 +150,36 @@ def _resolve_rpm(
     return detected if detected > 0 else None
 
 
+def _pacer(rpm: int | None, sleep: Callable[[float], None]) -> Callable[[], None]:
+    """Return a function to call before each request; all but the first wait to keep to *rpm*."""
+    delay = 60 / rpm if rpm is not None else 0.0
+    started = False
+
+    def pace() -> None:
+        nonlocal started
+        if started and delay > 0.0:
+            sleep(delay)
+        started = True
+
+    return pace
+
+
+def _async_pacer(
+    rpm: int | None, sleep: Callable[[float], Awaitable[None]]
+) -> Callable[[], Awaitable[None]]:
+    """Async form of `_pacer`; it paces correctly only if requests are made one at a time."""
+    delay = 60 / rpm if rpm is not None else 0.0
+    started = False
+
+    async def pace() -> None:
+        nonlocal started
+        if started and delay > 0.0:
+            await sleep(delay)
+        started = True
+
+    return pace
+
+
 def batch_check_accounts(
     accounts: Sequence[str],
     client: HIBPClient,
@@ -165,11 +195,10 @@ def batch_check_accounts(
     """Check a sequence of accounts for breaches with optional RPM pacing."""
     total = len(accounts)
     effective_rpm = _resolve_rpm(client, rpm, auto_rpm=auto_rpm, total=total)
-    delay = 60 / effective_rpm if effective_rpm is not None else 0.0
+    pace = _pacer(effective_rpm, sleep)
     results: list[AccountBatchItem] = []
     for idx, account in enumerate(accounts, start=1):
-        if idx > 1 and delay > 0.0:
-            sleep(delay)
+        pace()
         item = _check_single_account(
             account,
             client,
@@ -238,11 +267,10 @@ async def async_batch_check_accounts(
     """Check a sequence of accounts asynchronously with optional RPM pacing."""
     total = len(accounts)
     effective_rpm = await _async_resolve_rpm(client, rpm, auto_rpm=auto_rpm, total=total)
-    delay = 60 / effective_rpm if effective_rpm is not None else 0.0
+    pace = _async_pacer(effective_rpm, sleep)
     results: list[AccountBatchItem] = []
     for idx, account in enumerate(accounts, start=1):
-        if idx > 1 and delay > 0.0:
-            await sleep(delay)
+        await pace()
         item = await _async_check_single_account(
             account,
             client,

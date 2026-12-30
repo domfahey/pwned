@@ -160,7 +160,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 
 ### Reliability & Performance
 - [ ] **Shared retry policy for Pwned Passwords** — `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` never retry, and the downloader has its own retry loop. Share one retry and error-mapping helper; land it with the `base_url` option under Planned.
-- [ ] **Rate-limit audit email lookups** — `audit --check-breaches` sends account lookups without RPM pacing, and one persistent 429 aborts the whole audit. Reuse the `batch` pacing and record per-email errors.
+- [x] **Rate-limit audit email lookups** — account and stealer-log lookups follow the subscription's requests-per-minute limit. A failed lookup is counted in `failed_accounts` and the audit continues, then exits 5 or 6.
 - [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
 - [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.
 - [ ] **Non-blocking download writes** — `offline download` writes shards and rewrites the ETag index synchronously on the event loop, stalling all workers.

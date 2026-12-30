@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, get_args
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -59,7 +59,7 @@ from pwned.audit import (
 )
 from pwned.cli import cli
 from pwned.client import BadRequestError, ForbiddenError, HIBPClient, HIBPError, NotFoundError
-from pwned.models import Breach
+from pwned.models import Breach, Subscription
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient, _hash_password
 
 
@@ -3340,6 +3340,9 @@ class TestBreachCorrelation:
                 self.stealer_calls: list[str] = []
                 self.catalog_calls = 0
 
+            def get_subscription_status(self) -> Subscription:
+                raise HIBPError("unknown limit")
+
             def get_breaches(self) -> list[Breach]:
                 self.catalog_calls += 1
                 return list(catalog)
@@ -3368,6 +3371,9 @@ class TestBreachCorrelation:
                 self.breach_calls: list[tuple[str, bool]] = []
                 self.stealer_calls: list[str] = []
                 self.catalog_calls = 0
+
+            async def get_subscription_status(self) -> Subscription:
+                raise HIBPError("unknown limit")
 
             async def get_breaches(self) -> list[Breach]:
                 self.catalog_calls += 1
@@ -3482,6 +3488,7 @@ class TestBreachCorrelation:
         # MagicMock(spec=HIBPClient) has no api_key or _client -> treated as authenticated
         sync_hibp = MagicMock(spec=HIBPClient)
         sync_hibp.get_breaches.side_effect = HIBPError("catalog down")
+        sync_hibp.get_subscription_status.side_effect = HIBPError("unknown limit")
         sync_hibp.get_account_breaches.return_value = []
 
         summary = audit_entries(
@@ -3515,6 +3522,9 @@ class TestBreachCorrelation:
                 return 0
 
         class _FailingAsyncHIBP:
+            async def get_subscription_status(self) -> Subscription:
+                raise HIBPError("unknown limit")
+
             async def get_breaches(self) -> list[Breach]:
                 raise HIBPError("catalog down")
 
@@ -3711,6 +3721,7 @@ def test_rejected_lookup_redacts_only_whole_addresses(rejected: str, accepted: s
         return [Breach(Name="Demo")]
 
     hibp = MagicMock(spec=HIBPClient)
+    hibp.get_subscription_status.side_effect = HIBPError("unknown limit")
     hibp.get_account_breaches.side_effect = lookup
     passwords = MagicMock(spec=PwnedPasswordsClient)
     passwords.check_password.return_value = 7
@@ -3762,6 +3773,7 @@ def test_rejected_address_inside_a_longer_username_is_redacted(username: str) ->
         return []
 
     hibp = MagicMock(spec=HIBPClient)
+    hibp.get_subscription_status.side_effect = HIBPError("unknown limit")
     hibp.get_account_breaches.side_effect = lookup
     passwords = MagicMock(spec=PwnedPasswordsClient)
     passwords.check_password.return_value = 7
@@ -3802,6 +3814,9 @@ def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: se
     class _SyncHIBP:
         api_key = "test-key"
 
+        def get_subscription_status(self) -> Subscription:
+            raise HIBPError("unknown limit")
+
         def get_account_breaches(self, email: str, *, truncate: bool = True) -> list[Breach]:
             return lookup(email)
 
@@ -3810,6 +3825,9 @@ def test_rejected_account_lookups_are_reported_not_treated_as_clean(rejected: se
 
     class _AsyncHIBP:
         api_key = "test-key"
+
+        async def get_subscription_status(self) -> Subscription:
+            raise HIBPError("unknown limit")
 
         async def get_account_breaches(self, email: str, *, truncate: bool = True) -> list[Breach]:
             return lookup(email)
@@ -3913,6 +3931,7 @@ def test_failed_vault_lookup_drains_siblings(correlation: bool) -> None:
         client = MagicMock()
         client.check_password = lookup
         client.get_account_breaches = lookup
+        client.get_subscription_status = AsyncMock(side_effect=HIBPError("unknown limit"))
         entries = [
             AuditEntry(name=s, username=f"{s}@example.com", password=s) for s in ("first", "second")
         ]
@@ -3942,6 +3961,7 @@ def test_large_vault_limits_tasks_in_both_lookup_phases() -> None:
         client = MagicMock()
         client.check_password = lookup
         client.get_account_breaches = lookup
+        client.get_subscription_status = AsyncMock(side_effect=HIBPError("unknown limit"))
         entries = [
             AuditEntry(name=str(i), username=f"{i}@example.com", password=str(i))
             for i in range(100)

@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess  # noqa: S404
+import time
 import zipfile
 import zlib
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
@@ -35,7 +36,15 @@ from pwned._parsers import (
     parse_pwdump_records,
 )
 from pwned.async_client import AsyncHIBPClient
-from pwned.client import BadRequestError, HIBPClient, HIBPError, NotFoundError
+from pwned.batch import _async_pacer, _async_resolve_rpm, _pacer, _resolve_rpm
+from pwned.client import (
+    BadRequestError,
+    ForbiddenError,
+    HIBPClient,
+    HIBPError,
+    NotFoundError,
+    UnauthorizedError,
+)
 from pwned.models import Breach, NonNegativeInt, PasswordChecker, _HIBPBase
 from pwned.passwords import AsyncPwnedPasswordsClient, _hash_password
 from pwned.strength import compute_vault_risk_score, evaluate_password_strength
@@ -150,6 +159,7 @@ class AuditSummary(_HIBPBase):
     breach_correlated_entries: NonNegativeInt = 0
     catalog_warning: str | None = None
     rejected_accounts: NonNegativeInt = 0
+    failed_accounts: NonNegativeInt = 0
 
 
 def extract_domain(raw_url: str) -> str | None:
@@ -1154,6 +1164,7 @@ class _BreachCorrelation(NamedTuple):
     correlated_entries: int
     warning: str | None
     rejected_emails: AbstractSet[str]
+    failed_accounts: int
 
 
 class _OptionalSummaryFields(TypedDict, total=False):
@@ -1167,6 +1178,7 @@ class _OptionalSummaryFields(TypedDict, total=False):
     breach_findings: list[BreachCorrelationFinding]
     breach_correlated_entries: int
     catalog_warning: str
+    failed_accounts: int
 
 
 _MISSING = object()
@@ -1224,6 +1236,7 @@ def _collect_breach_findings(
     account_breaches_by_email: Mapping[str, list[str]],
     stealer_logs_by_email: Mapping[str, list[str]],
     rejected_emails: AbstractSet[str],
+    failed_emails: AbstractSet[str],
 ) -> _BreachCorrelation:
     catalog_index = _index_breach_catalog(catalog or [])
     max_length = max(map(len, catalog_index), default=0)
@@ -1292,9 +1305,32 @@ def _collect_breach_findings(
             f"HIBP rejected lookups (HTTP 400) for {len(rejected_emails)} vault account(s). "
             "Account correlations are incomplete."
         )
+    if failed_emails:
+        warnings.append(
+            f"HIBP lookups failed for {len(failed_emails)} vault account(s). "
+            "Account correlations are incomplete."
+        )
     return _BreachCorrelation(
-        findings, len(correlated_indices), " ".join(warnings) or None, rejected_emails
+        findings,
+        len(correlated_indices),
+        " ".join(warnings) or None,
+        rejected_emails,
+        len(failed_emails),
     )
+
+
+def _record_failed_lookup(
+    email: str,
+    error: HIBPError,
+    failed_emails: set[str],
+    on_error: Callable[[HIBPError], None] | None,
+) -> None:
+    # A bad key or plan fails every lookup, so there is nothing to continue with.
+    if isinstance(error, (UnauthorizedError, ForbiddenError)):
+        raise error
+    failed_emails.add(email)
+    if on_error is not None:
+        on_error(error)
 
 
 def _correlate_breaches_sync(
@@ -1303,6 +1339,7 @@ def _correlate_breaches_sync(
     breach_catalog: Sequence[Breach] | None,
     hibp_client: HIBPClient | None,
     include_stealer_logs: bool,
+    on_error: Callable[[HIBPError], None] | None,
 ) -> _BreachCorrelation:
     catalog: Sequence[Breach] | None
     if breach_catalog is not None:
@@ -1319,6 +1356,7 @@ def _correlate_breaches_sync(
     stealer_logs_by_email: dict[str, list[str]] = {}
     # One rejected username must not abort the audit, but it was not checked either.
     rejected_emails: set[str] = set()
+    failed_emails: set[str] = set()
     if hibp_client is not None and _client_has_api_key(hibp_client):
         unique_emails = list(
             dict.fromkeys(
@@ -1327,7 +1365,13 @@ def _correlate_breaches_sync(
                 if (email := _normalize_email(entry.username)) is not None
             )
         )
+        requests_per_email = 2 if include_stealer_logs else 1
+        rpm = _resolve_rpm(
+            hibp_client, None, auto_rpm=True, total=len(unique_emails) * requests_per_email
+        )
+        pace = _pacer(rpm, time.sleep)
         for email in unique_emails:
+            pace()
             try:
                 breaches = hibp_client.get_account_breaches(email, truncate=True)
             except NotFoundError:
@@ -1335,15 +1379,22 @@ def _correlate_breaches_sync(
             except BadRequestError:
                 rejected_emails.add(email)
                 breaches = []
+            except HIBPError as exc:
+                _record_failed_lookup(email, exc, failed_emails, on_error)
+                breaches = []
             if breaches:
                 account_breaches_by_email[email] = sorted({b.name for b in breaches})
             if include_stealer_logs:
+                pace()
                 try:
                     stealer_domains = hibp_client.get_stealer_logs_by_email(email)
                 except NotFoundError:
                     stealer_domains = []
                 except BadRequestError:
                     rejected_emails.add(email)
+                    stealer_domains = []
+                except HIBPError as exc:
+                    _record_failed_lookup(email, exc, failed_emails, on_error)
                     stealer_domains = []
                 if stealer_domains:
                     stealer_logs_by_email[email] = sorted(set(stealer_domains))
@@ -1354,6 +1405,7 @@ def _correlate_breaches_sync(
         account_breaches_by_email=account_breaches_by_email,
         stealer_logs_by_email=stealer_logs_by_email,
         rejected_emails=rejected_emails,
+        failed_emails=failed_emails,
     )
 
 
@@ -1385,6 +1437,7 @@ async def _correlate_breaches_async(
     hibp_client: AsyncHIBPClient | None,
     include_stealer_logs: bool,
     concurrency: int,
+    on_error: Callable[[HIBPError], None] | None,
 ) -> _BreachCorrelation:
     catalog: Sequence[Breach] | None
     if breach_catalog is not None:
@@ -1401,6 +1454,7 @@ async def _correlate_breaches_async(
     stealer_logs_by_email: dict[str, list[str]] = {}
     # One rejected username must not abort the audit, but it was not checked either.
     rejected_emails: set[str] = set()
+    failed_emails: set[str] = set()
     if hibp_client is not None and _client_has_api_key(hibp_client):
         unique_emails = list(
             dict.fromkeys(
@@ -1410,8 +1464,14 @@ async def _correlate_breaches_async(
             )
         )
         active_client = hibp_client
+        requests_per_email = 2 if include_stealer_logs else 1
+        rpm = await _async_resolve_rpm(
+            active_client, None, auto_rpm=True, total=len(unique_emails) * requests_per_email
+        )
+        pace = _async_pacer(rpm, asyncio.sleep)
 
         async def _fetch_email(email: str) -> tuple[str, list[str], list[str]]:
+            await pace()
             try:
                 breaches = await active_client.get_account_breaches(email, truncate=True)
             except NotFoundError:
@@ -1419,8 +1479,12 @@ async def _correlate_breaches_async(
             except BadRequestError:
                 rejected_emails.add(email)
                 breaches = []
+            except HIBPError as exc:
+                _record_failed_lookup(email, exc, failed_emails, on_error)
+                breaches = []
             stealer_domains: list[str] = []
             if include_stealer_logs:
+                await pace()
                 try:
                     stealer_domains = await active_client.get_stealer_logs_by_email(email)
                 except NotFoundError:
@@ -1428,13 +1492,19 @@ async def _correlate_breaches_async(
                 except BadRequestError:
                     rejected_emails.add(email)
                     stealer_domains = []
+                except HIBPError as exc:
+                    _record_failed_lookup(email, exc, failed_emails, on_error)
+                    stealer_domains = []
             return (
                 email,
                 sorted({b.name for b in breaches}),
                 sorted(set(stealer_domains)),
             )
 
-        email_results = await _audit_map(_fetch_email, unique_emails, concurrency)
+        # Pacing is between consecutive requests, so a paced run cannot overlap them.
+        email_results = await _audit_map(
+            _fetch_email, unique_emails, concurrency if rpm is None else 1
+        )
         for email, breach_names, stealer_domains in email_results:
             if breach_names:
                 account_breaches_by_email[email] = breach_names
@@ -1447,6 +1517,7 @@ async def _correlate_breaches_async(
         account_breaches_by_email=account_breaches_by_email,
         stealer_logs_by_email=stealer_logs_by_email,
         rejected_emails=rejected_emails,
+        failed_emails=failed_emails,
     )
 
 
@@ -1717,6 +1788,8 @@ def _build_audit_summary(
             extra["catalog_warning"] = breach_correlation.warning
         extra["breach_findings"] = breach_correlation.findings
         extra["breach_correlated_entries"] = breach_correlation.correlated_entries
+        if breach_correlation.failed_accounts:
+            extra["failed_accounts"] = breach_correlation.failed_accounts
 
     summary = AuditSummary(
         total_entries=len(entries),
@@ -1767,6 +1840,7 @@ def audit_entries(
     breach_catalog: Sequence[Breach] | None = None,
     hibp_client: HIBPClient | None = None,
     include_stealer_logs: bool = False,
+    on_lookup_error: Callable[[HIBPError], None] | None = None,
 ) -> AuditSummary:
     """Check unique entry passwords against Pwned Passwords via k-anonymity."""
     _validate_audit_options(threshold, min_strength_score)
@@ -1794,6 +1868,7 @@ def audit_entries(
             breach_catalog=breach_catalog,
             hibp_client=hibp_client,
             include_stealer_logs=include_stealer_logs,
+            on_error=on_lookup_error,
         )
         if check_breaches
         else None
@@ -1830,6 +1905,7 @@ async def async_audit_entries(
     breach_catalog: Sequence[Breach] | None = None,
     hibp_client: AsyncHIBPClient | None = None,
     include_stealer_logs: bool = False,
+    on_lookup_error: Callable[[HIBPError], None] | None = None,
 ) -> AuditSummary:
     """Concurrently check unique entry passwords against Pwned Passwords."""
     _validate_audit_options(threshold, min_strength_score)
@@ -1860,6 +1936,7 @@ async def async_audit_entries(
             hibp_client=hibp_client,
             include_stealer_logs=include_stealer_logs,
             concurrency=concurrency,
+            on_error=on_lookup_error,
         )
         if check_breaches
         else None

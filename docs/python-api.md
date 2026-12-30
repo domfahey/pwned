@@ -153,7 +153,11 @@ with (
         hibp_client=hibp_client,
     )
     print(summary.compromised_entries, summary.breach_correlated_entries)
+    if summary.failed_accounts:
+        print(f"Incomplete: {summary.failed_accounts} account lookup(s) failed")
 ```
+
+With `check_breaches=True` and an API key, `audit_entries` and `async_audit_entries` space the account and stealer-log lookups to the subscription's requests-per-minute limit, one at a time (`concurrency` then applies only to password checks), so a large vault takes a while. If the limit cannot be read, they are not spaced. A lookup that fails (`HTTP 429` after retries, a network or server error) does not raise: the address is counted in `AuditSummary.failed_accounts`, `catalog_warning` says the correlation is incomplete, and the optional `on_lookup_error` callback receives each `HIBPError`. `UnauthorizedError` and `ForbiddenError` are still raised.
 
 ## Framework Password Validators (Pydantic / FastAPI / Django)
 

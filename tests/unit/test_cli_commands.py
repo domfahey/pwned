@@ -2480,6 +2480,7 @@ class TestAuditCommand:
             url=f"{BASE}/breaches",
             json=[{"Name": "Adobe", "Title": "Adobe", "Domain": "adobe.com"}],
         )
+        httpx_mock.add_response(url=f"{BASE}/subscription/status", status_code=404)
         httpx_mock.add_response(
             url=f"{BASE}/breachedaccount/alice%40example.com",
             json=[{"Name": "LinkedIn"}],
@@ -2560,6 +2561,7 @@ class TestAuditCommand:
             url=f"{BASE}/breaches",
             json=[{"Name": "Adobe", "Title": "Adobe", "Domain": "adobe.com"}],
         )
+        httpx_mock.add_response(url=f"{BASE}/subscription/status", status_code=404)
         httpx_mock.add_response(
             url=f"{BASE}/breachedaccount/alice%40example.com",
             json=[{"Name": "LinkedIn"}],
