@@ -10,11 +10,11 @@ import pytest
 
 from pwned.baseline import (
     BaselineError,
-    apply_baseline,
     baseline_file_errors,
     diff_account_batch,
     diff_breaches,
     diff_domain_breaches,
+    diff_from_baseline,
     diff_search_result,
     load_baseline,
     save_baseline,
@@ -302,14 +302,12 @@ def test_diff_domain_breaches_invalid_alias_value_raises_baseline_error(value: A
     assert str(excinfo.value) == "Baseline breaches for each alias must be a JSON array."
 
 
-def test_apply_baseline_names_the_file_with_the_wrong_shape(tmp_path: Path) -> None:
+def test_diff_from_baseline_names_the_file_with_the_wrong_shape(tmp_path: Path) -> None:
     previous = tmp_path / "previous.json"
     save_baseline(previous, {"Name": "Adobe"})
-    destination = tmp_path / "current.json"
 
     with pytest.raises(BaselineError, match=re.escape(f"Invalid baseline {previous}: Baseline")):
-        apply_baseline([Breach(Name="Adobe")], previous, destination, diff_breaches)
-    assert not destination.exists()
+        diff_from_baseline([Breach(Name="Adobe")], previous, diff_breaches)
 
 
 def test_baseline_file_errors_does_not_repeat_a_path_already_named(tmp_path: Path) -> None:
@@ -334,20 +332,20 @@ def test_decoder_limits_preserve_baseline(tmp_path: Path, raw: str) -> None:
     path = tmp_path / "saved.json"
     path.write_text(raw)
     with pytest.raises(BaselineError, match="saved.json"):
-        apply_baseline({"alice": ["A"]}, path, path, diff_domain_breaches)
+        diff_from_baseline({"alice": ["A"]}, path, diff_domain_breaches)
     assert path.read_text() == raw
 
 
-def test_in_place_domain_diff_saves_full_snapshot(tmp_path: Path) -> None:
+def test_domain_diff_returns_only_new_breaches(tmp_path: Path) -> None:
     path = tmp_path / "履歴.json"
     save_baseline(path, {"空": ["A"], "gone": ["B"]})
     current = {"空": ["C", "A"], "zoë": ["A", "B"]}
-    assert apply_baseline(current, path, path, diff_domain_breaches) == {
+    assert diff_from_baseline(current, path, diff_domain_breaches) == {
         "空": ["C"],
         "zoë": ["A", "B"],
     }
-    assert load_baseline(path) == current
-    assert apply_baseline(current, path, path, diff_domain_breaches) == {}
+    save_baseline(path, current)
+    assert diff_from_baseline(current, path, diff_domain_breaches) == {}
 
 
 def test_relative_baseline_name_matching_field_still_identifies_file(
@@ -357,7 +355,7 @@ def test_relative_baseline_name_matching_field_still_identifies_file(
     path = Path("breaches")
     save_baseline(path, {})
     with pytest.raises(BaselineError, match="Invalid baseline breaches:"):
-        apply_baseline([Breach(Name="Demo")], path, path, diff_breaches)
+        diff_from_baseline([Breach(Name="Demo")], path, diff_breaches)
     assert load_baseline(path) == {}
 
 

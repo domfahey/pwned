@@ -11,10 +11,10 @@ import click
 
 from pwned import __version__
 from pwned.baseline import (
-    apply_baseline,
     diff_account_batch,
     diff_breaches,
     diff_domain_breaches,
+    diff_from_baseline,
 )
 from pwned.batch import (
     AccountBatchItem,
@@ -41,6 +41,7 @@ from pwned.cli_helpers import (
     read_stdin_line,
     render_output,
     require_api_key,
+    save_new_baseline,
     webhook_url_option,
 )
 from pwned.cli_helpers import (
@@ -412,8 +413,8 @@ def _run_account_single(
     )
     if needs_details and not no_truncate:
         data = [Breach(Name=breach.name) for breach in data]
-    data = apply_baseline(data, baseline, save_baseline_path, diff_breaches)
-    check_output_path(ctx, save_baseline_path)
+    current = data
+    data = diff_from_baseline(current, baseline, diff_breaches)
 
     _render_search_result(
         ctx,
@@ -428,6 +429,7 @@ def _run_account_single(
         data,
         title=f"pwned Account Alert: {account}",
     )
+    save_new_baseline(ctx, save_baseline_path, current)
     if fail_if_pwned and data:
         sys.exit(int(ExitCode.FINDINGS))
 
@@ -593,8 +595,8 @@ def account(
             on_progress=_account_progress if _is_stderr_tty() else None,
             on_error=failures,
         )
-    results = apply_baseline(results, baseline, save_baseline_path, diff_account_batch)
-    check_output_path(ctx, save_baseline_path)
+    current = results
+    results = diff_from_baseline(current, baseline, diff_account_batch)
     if stats:
         elapsed = time.monotonic() - start
         click.echo(
@@ -608,6 +610,7 @@ def account(
         results,
         title="pwned Batch Account Alert",
     )
+    save_new_baseline(ctx, save_baseline_path, current)
     failures.finish(findings=fail_if_pwned and any(r.status == "pwned" for r in results))
 
 
@@ -665,8 +668,8 @@ def domain_cmd(
         except NotFoundError:
             data = {}
             was_not_found = True
-    data = apply_baseline(data, baseline, save_baseline_path, diff_domain_breaches)
-    check_output_path(ctx, save_baseline_path)
+    current = data
+    data = diff_from_baseline(current, baseline, diff_domain_breaches)
     _render_search_result(
         ctx,
         data,
@@ -680,6 +683,7 @@ def domain_cmd(
         data,
         title=f"pwned Domain Alert: {domain}",
     )
+    save_new_baseline(ctx, save_baseline_path, current)
     if fail_if_pwned and any(data.values()):
         sys.exit(int(ExitCode.FINDINGS))
 

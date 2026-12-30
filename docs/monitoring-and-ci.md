@@ -153,6 +153,8 @@ pwned domain example.com \
   --fail-if-pwned
 ```
 
+The new baseline is saved last. If the report or the webhook alert cannot be delivered, the old baseline stays in place and the next run reports the same exposures again.
+
 ## Webhook & Alert Destinations
 
 ### HTTPS Webhooks (`--notify-webhook` & `[notify]`)

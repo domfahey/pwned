@@ -17,7 +17,7 @@ import click
 from pydantic import ValidationError
 
 from pwned._publication import try_exclusive_rename
-from pwned.baseline import BaselineError
+from pwned.baseline import BaselineError, save_baseline
 from pwned.cache import ResponseCache
 from pwned.client import (
     BadRequestError,
@@ -239,6 +239,17 @@ def check_output_path(ctx: click.Context, target: Path | None) -> None:
         report.exists() and target.exists() and report.samefile(target)
     ):
         raise click.UsageError(f"--outfile conflicts with {target}.")
+
+
+def save_new_baseline(ctx: click.Context, path: Path | None, current: Any) -> None:
+    """Save --save-baseline. Call it after the report and any alert are delivered.
+
+    A saved exposure is never reported as new again, so saving first would lose the alert when
+    delivery fails.
+    """
+    if path is not None:
+        check_output_path(ctx, path)
+        save_baseline(path, current)
 
 
 def check_output_directory(
