@@ -3,6 +3,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
 from typing import Annotated, Any
 from unittest.mock import patch
 
@@ -376,6 +381,45 @@ def _model_password(model: BaseModel) -> SecretStr:
     return password
 
 
+def _run_documented_handler(errors: list[Any]) -> tuple[int, str]:
+    """Execute the FastAPI snippet in docs/python-api.md against stand-ins for FastAPI."""
+    docs = (Path(__file__).parents[2] / "docs" / "python-api.md").read_text(encoding="utf-8")
+    (snippet,) = [
+        block
+        for block in re.findall(r"^```python\n(.*?)^```$", docs, re.DOTALL | re.MULTILINE)
+        if "@app.exception_handler(RequestValidationError)" in block
+    ]
+    handlers: dict[type, Callable[..., Any]] = {}
+
+    class FastAPI:
+        def exception_handler(self, exc_class: type) -> Callable[..., Any]:
+            return lambda handler: handlers.setdefault(exc_class, handler)
+
+    class RequestValidationError(Exception):
+        def errors(self) -> list[Any]:
+            return errors
+
+    class JSONResponse:
+        def __init__(self, status_code: int, content: Any) -> None:
+            self.status_code = status_code
+            self.body = json.dumps(content)
+
+    stubs: dict[str, dict[str, Any]] = {
+        "fastapi": {"FastAPI": FastAPI, "Request": object},
+        "fastapi.exceptions": {"RequestValidationError": RequestValidationError},
+        "fastapi.responses": {"JSONResponse": JSONResponse},
+    }
+    modules = {name: ModuleType(name) for name in stubs}
+    for name, attributes in stubs.items():
+        for attribute, value in attributes.items():
+            setattr(modules[name], attribute, value)
+    with patch.dict(sys.modules, modules):
+        exec(compile(snippet, "docs/python-api.md", "exec"), {})  # noqa: S102
+    handler = handlers[RequestValidationError]
+    response = asyncio.run(handler(object(), RequestValidationError()))
+    return response.status_code, response.body
+
+
 class TestSafePassword:
     @pytest.mark.parametrize("bad_threshold", [0, -1])
     def test_check_validates_threshold_eagerly(self, bad_threshold: int) -> None:
@@ -510,16 +554,48 @@ class TestSafePassword:
         assert "position" not in text
 
     def test_documented_handler_hides_password_in_other_fields_errors(self) -> None:
-        # Pydantic records the whole input for a sibling field's error, so the documented
-        # FastAPI handler drops `input` and `ctx` from every error.
+        # Pydantic records the whole input for a sibling field's error. Run the FastAPI
+        # handler exactly as documented.
         plaintext = "clean-but-secret-password"
         exc = _rejection(StrictSignupRequest, {"password": plaintext})
         assert exc.errors()[0]["type"] == "missing"
-        detail = [
-            {key: value for key, value in error.items() if key not in ("input", "ctx")}
-            for error in exc.errors()
-        ]
-        assert plaintext not in json.dumps(_fastapi_jsonable({"detail": detail}))
+        assert plaintext in json.dumps(exc.errors())
+        status_code, body = _run_documented_handler(exc.errors())
+        assert status_code == 422
+        assert plaintext not in body
+        assert json.loads(body)["detail"][0]["type"] == "missing"
+
+    @pytest.mark.parametrize("fail_open", [False, True])
+    @pytest.mark.parametrize(
+        "error_factory",
+        [
+            lambda pw: ValueError(f"cannot parse {pw}"),
+            lambda pw: json.JSONDecodeError(f"cannot parse {pw}", pw, 0),
+            lambda pw: AssertionError(f"cannot parse {pw}"),
+            lambda pw: UnicodeEncodeError("latin-1", pw, 0, 1, f"cannot encode {pw}"),
+        ],
+        ids=["value", "json", "assertion", "unicode"],
+    )
+    def test_other_lookup_errors_are_not_breaches_and_are_not_copied(
+        self, error_factory: Callable[[str], Exception], fail_open: bool
+    ) -> None:
+        plaintext = "unique-unparsed-password"
+        checker = _FakeChecker(error=error_factory(plaintext))
+        model_cls = _signup_model(_safe_password(fail_open=fail_open, client=checker))
+        exc = _rejection(model_cls, {"password": plaintext})
+        assert exc.errors()[0]["type"] == "password_check_failed"
+        assert exc.errors()[0]["msg"] == "Password could not be checked."
+        _assert_password_hidden(exc, plaintext)
+
+    @pytest.mark.parametrize("user_agent", ["Café-app", "app\n1.0", " app", "app "])
+    def test_check_rejects_unsendable_user_agent_eagerly(self, user_agent: str) -> None:
+        with pytest.raises(ValueError, match="user_agent"):
+            SafePasswordCheck(user_agent=user_agent)
+
+    def test_user_agent_is_ignored_with_an_injected_client(self) -> None:
+        model_cls = _signup_model(_safe_password(user_agent="Café-app", client=_FakeChecker()))
+        model = model_cls.model_validate({"password": "clean"})
+        assert _model_password(model).get_secret_value() == "clean"
 
     def test_fail_open_accepts_password_when_lookup_fails(self) -> None:
         checker = _FakeChecker(error=HIBPError("network down"))

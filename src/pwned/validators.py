@@ -17,9 +17,13 @@ def _validate_threshold(threshold: int) -> None:
         raise ValueError("threshold must be at least 1")
 
 
+class _BreachedPasswordError(ValueError):
+    """A lookup found the password, as opposed to some other ``ValueError``."""
+
+
 def _check_breach_count(password: str, count: int, threshold: int) -> str:
     if count >= threshold:
-        raise ValueError(f"Password has appeared {count:,} times in data breaches.")
+        raise _BreachedPasswordError(f"Password has appeared {count:,} times in data breaches.")
     return password
 
 
@@ -82,7 +86,10 @@ def make_password_validator(
     client: PasswordChecker | None = None,
     user_agent: str = DEFAULT_USER_AGENT,
 ) -> Callable[[str], str]:
-    """Return a single-argument password validator callable for frameworks like Pydantic."""
+    """Return a single-argument password validator callable for frameworks like Pydantic.
+
+    Pydantic includes the submitted password in its errors; use ``SafePassword`` to avoid that.
+    """
     _validate_threshold(threshold)
 
     def _validator(password: str) -> str:
@@ -130,6 +137,10 @@ class SafePasswordCheck:
     Use as ``Annotated[SecretStr, SafePasswordCheck(threshold=2)]``. Set ``min_length`` and
     ``max_length`` here: a pydantic ``Field`` length constraint on the same field either echoes
     the password in its error or is ignored, depending on the pydantic version.
+
+    ``fail_open`` accepts the password only when the lookup raises ``HIBPError``. A
+    ``ValueError`` or ``AssertionError`` from the lookup other than a breach match rejects
+    it as ``password_check_failed``, without the exception's message.
     """
 
     __slots__ = (
@@ -160,6 +171,12 @@ class SafePasswordCheck:
             raise ValueError("min_length must not be negative")
         if max_length is not None and max_length < (min_length or 0):
             raise ValueError("max_length must not be negative or less than min_length")
+        # An unsendable header would otherwise fail every lookup, or pass them all under
+        # fail_open. An injected client brings its own headers.
+        if client is None and not (
+            user_agent.isascii() and user_agent.isprintable() and user_agent == user_agent.strip()
+        ):
+            raise ValueError("user_agent must be printable ASCII without surrounding spaces")
         self.min_length = min_length
         self.max_length = max_length
         self.threshold = threshold
@@ -189,6 +206,14 @@ class SafePasswordCheck:
                     f"Password must be at most {self.max_length} characters long.",
                 )
             try:
+                password.encode("utf-16-le" if self.ntlm else "utf-8")
+            except UnicodeError:
+                # The codec's own message names the offending character and its position.
+                return _HiddenRejectedPassword(
+                    "password_not_encodable",
+                    "Password contains characters that cannot be encoded.",
+                )
+            try:
                 validate_password_not_pwned(
                     password,
                     threshold=self.threshold,
@@ -198,14 +223,14 @@ class SafePasswordCheck:
                     client=self.client,
                     user_agent=self.user_agent,
                 )
-            except UnicodeError:
-                # The codec's own message names the offending character and its position.
-                return _HiddenRejectedPassword(
-                    "password_not_encodable",
-                    "Password contains characters that cannot be encoded.",
-                )
-            except ValueError as exc:
+            except _BreachedPasswordError as exc:
                 return _HiddenRejectedPassword("password_breached", str(exc))
+            except (ValueError, AssertionError):
+                # Pydantic would turn these into errors that carry the message and the
+                # input, and a client's message may contain the password.
+                return _HiddenRejectedPassword(
+                    "password_check_failed", "Password could not be checked."
+                )
             return password
 
         def finish(value: str) -> SecretStr:
@@ -252,8 +277,9 @@ SafePassword = Annotated[SecretStr, SafePasswordCheck()]
 
 Errors raised by this field's own checks (breach lookup, ``min_length``/``max_length``)
 record ``"**********"`` instead of the submitted password, including in ``errors()`` output.
-Pydantic still records the whole input, password included, for errors on other fields and in
-model validators, so strip ``input`` and ``ctx`` before returning errors to a client.
+Pydantic still records the input, password included, for type errors, errors on other fields
+or in model validators, and any validator or constraint you add to this field, so strip
+``input`` and ``ctx`` before returning errors to a client.
 The validated value is a ``SecretStr``. For other options use
 ``Annotated[SecretStr, SafePasswordCheck(...)]``.
 """

@@ -206,8 +206,9 @@ class SignupForm(BaseModel):
     password: SafePassword
 
 # password is a SecretStr; errors raised by this field's breach check omit the submitted value.
-# Errors on other fields still record the whole input: see the Python Library Guide.
-# SignupForm(username="a", password="...").password.get_secret_value()
+# Type errors, errors on other fields and any validator or constraint you add still record the
+# input: see the Python Library Guide for a FastAPI handler that removes it.
+# SignupForm.model_validate({"username": "a", "password": "..."}).password.get_secret_value()
 ```
 
 ## Monitoring, CI/CD & GitHub Action

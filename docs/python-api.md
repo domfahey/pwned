@@ -189,16 +189,20 @@ validate_password_not_pwned("my-candidate-password", threshold=1)
 # await async_validate_password_not_pwned("my-candidate-password", threshold=1)
 
 # Read the accepted password with get_secret_value()
-# SignupRequest(email="a@example.com", password="...").password.get_secret_value()
+# SignupRequest.model_validate({"email": "a@example.com", "password": "..."}).password.get_secret_value()
 ```
 
 What the redaction covers:
 
-- Only errors raised by this field's own checks: the breach lookup, `min_length`/`max_length`, and passwords that cannot be encoded. Their error types are `password_breached`, `password_too_short`, `password_too_long` and `password_not_encodable`, and their `input` is the string `"**********"`.
+- Only errors raised by this field's own checks: the breach lookup, `min_length`/`max_length`, and passwords that cannot be encoded. Their error types are `password_breached`, `password_check_failed`, `password_too_short`, `password_too_long` and `password_not_encodable`, and their `input` is the string `"**********"`.
+- Not errors from anything else you attach to the field. A failing `AfterValidator` or `@field_validator`, or a length limit from `StringConstraints` or `Field`, records the submitted password in `errors()[...]["input"]`.
+- Not type errors. A non-string value, such as `["hunter2"]` or `{"value": "hunter2"}`, is recorded as submitted.
 - Not errors on other fields or in model validators. Pydantic records the whole input for those, so a request with a valid password and a missing `email` has the password in `errors()` and in FastAPI's default 422 body. No field type can prevent this.
 - Set length limits with `SafePasswordCheck(min_length=..., max_length=...)`. Do not add `Field(min_length=...)` or `Field(max_length=...)` to the same field: depending on the pydantic version, its error includes the password or the constraint is ignored.
 
-To keep passwords out of every 422 body in FastAPI, replace the default handler with one that drops `input` and `ctx` from each error:
+`fail_open=True` accepts the password only when the lookup raises `HIBPError`. If an injected client raises `ValueError` or `AssertionError`, the field fails with `password_check_failed`, without the exception's message.
+
+To keep submitted input out of FastAPI's 422 bodies, covering all the cases above, replace the default handler with one that drops `input` and `ctx` from each error:
 
 ```python
 from fastapi import FastAPI, Request

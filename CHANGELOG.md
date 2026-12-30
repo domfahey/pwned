@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Added contributor `.pre-commit-config.yaml` (local `uv run` hooks for ruff and mypy) and `.editorconfig`. Enable the hooks with `uvx pre-commit install`.
-- Added `SafePassword` and `SafePasswordCheck` (used as `Annotated[SecretStr, SafePasswordCheck(...)]`, with optional `min_length`/`max_length`) so Pydantic/FastAPI password fields reject breached passwords without echoing the submitted value in errors raised by this field's breach check. Errors on other fields and in model validators still record the whole input; the Python Library Guide has a FastAPI handler that removes it.
+- Added `SafePassword` and `SafePasswordCheck` (used as `Annotated[SecretStr, SafePasswordCheck(...)]`, with optional `min_length`/`max_length`) so Pydantic/FastAPI password fields reject breached passwords without echoing the submitted value in errors raised by this field's breach check. Type errors, errors on other fields or in model validators, and validators or constraints you add to the field still record the input; the Python Library Guide has a FastAPI handler that removes it.
 
 ### Changed
 - Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. CI now tests the minimum versions, the optional extras and the Docker image build.
