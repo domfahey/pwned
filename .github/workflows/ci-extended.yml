@@ -80,3 +80,26 @@ jobs:
           persist-credentials: false
       - run: docker build --tag pwned:ci .
       - run: docker run --rm --network none pwned:ci --version
+
+  # Runs action.yml as a workflow would.
+  action:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          args: --version
+          output-file: default.txt
+      - uses: ./
+        with:
+          args: --version
+          version: v0.8.0
+          output-file: pinned.txt
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          grep -qxF "pwned, version ${version}" default.txt
+          grep -qxF "pwned, version 0.8.0" pinned.txt
