@@ -330,7 +330,7 @@ def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], ident
 def _load_account_snapshot(path: Path) -> dict[str, Any]:
     snapshot = load_baseline(path)
     if not isinstance(snapshot, dict):
-        raise BaselineError(f"Baseline search result in {path} must be a JSON object.")
+        raise BaselineError(f"Baseline search result in {path} must be a JSON object.", path=path)
     return snapshot
 
 
@@ -340,7 +340,7 @@ def _account_field(snapshot: dict[str, Any], field: str, path: Path) -> Any:
     if value is None and field == "stealer_logs":
         return []
     if not isinstance(value, list):
-        raise BaselineError(f"Baseline {field} in {path} must be a JSON array.")
+        raise BaselineError(f"Baseline {field} in {path} must be a JSON array.", path=path)
     return value
 
 
@@ -488,7 +488,7 @@ def _diff_account(
         if check_id and check_id != last_full_check:
             active = full.get("active_breaches")
             if not isinstance(active, list) or not all(isinstance(name, str) for name in active):
-                raise BaselineError(f"Invalid active breaches in {full_path}")
+                raise BaselineError(f"Invalid active breaches in {full_path}", path=full_path)
             known = _breach_names(previous.get("breaches", []))
             previous["breaches"] = [{"Name": name} for name in known.intersection(active)]
 
@@ -747,7 +747,9 @@ def _check_domain_target(
                 version = _baseline_version(path)
             loaded = load_baseline(path)
             if not isinstance(loaded, dict):
-                raise BaselineError(f"Baseline domain snapshot in {path} must be a JSON object.")
+                raise BaselineError(
+                    f"Baseline domain snapshot in {path} must be a JSON object.", path=path
+                )
             previous = loaded
 
     if (
