@@ -3,8 +3,8 @@ class Pwned < Formula
 
   desc "Command-line interface and Python client for Have I Been Pwned"
   homepage "https://github.com/domfahey/pwned"
-  url "https://github.com/domfahey/pwned/releases/download/v0.7.1/pwned-0.7.1.tar.gz"
-  sha256 "e8f98de9415fb386dce392ece8b4c088201198a74e9a8d9ca0fcf0d3b6ef523a"
+  url "https://github.com/domfahey/pwned/releases/download/v0.8.0/pwned-0.8.0.tar.gz"
+  sha256 "c88de6f80ac364af3a13ec5e8c84b00cc209a9ceeeee2d5ead79c1f1b9406f12"
   license "MIT"
 
   depends_on "python@3.12"
