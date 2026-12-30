@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
+### Upgrade notes
+- **Baselines:** `account`, `domain` and `search` now save `--save-baseline` after the report and the webhook alert, not before. If delivery fails, the next run reports the same exposures again. If the alert is delivered but the baseline cannot be saved, the same alert is sent again.
+- **`pwned serve`:** a connection is closed after 30 seconds without data, and connections beyond 128 at once are closed without a response. Clients should retry. The limits cannot be changed.
+- **Vault audits:** exports above the new limits are rejected with exit code 7. The Bitwarden limits are the maximums Bitwarden itself allows. A 1PUX archive may hold at most 256 MiB of `export.data` after decompression.
+
 ### Added
 - Commands with `--notify-webhook` can read the URL from the `PWNED_NOTIFY_WEBHOOK` environment variable, which keeps it out of process listings and shell history. The flag wins over the variable, and so does `notify.webhook_url` in the `monitor` config.
 
@@ -289,7 +296,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/domfahey/pwned/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/domfahey/pwned/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/domfahey/pwned/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/domfahey/pwned/compare/v0.6.0...v0.6.1
