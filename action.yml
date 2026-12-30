@@ -14,7 +14,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Git ref, tag, or branch of domfahey/pwned to run via uvx (defaults to the action ref or main)"
+    description: "Git tag, branch, or commit of domfahey/pwned to run instead of the version in uses:"
     required: false
     default: ""
   output-file:
@@ -39,7 +39,7 @@ runs:
       env:
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_API_KEY: ${{ inputs.api-key }}
-        INPUT_VERSION: ${{ inputs.version || github.action_ref || 'main' }}
+        INPUT_VERSION: ${{ inputs.version }}
         INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
         INPUT_PYTHON_VERSION: ${{ inputs.python-version }}
       run: |
@@ -48,25 +48,39 @@ runs:
         import shlex
         import subprocess
         import sys
+        import tempfile
 
         args_str = os.environ.get("INPUT_ARGS", "")
-        version = os.environ.get("INPUT_VERSION", "main")
+        version = os.environ.get("INPUT_VERSION", "").strip()
         output_file = os.environ.get("INPUT_OUTPUT_FILE", "").strip()
         api_key = os.environ.get("INPUT_API_KEY", "").strip()
         py_ver = os.environ.get("INPUT_PYTHON_VERSION", "3.12").strip()
 
         argv = shlex.split(args_str)
+        # GitHub has already downloaded this repository at the ref in "uses:".
+        source = os.environ["GITHUB_ACTION_PATH"]
+        temp = tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])
+        if version:
+            source = os.path.join(temp, "source")
+            url = "https://github.com/domfahey/pwned.git"
+            subprocess.run(["git", "clone", "--quiet", url, source], check=True)
+            subprocess.run(["git", "-C", source, "checkout", "--quiet", version], check=True)
         cmd = [
-            "uvx",
+            "uv",
+            "run",
+            "--project",
+            source,
+            "--frozen",
+            "--no-dev",
+            "--no-editable",
             "--python",
             py_ver,
-            "--from",
-            f"git+https://github.com/domfahey/pwned.git@{version}",
             "pwned",
             *argv,
         ]
 
         env = dict(os.environ)
+        env["UV_PROJECT_ENVIRONMENT"] = os.path.join(temp, "venv")
         if api_key:
             env["HIBP_API_KEY"] = api_key
 
