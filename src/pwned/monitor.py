@@ -762,6 +762,12 @@ def _check_domain_target(
             return MonitorDomainResult(domain=target.domain, status="clean"), 0, True, []
         prev_breaches = previous.get("breaches", {})
         prev_logs = previous.get("stealer_logs")
+        # These are saved again as they are, so check every alias before the request.
+        with baseline_file_errors(path):
+            diff_domain_breaches(
+                dict.fromkeys(prev_breaches, []) if isinstance(prev_breaches, dict) else {},
+                prev_breaches,
+            )
         try:
             stealer_logs = client.get_stealer_logs_by_email_domain(target.domain)
         except NotFoundError:
