@@ -162,6 +162,8 @@ List all tracked data classes (`--descriptions` queries `GET /dataClasses/descri
 #### `pwned cache clear`
 Remove all cached JSON files from the XDG cache directory (`~/.cache/pwned`).
 
+Expired entries are also removed automatically: a process that writes to the cache sweeps the directory on its first write, then at most once an hour. A sweep deletes only the cache's own files (expired or unreadable entries, and temporary files left over for more than an hour). Entries written with a longer TTL are kept until they expire.
+
 #### `pwned completion [bash|zsh|fish]`
 Print shell tab-completion script for eval/sourcing.
 
