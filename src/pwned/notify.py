@@ -334,6 +334,9 @@ def send_email_notification(
     # rule is checked again here, before any connection is opened.
     if config._is_cleartext_auth_refused():
         raise HIBPError(f"Email notification refused: {_CLEARTEXT_AUTH_ERROR}")
+    # smtplib encodes credentials as ASCII, and its UnicodeEncodeError contains them.
+    if not all((value or "").isascii() for value in (config.username, config.password)):
+        raise HIBPError("Email notification refused: SMTP username and password must be ASCII.")
 
     msg = EmailMessage()
     msg["Subject"] = title

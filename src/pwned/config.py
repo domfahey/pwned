@@ -33,7 +33,7 @@ class _KeyringModule(Protocol):
 
 
 class CredentialError(ValueError):
-    """A key or token cannot be used. The message never includes the value."""
+    """A key, token or User-Agent cannot be used. The message never includes the value."""
 
 
 def _clean_credential(value: str, label: str) -> str:
@@ -53,6 +53,14 @@ def _clean_api_key(api_key: str | None) -> str | None:
     if api_key is None or not api_key.strip():
         return None
     return _clean_credential(api_key, "API key")
+
+
+def _clean_user_agent(user_agent: str) -> str:
+    """Strip a User-Agent and reject characters that cannot be sent in a header."""
+    cleaned = user_agent.strip()
+    if not (cleaned.isascii() and cleaned.isprintable()):
+        raise CredentialError("User-Agent must be printable ASCII.")
+    return cleaned
 
 
 def _edit_api_key_binding(content: str, new_key: str | None) -> tuple[bool, str]:
