@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import json
 import zipfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+from pytest_httpx import HTTPXMock
 
 from pwned.mcp_server import MCPServer
 from pwned.passwords import _hash_password
@@ -257,3 +261,50 @@ def test_tool_description_says_check_breaches_sends_email_addresses() -> None:
 
     assert sentence in tool["description"]
     assert sentence in tool["inputSchema"]["properties"]["check_breaches"]["description"]
+
+
+@pytest.mark.parametrize("failure", ["status", "transport", "unexpected"])
+@pytest.mark.parametrize("target", ["pwnedpasswords", "breachedaccount", "subscription"])
+def test_online_audit_error_does_not_quote_secrets(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    httpx_mock: HTTPXMock,
+    target: str,
+    failure: str,
+) -> None:
+    password, api_key, email = f"{MARKER}-password", f"{MARKER}-key", f"{MARKER}@example.com"
+    digest = _hash_password(password, ntlm=False)
+    export = tmp_path / "export"
+    rows = f"Site,{email},{password}\n" + f"Site,b-{email},{password}2\n"
+    export.write_text("name,username,password\n" + rows, encoding="utf-8")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if target in str(request.url):
+            detail = f"{password} {digest} {api_key} {email}"
+            if failure == "status":
+                return httpx.Response(401, text=detail)
+            if failure == "transport":
+                raise httpx.LocalProtocolError(detail, request=request)
+            raise KeyError(detail)
+        if "pwnedpasswords" in str(request.url):
+            return httpx.Response(200, text="0" * 35 + ":0")
+        if "subscription" in str(request.url):
+            return httpx.Response(200, json={"Rpm": 0})
+        return httpx.Response(404)
+
+    httpx_mock.add_callback(respond, is_reusable=True)
+    # Transport errors on range requests are retried after a wait.
+    with patch("pwned.passwords._async_sleep", AsyncMock()):
+        is_error, text = _call(
+            MCPServer(api_key=api_key),
+            "audit_vault",
+            {"path": str(export), "source": "csv", "check_breaches": True},
+        )
+    gc.collect()
+
+    output = (text + capfd.readouterr().err + caplog.text).lower()
+    # A successful audit names the accounts it could not check, so only errors are swept for email.
+    secrets = [password, digest, api_key] + ([email] if is_error else [])
+    assert not [secret for secret in secrets if secret.lower() in output], output[:500]
+    assert "task exception" not in output

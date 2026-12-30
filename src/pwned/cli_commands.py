@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from pwned.async_client import AsyncHIBPClient
 from pwned.audit import (
+    DEFAULT_AUDIT_CONCURRENCY,
     AuditSummary,
     ExportSource,
     async_audit_entries,
@@ -564,7 +565,7 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
     "-p",
     "concurrency",
     type=click.IntRange(min=1),
-    default=10,
+    default=DEFAULT_AUDIT_CONCURRENCY,
     show_default=True,
     help="Maximum concurrent Pwned Passwords requests.",
 )

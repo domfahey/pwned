@@ -317,4 +317,5 @@ Or run zero-install via `uvx`:
 - A failed tool call returns a normal tool result with `isError: true`, and the stdio loop keeps answering later requests. A line that is not valid JSON or not valid UTF-8 gets a JSON-RPC parse error (`-32700`).
 - Tool error text names the file and the kind of failure. It can name entries and items, but does not quote file contents, passwords, or the values a validator rejected. Errors from an external store CLI (`pass`, `gopass`, `bw`, `rbw`, `op`) pass on that program's stderr.
 - An unexpected exception returns `Internal error in <tool>.` and writes the exception class and stack frames to `stderr`, without the exception message.
+- Without `--offline-db`, `audit_vault` checks up to 10 passwords at a time, as `pwned audit` does by default. If `MCPServer.handle_message` is called from a thread that is already running an asyncio event loop, it checks them one at a time.
 - Programmatic usage: import `MCPServer` and `serve_stdio` directly from `pwned`.

@@ -1,18 +1,29 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import math
 import sys
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
 
 from pydantic import TypeAdapter, ValidationError
 
-from pwned.audit import ExportSource, audit_entries, load_custom_wordlist, load_export
+from pwned.async_client import AsyncHIBPClient
+from pwned.audit import (
+    DEFAULT_AUDIT_CONCURRENCY,
+    AuditEntry,
+    AuditSummary,
+    ExportSource,
+    async_audit_entries,
+    audit_entries,
+    load_custom_wordlist,
+    load_export,
+)
 from pwned.baseline import (
     baseline_file_errors,
     diff_account_batch,
@@ -28,7 +39,7 @@ from pwned.config import DEFAULT_USER_AGENT
 from pwned.formatting import serialize
 from pwned.models import Breach, SearchResult
 from pwned.offline import OfflinePasswordsClient
-from pwned.passwords import PwnedPasswordsClient
+from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 JSONRPC_VERSION = "2.0"
@@ -318,6 +329,14 @@ def _tool_error_text(tool: str, exc: Exception) -> str:
     return f"Internal error in {tool}."
 
 
+def _in_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 class MCPServer:
     """Zero-dependency, privacy-first local JSON-RPC 2.0 MCP server for pwned."""
 
@@ -415,6 +434,19 @@ class MCPServer:
             source=cast(ExportSource, source),
             exclude_machines=exclude_machines,
         )
+        options: dict[str, Any] = {
+            "threshold": threshold,
+            "ntlm": use_ntlm,
+            "check_reuse": check_reuse,
+            "check_strength": check_strength,
+            "check_ad_hygiene": check_ad_hygiene,
+            "custom_wordlist": wordlist_terms,
+        }
+        # asyncio.run() cannot nest, so a caller that already runs an event loop gets the
+        # sequential path.
+        if self._offline_db is None and not _in_event_loop():
+            summary = asyncio.run(self._audit_online(entries, check_breaches, options))
+            return serialize(summary)
         with self._open_password_client(ntlm=use_ntlm) as client:
             if check_breaches:
                 with HIBPClient(
@@ -425,27 +457,40 @@ class MCPServer:
                     summary = audit_entries(
                         entries,
                         client,
-                        threshold=threshold,
-                        ntlm=use_ntlm,
-                        check_reuse=check_reuse,
-                        check_strength=check_strength,
-                        check_ad_hygiene=check_ad_hygiene,
-                        custom_wordlist=wordlist_terms,
                         check_breaches=True,
                         hibp_client=hibp_client,
+                        **options,
                     )
             else:
-                summary = audit_entries(
+                summary = audit_entries(entries, client, **options)
+        return serialize(summary)
+
+    async def _audit_online(
+        self,
+        entries: Sequence[AuditEntry],
+        check_breaches: bool,
+        options: dict[str, Any],
+    ) -> AuditSummary:
+        async with AsyncPwnedPasswordsClient(
+            user_agent=self._user_agent, cache=self._cache
+        ) as client:
+            if not check_breaches:
+                return await async_audit_entries(
+                    entries, client, concurrency=DEFAULT_AUDIT_CONCURRENCY, **options
+                )
+            async with AsyncHIBPClient(
+                api_key=self._api_key,
+                user_agent=self._user_agent,
+                cache=self._cache,
+            ) as hibp_client:
+                return await async_audit_entries(
                     entries,
                     client,
-                    threshold=threshold,
-                    ntlm=use_ntlm,
-                    check_reuse=check_reuse,
-                    check_strength=check_strength,
-                    check_ad_hygiene=check_ad_hygiene,
-                    custom_wordlist=wordlist_terms,
+                    concurrency=DEFAULT_AUDIT_CONCURRENCY,
+                    check_breaches=True,
+                    hibp_client=hibp_client,
+                    **options,
                 )
-        return serialize(summary)
 
     def _tool_diff_baseline(self, arguments: dict[str, Any]) -> Any:
         baseline_path = Path(_require_str(arguments, "baseline_path"))

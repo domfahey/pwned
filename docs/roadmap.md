@@ -164,7 +164,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
 - [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.
 - [ ] **Non-blocking download writes** — `offline download` writes shards and rewrites the ETag index synchronously on the event loop, stalling all workers.
-- [ ] **Concurrent MCP audits** — the MCP `audit_vault` tool checks passwords one request at a time; the CLI uses the async path.
+- [x] **Concurrent MCP audits** — online `audit_vault` calls check up to 10 passwords at a time, like `pwned audit`.
 - [x] **Cache eviction** — storing a response deletes expired entries and leftover temporary files, on the first store and then at most once an hour.
 - [ ] **Incremental async batch progress** — async password batches report progress only after every lookup finishes.
 
