@@ -220,6 +220,8 @@ pwned serve --offline-db /data/pwned-ntlm --ntlm --host 0.0.0.0 --port 8080
 pwned --cache serve --port 8080
 ```
 
+In proxy mode with `--cache`, expired entries are deleted about once an hour while new ranges are being stored, so the cache does not grow without limit. The request that triggers the cleanup waits for it; other requests carry on.
+
 | Option | Default | Description |
 |---|---|---|
 | `--host TEXT` | `127.0.0.1` | Bind address for the HTTP server |

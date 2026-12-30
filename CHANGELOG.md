@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.8.0 tarball.
 
 ### Fixed
+- The response cache now deletes expired entries, so a long-running `pwned serve` cache no longer grows without limit. It cleans up on a process's first cache write, then at most once an hour
+- The GitHub Action now installs exactly the version named in `uses:`, with the dependency versions in its `uv.lock`. Before, it resolved dependencies afresh on every run and could fall back to `main`
 - `audit --check-breaches` now spaces account and stealer-log lookups to your subscription's rate limit, and one failed lookup no longer discards the report. Failures are counted in `failed_accounts`, and the command then exits `5` (rate limited) or `6` (network or server error). Large vaults take longer. In the Python API these failures no longer raise: check `AuditSummary.failed_accounts` or pass `on_lookup_error`
 - Pwned Passwords lookups now retry connection errors and HTTP 429, 500, 502, 503 and 504 up to 2 more times, so a brief failure no longer fails a password check, batch item or audit. Timeouts are not retried. A lasting failure takes at least 1.5 seconds longer to report
 

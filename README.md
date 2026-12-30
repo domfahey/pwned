@@ -262,9 +262,11 @@ Commands like `password` and `audit` use the free *k*-anonymity API and do not r
 |---|---|---|---|
 | `args` | Yes | — | CLI arguments passed to `pwned` |
 | `api-key` | No | `""` | HIBP API key (injected via `HIBP_API_KEY` env var) |
-| `version` | No | Action ref (`main` fallback) | Git ref, tag, or branch of `domfahey/pwned` to execute |
+| `version` | No | The version in `uses:` | Git tag, branch, or commit of `domfahey/pwned` to run instead |
 | `output-file` | No | `""` | Optional file path to redirect stdout (e.g. `pwned.sarif`) |
 | `python-version` | No | `"3.12"` | Python version set up via `astral-sh/setup-uv` |
+
+The action runs the version named in `uses:`, with the dependency versions in that version's `uv.lock`. Pin a release tag or commit to run the same code every time.
 
 ### Pre-commit Hook
 
