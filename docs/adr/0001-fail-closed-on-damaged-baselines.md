@@ -39,5 +39,8 @@ Tests pin this down: `test_account_migration_reads_only_required_snapshots`,
 
 - No alert is lost to a damaged file.
 - One bad file stops every target in the run until someone deletes or repairs it. The error names
-  the file, for invalid JSON and for shape errors ("must be a JSON object") alike.
+  the file, for invalid JSON and for shape errors ("must be a JSON object") alike. An error whose
+  message names its file sets `BaselineError.path`. `baseline_file_errors` adds the name to any
+  error without one. It never searches the message, because a file name or alias can match any
+  part of it.
 - Reviewers may read this as a bug. Point them here.

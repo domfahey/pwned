@@ -21,10 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub issue notifications with `dedup_title` now fail on a malformed issue search response instead of opening a possibly duplicate issue.
 - Single-file offline downloads on Windows accept destination names of 250 to 255 characters.
 - Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
+- Baseline shape errors now name the file whatever it is called. The file name was left out when the message already contained the text ` in <name>`, for example a domain alias `x in a` checked against a baseline file named `a`. `BaselineError` has a new `path` attribute, set when the message names its file.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
 - Failed writes preserve other runs' saved baselines and roll back SQLite history. If restoration fails, the monitor retains backups and reports their location. Overlapping checks cannot overwrite newer findings for the same target.
 - Read-only history reports can calculate legacy changes without migrating the database. For runs with identical timestamps, reports use the recorded target types to narrow the candidates and warn about any remaining ambiguity.
 - Offline directory refreshes support long names, reject overlapping writers and validate lowercase range files before replacing them. Mode conversions preserve user extended attributes on macOS and Linux, retain recovery files if rollback encounters concurrent changes, and prevent false clean lookups during the switch. Reopen clients and restart `pwned serve` after conversion.
+- Monitor runs with `smart_precheck` and stealer logs now stop on a damaged `breaches` value in a domain baseline instead of saving it again.
 - Single-password SARIF respects `--threshold`, rate-limited password batches return exit code 5, and distinct encoded service paths and base URL queries use separate cache entries. Older cache entries refresh on first use.
 - Saving and clearing an API key now handles quoted dotenv assignments without changing unrelated settings.
 - Corrected `docs/python-api.md`: `send_webhook_notification` and `send_github_issue_notification` accept `client=` only, not `proxy=`.

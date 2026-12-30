@@ -75,13 +75,18 @@ Consequences:
   run saved no baselines. Delivery stays at-least-once. Preventing this would need a per-target
   claim held from preview to commit, with expiry so a crashed run cannot block a target. That is
   not worth it while delivery is already at-least-once.
-- The failing run has already called `on_report`, so the CLI has already printed its report
-  when it exits non-zero. A non-zero exit after printed output means the report was not saved.
-  `pwned monitor --help` says so.
+- A run that fails with "Monitor history changed during this run" and exit code 7
+  (`ExitCode.FILE_OR_STORE_ERROR`) saves nothing, because another run saved first. It fails
+  before the report if that run committed before the preview, and after it otherwise.
+- A printed report does not mean history was saved. A run that ends with an error such as exit
+  code 7 or a broken pipe, or is interrupted, may not have saved it. Exit code 7 can also follow
+  a successful save, if removing the staged baselines then fails.
+- Exit code 8 (`--fail-if-pwned`) and the exit codes for targets that could not be checked, such
+  as 3 for a rejected API key, are returned after history is saved.
 - The previewed history summary (total runs, active exposures, total resolved, remediation rate)
   can differ from the committed state if runs on other targets commit in between. The returned
   report keeps the previewed values. Per-target figures (new and resolved exposures for this run's
   targets) cannot drift.
-- A history-only run's check that baselines did not change now runs just before commit, instead of
-  before notifications, so the unchecked window shrinks from the whole notification phase to a few
-  statements.
+- A history-only run's check that baselines did not change still runs before notifications, around
+  the preview. It now also runs immediately before commit, inside the write transaction, so the
+  unchecked window shrinks from the whole notification phase to a few statements.
