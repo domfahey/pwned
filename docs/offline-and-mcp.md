@@ -240,6 +240,12 @@ pwned --cache serve --port 8080
 - **`GET /healthz`** — Returns `200 OK` JSON (`ServerHealth`): `{"status": "ok", "backend": "offline" | "proxy", "mode": "sha1" | "ntlm" | "auto", "uptime_seconds": ...}`.
 - **`GET /metrics`** — Returns `200 OK` (`text/plain; version=0.0.4; charset=utf-8`) in Prometheus text exposition format (`pwned_range_requests_total`, `pwned_range_padded_responses_total`, `pwned_range_errors_total`, `pwned_range_upstream_errors_total`, and `pwned_server_uptime_seconds`), or `404 Not Found` when `--no-metrics` is set.
 
+### Connection Limits
+
+- A connection that sends nothing for 30 seconds is closed, as is one whose response cannot be sent within 30 seconds.
+- At most 128 connections are handled at once. Further connections are closed immediately, without an HTTP response, so clients should retry.
+- These limits are fixed. They do not stop a client that sends one byte at a time: each byte restarts the idle timer, so such a client can keep its slot, and 128 of them can block everyone else. Before exposing the server to untrusted networks, put it behind a reverse proxy that limits request time and connections per client.
+
 ### Python Usage (`PwnedRangeServer` & `create_range_server`)
 
 ```python

@@ -1404,11 +1404,17 @@ def test_publication_lock_waits_for_a_concurrent_publisher(tmp_path: Path) -> No
 
     holder = os.open(tmp_path, os.O_RDONLY)
     fcntl.flock(holder, fcntl.LOCK_EX)
-    release = threading.Timer(0.2, os.close, (holder,))
+    released: list[bool] = []
+
+    def release_lock() -> None:
+        released.append(True)  # Before closing, because the waiter can run right after it.
+        os.close(holder)
+
+    release = threading.Timer(0.2, release_lock)
     release.start()
     try:
         with monitor_module._lock_baseline_directory(tmp_path):
-            assert not release.is_alive()
+            assert released
     finally:
         release.join()
 

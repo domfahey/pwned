@@ -113,7 +113,7 @@ Manage local offline Pwned Passwords dumps and binary indexes. See [Offline Look
 - `pwned offline build-bloom SOURCE OUTPUT [--mode sha1|ntlm] [-n/--ntlm] [--fpr 0.01] [--expected-items N] [-o/--overwrite]` — Build an mmap-able `PWNL` Bloom filter (~1.2 bytes per hash at the default 1% FPR) with zero false negatives (`1`/`0` presence lookups; no exact counts).
 
 #### `pwned serve`
-Run a self-hosted HIBP-compatible *k*-anonymity HTTP range server (`GET /range/<5-hex>`, `GET /healthz`, `GET /metrics`) backed by `--offline-db` (per-prefix range directory, compact binary index `PWNB`, or sorted text dump; Bloom filters `PWNL` are rejected because they cannot enumerate suffix lists) or an upstream caching proxy (combine with global `--cache`). See [Offline Lookups & Local MCP Server](offline-and-mcp.md).
+Run a self-hosted HIBP-compatible *k*-anonymity HTTP range server (`GET /range/<5-hex>`, `GET /healthz`, `GET /metrics`) backed by `--offline-db` (per-prefix range directory, compact binary index `PWNB`, or sorted text dump; Bloom filters `PWNL` are rejected because they cannot enumerate suffix lists) or an upstream caching proxy (combine with global `--cache`). Idle connections are closed after 30 seconds and at most 128 are handled at once. See [Offline Lookups & Local MCP Server](offline-and-mcp.md).
 
 | Option | Default | Description |
 |---|---|---|

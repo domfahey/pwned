@@ -154,7 +154,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
 - [x] **Webhook URL from the environment** — every command with `--notify-webhook` can read the URL from `PWNED_NOTIFY_WEBHOOK`.
 - [x] **Bound vault KDF parameters and archive sizes** — Bitwarden KDF settings are limited to the maximums Bitwarden allows, and 1PUX `export.data` to 256 MiB after decompression.
-- [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
+- [x] **`pwned serve` connection limits** — idle connections close after 30 seconds and at most 128 are handled at once.
 - [x] **MCP tool output scope** — tests confirm that tool errors do not quote file contents, and the `check_breaches` email lookup is documented. An allowed root directory was considered and left out.
 - [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 

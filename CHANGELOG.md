@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `pwned audit` rejects an encrypted Bitwarden export whose key-derivation settings are above the maximums Bitwarden allows, and a 1PUX archive whose `export.data` is larger than 256 MiB after decompression. A crafted file could hang the audit or exhaust memory.
 - Audit findings no longer include credentials from a URL. When a browser or password-manager CSV entry has no name, its URL is used, so `https://user:password@host` appeared in reports and in `pwned mcp` results.
+- `pwned serve` closes connections that are idle for 30 seconds and handles at most 128 at once. Before, clients that sent nothing each held a thread forever. Connections over the limit are closed without a response.
 
 ## [0.7.1] - 2026-12-30
 
