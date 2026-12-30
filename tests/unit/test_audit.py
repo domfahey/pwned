@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from click.testing import CliRunner
 from pytest_httpx import HTTPXMock
 
 from pwned.async_client import AsyncHIBPClient
@@ -56,6 +57,7 @@ from pwned.audit import (
     parse_protonpass_csv,
     parse_pwdump,
 )
+from pwned.cli import cli
 from pwned.client import BadRequestError, ForbiddenError, HIBPClient, HIBPError, NotFoundError
 from pwned.models import Breach
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient, _hash_password
@@ -4098,3 +4100,131 @@ def test_json_export_with_oversized_integer_reports_invalid_json(tmp_path: Path)
     with pytest.raises(ValueError, match="Invalid JSON") as excinfo:
         load_export(path, source="bitwarden-json")
     assert str(excinfo.value) == f"Invalid JSON in {path}: not valid JSON."
+
+
+class _DerivationReachedError(Exception):
+    pass
+
+
+def _forbid_key_derivation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake cryptography whose KDFs report being called instead of deriving anything."""
+
+    class _NoKDF:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def derive(self, _key_material: bytes) -> bytes:
+            raise _DerivationReachedError
+
+    _install_fake_cryptography(monkeypatch)
+    primitives = "cryptography.hazmat.primitives"
+    monkeypatch.setattr(sys.modules[f"{primitives}.kdf.pbkdf2"], "PBKDF2HMAC", _NoKDF)
+    monkeypatch.setattr(sys.modules[f"{primitives}.kdf.argon2"], "Argon2id", _NoKDF)
+
+
+def _write_bw_kdf_export(path: Path, kdf_type: int, **fields: int) -> Path:
+    payload = {
+        "encrypted": True,
+        "passwordProtected": True,
+        "kdfType": kdf_type,
+        "salt": "alice@example.com",
+        "kdfIterations": 3,
+        "kdfMemory": 64,
+        "kdfParallelism": 4,
+        "encKeyValidation_DO_NOT_EDIT": "2.a|b|c",
+        "data": "2.a|b|c",
+        **fields,
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+_BW_KDF_LIMITS = [
+    pytest.param(0, "kdfIterations", 2_000_000, id="pbkdf2-iterations"),
+    pytest.param(1, "kdfIterations", 10, id="argon2id-iterations"),
+    pytest.param(1, "kdfMemory", 1024, id="argon2id-memory"),
+    pytest.param(1, "kdfParallelism", 16, id="argon2id-parallelism"),
+]
+
+
+@pytest.mark.parametrize(("kdf_type", "field", "limit"), _BW_KDF_LIMITS)
+def test_bitwarden_kdf_value_above_limit_is_rejected_before_derivation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kdf_type: int, field: str, limit: int
+) -> None:
+    _forbid_key_derivation(monkeypatch)
+    path = _write_bw_kdf_export(tmp_path / "export.json", kdf_type, **{field: limit + 1})
+    with pytest.raises(ValueError, match=f"'{field}' above the limit of {limit}"):
+        parse_bitwarden_encrypted_json(path, master_password="pw")
+
+
+@pytest.mark.parametrize(("kdf_type", "field", "limit"), _BW_KDF_LIMITS)
+def test_bitwarden_kdf_value_at_limit_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kdf_type: int, field: str, limit: int
+) -> None:
+    _forbid_key_derivation(monkeypatch)
+    path = _write_bw_kdf_export(tmp_path / "export.json", kdf_type, **{field: limit})
+    with pytest.raises(_DerivationReachedError):
+        parse_bitwarden_encrypted_json(path, master_password="pw")
+
+
+def test_cli_audit_kdf_value_above_limit_exits_7(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_runner: CliRunner
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("HIBP_API_KEY", raising=False)
+    monkeypatch.setattr("pwned.config.get_keyring_api_key", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    _forbid_key_derivation(monkeypatch)
+    path = _write_bw_kdf_export(tmp_path / "export.json", 0, kdfIterations=2_000_001)
+
+    result = cli_runner.invoke(
+        cli, ["audit", str(path), "--source", "bitwarden-encrypted-json"], input="pw\n"
+    )
+
+    assert result.exit_code == 7
+    assert "'kdfIterations' above the limit of 2000000" in result.output
+
+
+_1PUX_LIMIT = 100
+
+
+def _padded_1pux(path: Path, size: int, compression: int) -> Path:
+    path.write_bytes(_stored_1pux(path, b'{"accounts":[]}'.ljust(size), compression))
+    return path
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_1pux_export_data_at_size_limit_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compression: int
+) -> None:
+    monkeypatch.setattr("pwned.audit._MAX_1PUX_EXPORT_DATA_BYTES", _1PUX_LIMIT)
+    path = _padded_1pux(tmp_path / "export.1pux", _1PUX_LIMIT, compression)
+    assert parse_1password_1pux(path) == []
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_1pux_export_data_above_size_limit_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compression: int
+) -> None:
+    monkeypatch.setattr("pwned.audit._MAX_1PUX_EXPORT_DATA_BYTES", _1PUX_LIMIT)
+    path = _padded_1pux(tmp_path / "export.1pux", _1PUX_LIMIT + 1, compression)
+    with pytest.raises(ValueError, match=f"'export.data' .* limit of {_1PUX_LIMIT} bytes"):
+        parse_1password_1pux(path)
+
+
+def test_1pux_read_is_bounded_whatever_the_zip_header_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pwned.audit._MAX_1PUX_EXPORT_DATA_BYTES", _1PUX_LIMIT)
+    path = _padded_1pux(tmp_path / "export.1pux", 10_000, zipfile.ZIP_DEFLATED)
+    requested: list[int | None] = []
+    real_read = zipfile.ZipExtFile.read
+
+    def _spy(member: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        requested.append(n)
+        return real_read(member, n)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", _spy)
+    with pytest.raises(ValueError, match="limit"):
+        parse_1password_1pux(path)
+    assert requested == [_1PUX_LIMIT + 1]
