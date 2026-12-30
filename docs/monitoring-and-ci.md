@@ -260,6 +260,12 @@ repos:
       - id: pwned-audit
 ```
 
+`pwned-audit` defaults to `stages: [manual]` so vault files are audited on demand:
+
+```bash
+pre-commit run pwned-audit --hook-stage manual --files vault.json
+```
+
 ## Multi-Arch Container Image (`ghcr.io/domfahey/pwned`)
 
 Published for `linux/amd64` and `linux/arm64` on every release tag with SLSA build provenance attestations, running as non-root (`65532:65532`):
