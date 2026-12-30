@@ -19,7 +19,7 @@ from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
 import httpx
-from pydantic import Field, ValidationError, field_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from pwned.baseline import (
     BaselineError,
@@ -139,7 +139,9 @@ class MonitorDomainTarget(_HIBPBase):
 class MonitorNotifyConfig(_HIBPBase):
     """Notification configuration for monitor alerts."""
 
-    webhook_url: str | None = None
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    webhook_url: str | None = Field(default=None, repr=False)
     format: WebhookFormat = "auto"
     pagerduty_routing_key: str | None = Field(default=None, repr=False)
     pagerduty_severity: PagerDutySeverity = "error"
@@ -149,6 +151,8 @@ class MonitorNotifyConfig(_HIBPBase):
 
 class MonitorConfig(_HIBPBase):
     """Declarative monitoring configuration loaded from pwned.toml."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     baseline_dir: Path | None = None
     db_path: Path | None = None
@@ -305,10 +309,12 @@ def load_monitor_config(path: Path) -> MonitorConfig:
             }
         )
     except ValidationError as exc:
-        # Pydantic's message echoes input values, which may hold env-expanded secrets.
+        # Pydantic's message echoes input values, which may hold env-expanded secrets, so
+        # build one from "loc" and "msg" alone. errors() takes no arguments here because
+        # include_input does not exist in pydantic 2.3, the declared minimum.
         details = "; ".join(
             f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
-            for err in exc.errors(include_input=False, include_url=False, include_context=False)
+            for err in exc.errors()
         )
         raise ValueError(f"Invalid monitor config in {path}: {details}") from None
     if not config.accounts and not config.domains:
@@ -328,7 +334,7 @@ def _baseline_path(baseline_dir: Path, kind: Literal["account", "domain"], ident
 def _load_account_snapshot(path: Path) -> dict[str, Any]:
     snapshot = load_baseline(path)
     if not isinstance(snapshot, dict):
-        raise BaselineError(f"Baseline search result in {path} must be a JSON object.")
+        raise BaselineError(f"Baseline search result in {path} must be a JSON object.", path=path)
     return snapshot
 
 
@@ -338,7 +344,7 @@ def _account_field(snapshot: dict[str, Any], field: str, path: Path) -> Any:
     if value is None and field == "stealer_logs":
         return []
     if not isinstance(value, list):
-        raise BaselineError(f"Baseline {field} in {path} must be a JSON array.")
+        raise BaselineError(f"Baseline {field} in {path} must be a JSON array.", path=path)
     return value
 
 
@@ -486,7 +492,7 @@ def _diff_account(
         if check_id and check_id != last_full_check:
             active = full.get("active_breaches")
             if not isinstance(active, list) or not all(isinstance(name, str) for name in active):
-                raise BaselineError(f"Invalid active breaches in {full_path}")
+                raise BaselineError(f"Invalid active breaches in {full_path}", path=full_path)
             known = _breach_names(previous.get("breaches", []))
             previous["breaches"] = [{"Name": name} for name in known.intersection(active)]
 
@@ -745,7 +751,9 @@ def _check_domain_target(
                 version = _baseline_version(path)
             loaded = load_baseline(path)
             if not isinstance(loaded, dict):
-                raise BaselineError(f"Baseline domain snapshot in {path} must be a JSON object.")
+                raise BaselineError(
+                    f"Baseline domain snapshot in {path} must be a JSON object.", path=path
+                )
             previous = loaded
 
     if (
@@ -758,6 +766,12 @@ def _check_domain_target(
             return MonitorDomainResult(domain=target.domain, status="clean"), 0, True, []
         prev_breaches = previous.get("breaches", {})
         prev_logs = previous.get("stealer_logs")
+        # These are saved again as they are, so check every alias before the request.
+        with baseline_file_errors(path):
+            diff_domain_breaches(
+                dict.fromkeys(prev_breaches, []) if isinstance(prev_breaches, dict) else {},
+                prev_breaches,
+            )
         try:
             stealer_logs = client.get_stealer_logs_by_email_domain(target.domain)
         except NotFoundError:

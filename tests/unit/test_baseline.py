@@ -317,7 +317,7 @@ def test_baseline_file_errors_does_not_repeat_a_path_already_named(tmp_path: Pat
     message = f"Invalid active breaches in {path}"
 
     with pytest.raises(BaselineError) as excinfo, baseline_file_errors(path):
-        raise BaselineError(message)
+        raise BaselineError(message, path=path)
     assert str(excinfo.value) == message
 
 

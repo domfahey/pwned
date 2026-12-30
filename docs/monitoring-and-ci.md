@@ -195,9 +195,10 @@ username = "alerts-bot"
 password = "${SMTP_PASSWORD}"
 use_tls = true   # STARTTLS (default: true; mutually exclusive with use_ssl)
 use_ssl = false  # Implicit SMTPS on port 465 (default: false)
+# allow_insecure_auth = false  # permit SMTP AUTH without TLS/SSL (default: false)
 ```
 
-Both `username` and `password` support `${ENV_VAR}` expansion and must be provided together when SMTP authentication is enabled (omit both for unauthenticated internal relays).
+Both `username` and `password` support `${ENV_VAR}` expansion and must be provided together when SMTP authentication is enabled (omit both for unauthenticated internal relays). Authenticated SMTP requires `use_tls` or `use_ssl`. Cleartext login is rejected unless `allow_insecure_auth = true`. Unauthenticated cleartext SMTP (no username or password) is still allowed.
 
 ### GitHub Issue Auto-Creation & Commenting (`[notify.github_issue]`)
 

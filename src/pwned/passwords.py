@@ -7,7 +7,13 @@ import httpx
 from pwned._parsers import _md4 as _md4
 from pwned._parsers import _parse_range_response as _parse_range_response
 from pwned.cache import ResponseCache, _service_cache_key
-from pwned.client import REQUEST_TIMEOUT, HIBPError, RateLimitError, _parse_raw_retry_after
+from pwned.client import (
+    REQUEST_TIMEOUT,
+    HIBPError,
+    RateLimitError,
+    _describe_request_error,
+    _parse_raw_retry_after,
+)
 from pwned.config import DEFAULT_USER_AGENT
 
 BASE_URL = "https://api.pwnedpasswords.com"
@@ -155,7 +161,8 @@ class PwnedPasswordsClient:
         except httpx.HTTPStatusError as exc:
             raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
-            raise HIBPError(f"Request failed: {exc}") from exc
+            detail, cause = _describe_request_error(exc)
+            raise HIBPError(f"Request failed: {detail}") from cause
         if resp.status_code != 200:
             raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm)
@@ -274,7 +281,8 @@ class AsyncPwnedPasswordsClient:
         except httpx.HTTPStatusError as exc:
             raise _range_http_error(exc.response) from exc
         except httpx.RequestError as exc:
-            raise HIBPError(f"Request failed: {exc}") from exc
+            detail, cause = _describe_request_error(exc)
+            raise HIBPError(f"Request failed: {detail}") from cause
         if resp.status_code != 200:
             raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm)

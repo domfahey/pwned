@@ -159,23 +159,65 @@ with (
 
 ```python
 from typing import Annotated
-from pydantic import AfterValidator, BaseModel
+
+from pydantic import BaseModel, SecretStr
 from pwned import (
+    SafePassword,
+    SafePasswordCheck,
     async_validate_password_not_pwned,
-    make_password_validator,
     validate_password_not_pwned,
 )
 
-# Pydantic v2 / FastAPI request model
-SafePassword = Annotated[str, AfterValidator(make_password_validator(threshold=1, pad=True))]
-
+# Pydantic v2 / FastAPI request model. The field is a SecretStr; errors raised by
+# this field's breach check record "**********" instead of the submitted password.
 class SignupRequest(BaseModel):
     email: str
     password: SafePassword
 
+# Optional: customize the breach threshold, length limits, or inject a client.
+StrictPassword = Annotated[
+    SecretStr,
+    SafePasswordCheck(threshold=1, pad=True, min_length=12, max_length=128),
+]
+
+class StrictSignupRequest(BaseModel):
+    email: str
+    password: StrictPassword
+
 # Direct sync or async validation (raises ValueError if breached)
 validate_password_not_pwned("my-candidate-password", threshold=1)
 # await async_validate_password_not_pwned("my-candidate-password", threshold=1)
+
+# Read the accepted password with get_secret_value()
+# SignupRequest.model_validate({"email": "a@example.com", "password": "..."}).password.get_secret_value()
+```
+
+What the redaction covers:
+
+- Only errors raised by this field's own checks: the breach lookup, `min_length`/`max_length`, and passwords that cannot be encoded. Their error types are `password_breached`, `password_check_failed`, `password_too_short`, `password_too_long` and `password_not_encodable`, and their `input` is the string `"**********"`.
+- Not errors from anything else you attach to the field. A failing `AfterValidator` or `@field_validator`, or a length limit from `StringConstraints` or `Field`, records the submitted password in `errors()[...]["input"]`.
+- Not type errors. A non-string value, such as `["hunter2"]` or `{"value": "hunter2"}`, is recorded as submitted.
+- Not errors on other fields or in model validators. Pydantic records the whole input for those, so a request with a valid password and a missing `email` has the password in `errors()` and in FastAPI's default 422 body. No field type can prevent this.
+- Set length limits with `SafePasswordCheck(min_length=..., max_length=...)`. Do not add `Field(min_length=...)` or `Field(max_length=...)` to the same field: depending on the pydantic version, its error includes the password or the constraint is ignored.
+
+`fail_open=True` accepts the password only when the lookup raises `HIBPError`. If an injected client raises `ValueError` or `AssertionError`, the field fails with `password_check_failed`, without the exception's message.
+
+To keep submitted input out of FastAPI's 422 bodies, covering all the cases above, replace the default handler with one that drops `input` and `ctx` from each error:
+
+```python
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+@app.exception_handler(RequestValidationError)
+async def hide_validation_input(request: Request, exc: RequestValidationError) -> JSONResponse:
+    detail = [
+        {key: value for key, value in error.items() if key not in ("input", "ctx")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
 ```
 
 For Django forms or `AUTH_PASSWORD_VALIDATORS`, wrap `validate_password_not_pwned(password)` and re-raise `ValueError` as `django.core.exceptions.ValidationError`. See [Have I Been Pwned's NIST SP 800-63B guidance](https://haveibeenpwned.com/NIST) for compromised-password screening compliance details.
@@ -235,6 +277,9 @@ with HIBPClient(api_key="your-key", cache=ResponseCache()) as client:
         to_addrs=["soc@example.com"],
         username="alerts-bot",
         password="smtp-password",
+        # use_tls defaults to True. Authenticated SMTP without TLS/SSL is rejected
+        # unless allow_insecure_auth=True. Unauthenticated cleartext is allowed.
+        # send_email_notification checks this again before it connects.
     )
     send_email_notification(email_cfg, report, title="Domain Exposure Report")
 

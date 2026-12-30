@@ -24,6 +24,7 @@ from pwned.client import (
     _cache_key,
     _compute_retry_delay,
     _data_class_descriptions_adapter,
+    _describe_request_error,
     _hash_email,
     _is_email,
     _match_range_suffix,
@@ -36,7 +37,7 @@ from pwned.client import (
     _validate_range_prefix,
     _validate_retry_jitter,
 )
-from pwned.config import DEFAULT_USER_AGENT
+from pwned.config import DEFAULT_USER_AGENT, _clean_api_key
 from pwned.models import (
     Breach,
     BreachedAccountRangeResult,
@@ -80,6 +81,7 @@ class AsyncHIBPClient:
         self._max_retries = max_retries
         self._retry_jitter = _validate_retry_jitter(retry_jitter)
         self._cache = cache
+        api_key = _clean_api_key(api_key)
         self._injected_api_key = api_key if client is not None else None
         if client is not None:
             self._client = client
@@ -110,7 +112,8 @@ class AsyncHIBPClient:
             try:
                 resp = await self._client.request(method, path, **kwargs)
             except httpx.RequestError as exc:
-                raise HIBPError(f"Request failed: {exc}") from exc
+                detail, cause = _describe_request_error(exc)
+                raise HIBPError(f"Request failed: {detail}") from cause
             if resp.status_code == 429:
                 if attempt == self._max_retries:
                     raise RateLimitError(

@@ -9,9 +9,10 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from pwned.client import REQUEST_TIMEOUT, HIBPError
+from pwned.client import REQUEST_TIMEOUT, HIBPError, _describe_request_error
+from pwned.config import _clean_credential
 from pwned.formatting import _is_str_list_mapping, format_output, serialize
 from pwned.models import _HIBPBase
 
@@ -185,6 +186,7 @@ def build_webhook_payload(
         cleaned_key = (routing_key or "").strip()
         if not cleaned_key:
             raise ValueError("PagerDuty notifications require a non-empty routing_key.")
+        cleaned_key = _clean_credential(cleaned_key, "PagerDuty routing_key")
         payload: dict[str, Any] = {
             "routing_key": cleaned_key,
             "event_action": "trigger",
@@ -262,17 +264,25 @@ def send_webhook_notification(
     return True
 
 
+_CLEARTEXT_AUTH_ERROR = (
+    "SMTP authentication requires use_tls or use_ssl unless allow_insecure_auth is True."
+)
+
+
 class EmailNotifyConfig(_HIBPBase):
     """SMTP email notification configuration."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     host: str
     port: int = Field(default=587, ge=1, le=65535)
     from_addr: str
     to_addrs: list[str]
-    username: str | None = None
+    username: str | None = Field(default=None, repr=False)
     password: str | None = Field(default=None, repr=False)
     use_tls: bool = True
     use_ssl: bool = False
+    allow_insecure_auth: bool = False
 
     @field_validator("host", "from_addr")
     @classmethod
@@ -296,7 +306,18 @@ class EmailNotifyConfig(_HIBPBase):
             raise ValueError("use_tls and use_ssl cannot both be True.")
         if bool(self.username) != bool(self.password):
             raise ValueError("Both username and password must be provided together for SMTP auth.")
+        if self._is_cleartext_auth_refused():
+            raise ValueError(_CLEARTEXT_AUTH_ERROR)
         return self
+
+    def _is_cleartext_auth_refused(self) -> bool:
+        return bool(
+            self.username
+            and self.password
+            and not self.use_tls
+            and not self.use_ssl
+            and not self.allow_insecure_auth
+        )
 
 
 def send_email_notification(
@@ -308,6 +329,11 @@ def send_email_notification(
 ) -> bool:
     if not has_exposures(data):
         return False
+
+    # The model validator is skipped by model_copy(update=...) and model_construct(), so the
+    # rule is checked again here, before any connection is opened.
+    if config._is_cleartext_auth_refused():
+        raise HIBPError(f"Email notification refused: {_CLEARTEXT_AUTH_ERROR}")
 
     msg = EmailMessage()
     msg["Subject"] = title
@@ -343,10 +369,13 @@ def send_email_notification(
 class GitHubIssueNotifyConfig(_HIBPBase):
     """GitHub issue creation/commenting notification configuration."""
 
+    # Validation errors must not echo the token.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     repo: str
     token: str = Field(repr=False)
     labels: list[str] = Field(default_factory=lambda: ["security", "pwned"])
-    api_base_url: str = DEFAULT_GITHUB_API_URL
+    api_base_url: str = Field(default=DEFAULT_GITHUB_API_URL, repr=False)
     dedup_title: bool = True
 
     @field_validator("repo")
@@ -363,10 +392,7 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     @field_validator("token")
     @classmethod
     def _validate_token(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("GitHub token must not be empty.")
-        return cleaned
+        return _clean_credential(value, "GitHub token")
 
 
 def send_github_issue_notification(
@@ -383,6 +409,14 @@ def send_github_issue_notification(
     ).rstrip("/")
     if not has_exposures(data):
         return None
+
+    # HTTPX errors print the request URL, password included, so URL credentials are passed
+    # separately. As before, they are sent as Basic auth, which replaces the token header.
+    auth: Any = httpx.USE_CLIENT_DEFAULT
+    parsed_base = httpx.URL(base_url)
+    if parsed_base.userinfo:
+        auth = httpx.BasicAuth(parsed_base.username, parsed_base.password)
+        base_url = str(parsed_base.copy_with(userinfo=b"")).rstrip("/")
 
     body = format_output(data, fmt="markdown")
     headers = {
@@ -409,15 +443,19 @@ def send_github_issue_notification(
                         params["labels"] = ",".join(config.labels)
                     if page > 1:
                         params["page"] = str(page)
-                    list_resp = c.get(issues_url, params=params, headers=headers)
+                    list_resp = c.get(issues_url, params=params, headers=headers, auth=auth)
                     list_resp.raise_for_status()
                     existing = decode_response(list_resp)
-                    if not isinstance(existing, list):
-                        break
+                    # Creating an issue on a malformed search result could duplicate one.
+                    if not isinstance(existing, list) or not all(
+                        isinstance(item, dict) for item in existing
+                    ):
+                        raise HIBPError(
+                            "GitHub issue notification failed: invalid search response."
+                        )
                     for item in existing:
                         if (
-                            isinstance(item, dict)
-                            and "pull_request" not in item
+                            "pull_request" not in item
                             and item.get("title") == title
                             and type(item.get("number")) is int
                             and item["number"] > 0
@@ -427,6 +465,7 @@ def send_github_issue_notification(
                                 f"{issues_url}/{number}/comments",
                                 json={"body": body},
                                 headers=headers,
+                                auth=auth,
                             )
                             comment_resp.raise_for_status()
                             comment_data = decode_response(comment_resp)
@@ -440,9 +479,7 @@ def send_github_issue_notification(
                     if len(existing) < 100:
                         break
                     numbers = [
-                        item["number"]
-                        for item in existing
-                        if isinstance(item, dict) and type(item.get("number")) is int
+                        item["number"] for item in existing if type(item.get("number")) is int
                     ]
                     if numbers == previous_numbers:
                         raise HIBPError("GitHub returned a repeated issue page.")
@@ -453,6 +490,7 @@ def send_github_issue_notification(
                 issues_url,
                 json={"title": title, "body": body, "labels": list(config.labels)},
                 headers=headers,
+                auth=auth,
             )
             create_resp.raise_for_status()
             issue_data = decode_response(create_resp)
@@ -463,8 +501,11 @@ def send_github_issue_notification(
                 "number": issue_data["number"],
                 "url": str(issue_data.get("html_url", "")),
             }
-        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        except httpx.HTTPStatusError as exc:
             raise HIBPError(f"GitHub issue notification failed: {exc}") from exc
+        except httpx.RequestError as exc:
+            detail, cause = _describe_request_error(exc)
+            raise HIBPError(f"GitHub issue notification failed: {detail}") from cause
 
     if client is not None:
         return _send(client)
