@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.1 tarball.
 
+### Fixed
+- `pwned audit` rejects an encrypted Bitwarden export whose key-derivation settings are above the maximums Bitwarden allows, and a 1PUX archive whose `export.data` is larger than 256 MiB after decompression. A crafted file could hang the audit or exhaust memory.
+
 ## [0.7.1] - 2026-12-30
 
 ### Upgrade notes
