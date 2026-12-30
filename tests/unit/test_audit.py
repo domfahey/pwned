@@ -520,6 +520,9 @@ def _install_fake_cryptography(
     *,
     force_bad_padding: bool = False,
 ) -> None:
+    class _FakeSignatureError(Exception):
+        pass
+
     class _FakeSHA256:
         pass
 
@@ -599,7 +602,7 @@ def _install_fake_cryptography(
 
         def verify(self, signature: bytes) -> None:
             if not std_hmac.compare_digest(self._hmac.digest(), signature):
-                raise ValueError("Signature did not match digest.")
+                raise _FakeSignatureError("Signature did not match digest.")
 
     class _FakeAES:
         def __init__(self, key: bytes) -> None:
@@ -695,10 +698,12 @@ def _install_fake_cryptography(
         padding=padding_mod,
     )
     hazmat_mod = _mod("cryptography.hazmat", primitives=primitives_mod)
-    root_mod = _mod("cryptography", hazmat=hazmat_mod)
+    exceptions_mod = _mod("cryptography.exceptions", InvalidSignature=_FakeSignatureError)
+    root_mod = _mod("cryptography", hazmat=hazmat_mod, exceptions=exceptions_mod)
 
     modules = {
         "cryptography": root_mod,
+        "cryptography.exceptions": exceptions_mod,
         "cryptography.hazmat": hazmat_mod,
         "cryptography.hazmat.primitives": primitives_mod,
         "cryptography.hazmat.primitives.hashes": hashes_mod,
@@ -1231,7 +1236,7 @@ class TestParseBitwardenEncryptedJson:
         export_file = tmp_path / "wrong_pw.json"
         export_file.write_text(json.dumps(payload), encoding="utf-8")
 
-        with pytest.raises(ValueError, match="password|MAC|corrupt"):
+        with pytest.raises(ValueError, match="^Invalid master password or corrupted"):
             parse_bitwarden_encrypted_json(export_file, master_password="wrong-password")
 
     def test_tampered_data_mac_mismatch_raises_value_error(
@@ -1246,7 +1251,7 @@ class TestParseBitwardenEncryptedJson:
         export_file = tmp_path / "tampered.json"
         export_file.write_text(json.dumps(payload), encoding="utf-8")
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="master password is correct, but the vault data"):
             parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
 
     def test_bad_padding_raises_value_error(
@@ -1257,7 +1262,26 @@ class TestParseBitwardenEncryptedJson:
         export_file = tmp_path / "bad_pad.json"
         export_file.write_text(json.dumps(payload), encoding="utf-8")
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="^Malformed encrypted data"):
+            parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
+
+    def test_unexpected_decryption_error_is_not_blamed_on_the_password(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_cryptography(monkeypatch)
+
+        def unsupported(*args: object) -> None:
+            raise RuntimeError("AES is not available")
+
+        monkeypatch.setattr(
+            sys.modules["cryptography.hazmat.primitives.ciphers"], "Cipher", unsupported
+        )
+        export_file = tmp_path / "export.json"
+        export_file.write_text(
+            json.dumps(_make_bw_encrypted_payload({"items": []})), encoding="utf-8"
+        )
+
+        with pytest.raises(RuntimeError, match="AES is not available"):
             parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
 
     def test_invalid_decrypted_json_raises_value_error(
