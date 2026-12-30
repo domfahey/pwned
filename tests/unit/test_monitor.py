@@ -2877,7 +2877,7 @@ def test_config_error_uses_only_error_fields_in_every_pydantic_2(
         f"Invalid monitor config in {path}: "
         "notify.email: Value error, bad pair; config: Field required"
     )
-    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__ is True
 
 
 def test_config_error_does_not_echo_expanded_secrets(
