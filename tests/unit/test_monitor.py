@@ -2528,13 +2528,27 @@ def test_notifications_carry_previewed_resolution_and_history_summary(
     webhook_reports: list[MonitorReport] = []
     callback_reports: list[MonitorReport] = []
 
+    def assert_only_the_first_run_is_committed() -> None:
+        # A separate connection sees committed state only.
+        with ExposureHistoryStore(db) as other:
+            assert other.latest_run_id() == 1
+            assert other.get_trend_summary().total_runs == 1
+            assert [e.identifier for e in other.list_exposures()] == ["Adobe"]
+
     def webhook(url: str, report: MonitorReport, **kwargs: Any) -> bool:
+        assert_only_the_first_run_is_committed()
         webhook_reports.append(report)
         return True
 
-    monkeypatch.setattr("pwned.monitor.send_webhook_notification", webhook)
-    final = run_monitor(cfg, clean, on_report=callback_reports.append)
+    def on_report(report: MonitorReport) -> None:
+        assert_only_the_first_run_is_committed()
+        callback_reports.append(report)
 
+    monkeypatch.setattr("pwned.monitor.send_webhook_notification", webhook)
+    assert_only_the_first_run_is_committed()
+    final = run_monitor(cfg, clean, on_report=on_report)
+
+    assert len(webhook_reports) == len(callback_reports) == 1
     for report in (webhook_reports[0], callback_reports[0], final):
         assert report.resolved_exposures == 1
         assert report.history_summary is not None
@@ -2542,6 +2556,7 @@ def test_notifications_carry_previewed_resolution_and_history_summary(
         assert report.history_summary.resolved_in_latest_run == 1
         assert report.history_summary.new_in_latest_run == 1
     with ExposureHistoryStore(db) as store:
+        assert store.latest_run_id() == 2
         committed = store.get_trend_summary()
     assert committed == final.history_summary
 
@@ -2669,19 +2684,30 @@ def test_committed_snapshot_uses_the_timestamp_taken_before_notification(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db = tmp_path / "history.db"
-    times = [datetime(2020, 1, 1, 0, 0, tzinfo=UTC), datetime(2020, 1, 1, 0, 1, tzinfo=UTC)]
-    calls: list[int] = []
+    issued: list[datetime] = []
+    issued_before_notification: list[datetime] = []
 
     class _Clock(datetime):
         @classmethod
         def now(cls, tz: Any = None) -> _Clock:
-            calls.append(1)
-            return times[min(len(calls), 2) - 1]  # type: ignore[return-value]
+            # Every reading differs, so the committed value names the call it came from.
+            issued.append(datetime(2020, 1, 1, 0, len(issued), tzinfo=UTC))
+            return issued[-1]  # type: ignore[return-value]
 
+    def webhook(*args: Any, **kwargs: Any) -> bool:
+        issued_before_notification.extend(issued)
+        return True
+
+    cfg = _account_config(
+        db, notify=MonitorNotifyConfig(webhook_url="https://hooks.example.test/alert")
+    )
     monkeypatch.setattr(monitor_module, "datetime", _Clock)
-    run_monitor(_account_config(db), _client_finding("Adobe"))
+    monkeypatch.setattr(monitor_module, "send_webhook_notification", webhook)
+    run_monitor(cfg, _client_finding("Adobe"))
+    assert issued_before_notification
     with ExposureHistoryStore(db) as store:
-        assert store.list_exposures()[0].first_seen_at == times[0].isoformat()
+        committed = store.list_exposures()[0].first_seen_at
+    assert committed in [reading.isoformat() for reading in issued_before_notification]
 
 
 def test_failed_on_report_leaves_history_uncommitted(tmp_path: Path) -> None:

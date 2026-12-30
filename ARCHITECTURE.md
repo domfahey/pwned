@@ -65,8 +65,8 @@ Every write that another process may read is staged and then swapped into place.
   SQLite is always locked before the baseline directory.
 
   Alerts go out before state is committed, so delivery is at-least-once. A run that fails after
-  notifying commits nothing. Its alerts are sent again by the next run, or were already sent by
-  the concurrent run that caused the failure. They are never silently dropped.
+  notifying but before the commit saves nothing. Its alerts are sent again by the next run, or
+  were already sent by the concurrent run that caused the failure. They are never silently dropped.
 
 ### Damaged state fails closed
 
