@@ -17,10 +17,10 @@ from pytest_httpx import HTTPXMock
 
 from pwned.baseline import (
     BaselineError,
-    apply_baseline,
     baseline_file_errors,
     diff_breaches,
     diff_domain_breaches,
+    diff_from_baseline,
     load_baseline,
     save_baseline,
 )
@@ -146,14 +146,14 @@ def test_invalid_json_error_carries_its_path_and_is_not_renamed(tmp_path: Path) 
     assert excinfo.value.path == path
 
 
-def test_apply_baseline_names_a_relative_file(
+def test_diff_from_baseline_names_a_relative_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
     path = Path("prev.json")
     save_baseline(path, {"not": "a list"})
     with pytest.raises(BaselineError) as excinfo:
-        apply_baseline([Breach(Name="Adobe")], path, None, diff_breaches)
+        diff_from_baseline([Breach(Name="Adobe")], path, diff_breaches)
     assert str(excinfo.value) == (
         f"Invalid baseline {path}: Baseline breaches must be a JSON array."
     )

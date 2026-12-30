@@ -67,21 +67,13 @@ def load_baseline(path: Path) -> Any:
         ) from exc
 
 
-def apply_baseline[T](
-    current: T,
-    previous: Path | None,
-    destination: Path | None,
-    diff: Callable[[T, Any], T],
-) -> T:
-    """Compare before replacing the snapshot, even when both paths are identical."""
-    result = current
-    if previous is not None:
-        loaded = load_baseline(previous)
-        with baseline_file_errors(previous):
-            result = diff(current, loaded)
-    if destination is not None:
-        save_baseline(destination, current)
-    return result
+def diff_from_baseline[T](current: T, previous: Path | None, diff: Callable[[T, Any], T]) -> T:
+    """Return what is new in *current* since the *previous* snapshot, or all of it without one."""
+    if previous is None:
+        return current
+    loaded = load_baseline(previous)
+    with baseline_file_errors(previous):
+        return diff(current, loaded)
 
 
 def _breach_names(previous: Any) -> set[str]:

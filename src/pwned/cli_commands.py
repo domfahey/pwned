@@ -20,7 +20,7 @@ from pwned.audit import (
     load_custom_wordlist,
     load_export,
 )
-from pwned.baseline import BaselineError, apply_baseline, diff_search_result
+from pwned.baseline import BaselineError, diff_from_baseline, diff_search_result
 from pwned.cache import ResponseCache
 from pwned.cli_helpers import (
     _DUMP_FILE_RE,
@@ -37,6 +37,7 @@ from pwned.cli_helpers import (
     read_stdin_line,
     render_output,
     require_api_key,
+    save_new_baseline,
     webhook_url_option,
 )
 from pwned.client import HIBPClient, NotFoundError
@@ -323,8 +324,8 @@ def search(
             include_unverified=not no_include_unverified,
             include_stealer_logs=include_stealer_logs,
         )
-    result = apply_baseline(result, baseline_path, save_baseline_path, diff_search_result)
-    check_output_path(ctx, save_baseline_path)
+    current = result
+    result = diff_from_baseline(current, baseline_path, diff_search_result)
     render_output(ctx, result)
     _maybe_notify(
         notify_webhook,
@@ -332,6 +333,7 @@ def search(
         result,
         title=f"pwned Search Alert: {account}",
     )
+    save_new_baseline(ctx, save_baseline_path, current)
     if fail_if_pwned and (result.breaches or result.pastes or result.stealer_logs):
         sys.exit(int(ExitCode.FINDINGS))
 

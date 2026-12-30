@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `pwned mcp` tool `audit_vault` and its docs now say that `check_breaches` sends the vault's email addresses to Have I Been Pwned when an API key is configured. It is still off by default.
 
 ### Fixed
+- `account`, `domain` and `search` save `--save-baseline` only after the report is written and the webhook alert is delivered. Before, a failed webhook lost the alert: the new exposures were already in the baseline, so the next run did not report them.
 - `pwned audit` rejects an encrypted Bitwarden export whose key-derivation settings are above the maximums Bitwarden allows, and a 1PUX archive whose `export.data` is larger than 256 MiB after decompression. A crafted file could hang the audit or exhaust memory.
 - Audit findings no longer include credentials from a URL. When a browser or password-manager CSV entry has no name, its URL is used, so `https://user:password@host` appeared in reports and in `pwned mcp` results.
 - `pwned serve` closes connections that are idle for 30 seconds and handles at most 128 at once. Before, clients that sent nothing each held a thread forever. Connections over the limit are closed without a response.
