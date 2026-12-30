@@ -158,6 +158,7 @@ class TestValidatePasswordNotPwned:
         httpx_mock.add_response(
             url=f"{PWNED_PW_BASE}/range/{prefix}",
             status_code=500,
+            is_reusable=True,
         )
         close_calls = 0
         original_close = PwnedPasswordsClient.close
@@ -224,8 +225,9 @@ class TestAsyncValidatePasswordNotPwned:
 
     def test_hibp_error_fail_open_and_fail_closed(self, httpx_mock: HTTPXMock) -> None:
         prefix, _ = _sha1_parts("pw")
-        httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{prefix}", status_code=503)
-        httpx_mock.add_exception(httpx.ConnectError("offline"))
+        for _ in range(3):
+            httpx_mock.add_response(url=f"{PWNED_PW_BASE}/range/{prefix}", status_code=503)
+        httpx_mock.add_exception(httpx.ConnectError("offline"), is_reusable=True)
 
         async def _run() -> None:
             async with AsyncPwnedPasswordsClient(user_agent="test") as client:

@@ -289,6 +289,7 @@ def test_check_password_hash_offline_and_errors(httpx_mock: HTTPXMock, tmp_path:
     httpx_mock.add_response(
         url=f"https://api.pwnedpasswords.com/range/{digest_hit[:5]}",
         status_code=500,
+        is_reusable=True,
     )
     online_server = MCPServer()
     err, msg = _parse_tool_result(

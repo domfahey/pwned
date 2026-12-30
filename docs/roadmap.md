@@ -159,7 +159,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 
 ### Reliability & Performance
-- [ ] **Shared retry policy for Pwned Passwords** — `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` never retry, and the downloader has its own retry loop. Share one retry and error-mapping helper; land it with the `base_url` option under Planned.
+- [x] **Shared retry policy for Pwned Passwords** — both clients retry a range request up to 2 more times after connection errors and HTTP 429, 500, 502, 503 or 504, but not after timeouts. The downloader keeps its own retry loop; the `base_url` option is still under Planned.
 - [x] **Rate-limit audit email lookups** — account and stealer-log lookups follow the subscription's requests-per-minute limit. A failed lookup is counted in `failed_accounts` and the audit continues, then exits 5 or 6.
 - [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
 - [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.
@@ -172,7 +172,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Real-crypto vault tests** — Bitwarden decryption, KeePass, keyring and zxcvbn are tested against the real packages (`make test-extras`).
 - [x] **Test minimum dependency versions** — the `extras` CI job tests the declared minimums with `--resolution lowest-direct`.
 - [ ] **Precise Bitwarden decryption errors** — narrow the `except Exception` that reports any failure as "Invalid master password".
-- [ ] **Scheduled integration tests** — the integration suite uses HIBP's public test key but never runs in CI; add a weekly scheduled job that doesn't gate PRs.
+- [x] **Scheduled integration tests** — `.github/workflows/integration.yml` runs the live tests every Monday with HIBP's public test key. It is not a required check.
 - [ ] **Raise the coverage gate to 100%** — line and branch coverage is already 100%, but CI enforces 95%.
 - [ ] **Reproducible GitHub Action installs** — `action.yml` installs from git with fresh dependency resolution (ignoring `uv.lock`) and falls back to `main`; use the release image or a lockfile-derived constraints file.
 - [x] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.

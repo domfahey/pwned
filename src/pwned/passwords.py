@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import time
 
 import httpx
 
@@ -17,6 +19,12 @@ from pwned.client import (
 from pwned.config import DEFAULT_USER_AGENT, _clean_user_agent
 
 BASE_URL = "https://api.pwnedpasswords.com"
+_RETRY_DELAYS = (0.5, 1.0)  # one wait before each extra attempt at a range request
+_MAX_RETRY_AFTER_WAIT = 5
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+# Module names so tests can replace the waits without patching time or asyncio.
+_sleep = time.sleep
+_async_sleep = asyncio.sleep
 
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
@@ -77,6 +85,26 @@ def _range_http_error(response: httpx.Response) -> HIBPError:
     if response.status_code == 429:
         return RateLimitError(message, retry_after=_parse_raw_retry_after(response))
     return HIBPError(message)
+
+
+def _retry_delay(exc: httpx.HTTPError, attempt: int) -> float | None:
+    """Return the seconds to wait before retrying a range request, or None to give up.
+
+    Timeouts are not retried: web form validators would hang for several timeouts in a row.
+    """
+    if attempt >= len(_RETRY_DELAYS):
+        return None
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status not in _RETRY_STATUSES:
+            return None
+        if status == 429:
+            retry_after = _parse_raw_retry_after(exc.response)
+            if retry_after is not None:
+                return retry_after if retry_after <= _MAX_RETRY_AFTER_WAIT else None
+    elif not isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        return None
+    return _RETRY_DELAYS[attempt]
 
 
 class _MalformedRangeError(HIBPError):
@@ -161,18 +189,27 @@ class PwnedPasswordsClient:
             if cached is not None:
                 return cached
         headers, params = _build_range_request_args(ntlm=ntlm, pad=pad)
-        try:
-            resp = self._client.get(
-                f"/range/{normalized_prefix}",
-                headers=headers,
-                params=params,
-            )
-            resp.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise _range_http_error(exc.response) from exc
-        except httpx.RequestError as exc:
-            detail, cause = _describe_request_error(exc)
-            raise HIBPError(f"Request failed: {detail}") from cause
+        attempt = 0
+        while True:
+            try:
+                resp = self._client.get(
+                    f"/range/{normalized_prefix}",
+                    headers=headers,
+                    params=params,
+                )
+                resp.raise_for_status()
+                break
+            except httpx.HTTPStatusError as exc:
+                delay = _retry_delay(exc, attempt)
+                if delay is None:
+                    raise _range_http_error(exc.response) from exc
+            except httpx.RequestError as exc:
+                delay = _retry_delay(exc, attempt)
+                if delay is None:
+                    detail, cause = _describe_request_error(exc)
+                    raise HIBPError(f"Request failed: {detail}") from cause
+            _sleep(delay)
+            attempt += 1
         if resp.status_code != 200:
             raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm, base=self._client.base_url)
@@ -281,18 +318,27 @@ class AsyncPwnedPasswordsClient:
             if cached is not None:
                 return cached
         headers, params = _build_range_request_args(ntlm=ntlm, pad=pad)
-        try:
-            resp = await self._client.get(
-                f"/range/{normalized_prefix}",
-                headers=headers,
-                params=params,
-            )
-            resp.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise _range_http_error(exc.response) from exc
-        except httpx.RequestError as exc:
-            detail, cause = _describe_request_error(exc)
-            raise HIBPError(f"Request failed: {detail}") from cause
+        attempt = 0
+        while True:
+            try:
+                resp = await self._client.get(
+                    f"/range/{normalized_prefix}",
+                    headers=headers,
+                    params=params,
+                )
+                resp.raise_for_status()
+                break
+            except httpx.HTTPStatusError as exc:
+                delay = _retry_delay(exc, attempt)
+                if delay is None:
+                    raise _range_http_error(exc.response) from exc
+            except httpx.RequestError as exc:
+                delay = _retry_delay(exc, attempt)
+                if delay is None:
+                    detail, cause = _describe_request_error(exc)
+                    raise HIBPError(f"Request failed: {detail}") from cause
+            await _async_sleep(delay)
+            attempt += 1
         if resp.status_code != 200:
             raise _range_http_error(resp)
         counts = _validated_range(resp.text, ntlm=ntlm, base=self._client.base_url)

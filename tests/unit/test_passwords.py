@@ -52,6 +52,7 @@ class TestCheckPassword:
             url=f"https://api.pwnedpasswords.com/range/{PREFIX}",
             status_code=429,
             headers={"Retry-After": "3"},
+            is_reusable=True,
         )
         with pytest.raises(RateLimitError, match="HTTP 429") as exc_info:
             client.check_password("password")
@@ -113,6 +114,7 @@ class TestCheckPassword:
         httpx_mock.add_response(
             url=f"https://api.pwnedpasswords.com/range/{PREFIX}",
             status_code=500,
+            is_reusable=True,
         )
         with pytest.raises(HIBPError, match="HTTP 500"):
             client.check_password("password")
@@ -349,7 +351,7 @@ class TestGetPasswordRange:
             client.get_password_range(bad_prefix)
 
     def test_http_error_wrapped(self, client: PwnedPasswordsClient, httpx_mock: HTTPXMock) -> None:
-        httpx_mock.add_response(url=f"{BASE_URL}/range/{PREFIX}", status_code=503)
+        httpx_mock.add_response(url=f"{BASE_URL}/range/{PREFIX}", status_code=503, is_reusable=True)
         with pytest.raises(HIBPError, match="HTTP 503"):
             client.get_password_range(PREFIX)
 
@@ -359,6 +361,7 @@ class TestGetPasswordRange:
         httpx_mock.add_exception(
             httpx.ConnectError("connection failed"),
             url=f"{BASE_URL}/range/{PREFIX}",
+            is_reusable=True,
         )
         with pytest.raises(HIBPError, match="Request failed"):
             client.get_password_range(PREFIX)
@@ -415,6 +418,7 @@ class TestAsyncPwnedPasswordsClient:
                 url=f"{BASE_URL}/range/{PREFIX}",
                 status_code=429,
                 headers={"Retry-After": "4"},
+                is_reusable=True,
             )
             async with AsyncPwnedPasswordsClient() as client:
                 with pytest.raises(RateLimitError, match="HTTP 429") as exc_info:
@@ -513,7 +517,8 @@ class TestAsyncPwnedPasswordsClient:
 
     def test_async_http_and_network_errors_wrapped(self, httpx_mock: HTTPXMock) -> None:
         async def run() -> None:
-            httpx_mock.add_response(url=f"{BASE_URL}/range/{PREFIX}", status_code=500)
+            for _ in range(3):
+                httpx_mock.add_response(url=f"{BASE_URL}/range/{PREFIX}", status_code=500)
             httpx_mock.add_exception(
                 httpx.ReadTimeout("timed out"),
                 url=f"{BASE_URL}/range/{PREFIX}",
