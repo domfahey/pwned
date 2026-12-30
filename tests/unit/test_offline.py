@@ -1074,13 +1074,16 @@ def test_mode_probe_and_lookup_share_one_file(
         handle = original(path, *args, **kwargs)
         if path == dump:
             opens += 1
-            if opens == 2:  # Format sniff, then mode probe.
+            # Format sniff, then mode probe. Windows refuses to rename over an open
+            # file (WinError 5), so the race cannot happen there.
+            if opens == 2 and os.name != "nt":
                 replacement.replace(dump)
         return handle
 
     monkeypatch.setattr(Path, "open", racing_open)
     with OfflinePasswordsClient(dump) as client:
         assert client.check_hash(digest) == 7
+    assert opens == 2  # The lookup reused the mode probe's handle.
 
 
 @pytest.mark.parametrize("bad_count", ["oops", "1_2", "+3", "-1"])

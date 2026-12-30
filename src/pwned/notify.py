@@ -414,12 +414,16 @@ def send_github_issue_notification(
                     list_resp = c.get(issues_url, params=params, headers=headers)
                     list_resp.raise_for_status()
                     existing = decode_response(list_resp)
-                    if not isinstance(existing, list):
-                        break
+                    # Creating an issue on a malformed search result could duplicate one.
+                    if not isinstance(existing, list) or not all(
+                        isinstance(item, dict) for item in existing
+                    ):
+                        raise HIBPError(
+                            "GitHub issue notification failed: invalid search response."
+                        )
                     for item in existing:
                         if (
-                            isinstance(item, dict)
-                            and "pull_request" not in item
+                            "pull_request" not in item
                             and item.get("title") == title
                             and type(item.get("number")) is int
                             and item["number"] > 0
@@ -442,9 +446,7 @@ def send_github_issue_notification(
                     if len(existing) < 100:
                         break
                     numbers = [
-                        item["number"]
-                        for item in existing
-                        if isinstance(item, dict) and type(item.get("number")) is int
+                        item["number"] for item in existing if type(item.get("number")) is int
                     ]
                     if numbers == previous_numbers:
                         raise HIBPError("GitHub returned a repeated issue page.")

@@ -725,7 +725,13 @@ async def _download_offline_db(
         try:
             work_dir.stat()
         except OSError as exc:
-            if exc.errno not in (errno.ENOENT, errno.ENAMETOOLONG):
+            # Windows reports an over-long staging name as ERROR_INVALID_NAME (123). NTFS
+            # allows 255 UTF-16 units, so a longer destination name is invalid itself.
+            staging_only = (
+                getattr(exc, "winerror", None) == 123
+                and len(output_path.name.encode("utf-16-le", "surrogatepass")) <= 510
+            )
+            if exc.errno not in (errno.ENOENT, errno.ENAMETOOLONG) and not staging_only:
                 raise
             digest = hashlib.sha256(os.fsencode(output_path.name)).hexdigest()
             work_dir = output_path.parent / f".pwned-part-{digest}"
