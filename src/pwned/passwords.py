@@ -21,9 +21,13 @@ BASE_URL = "https://api.pwnedpasswords.com"
 
 def _hash_password(password: str, *, ntlm: bool) -> str:
     """Return the uppercase SHA-1 or NTLM hex digest for a password."""
-    if ntlm:
-        return _ntlm_hash(password)
-    return hashlib.sha1(password.encode("utf-8")).hexdigest().upper()  # noqa: S324
+    try:
+        if ntlm:
+            return _ntlm_hash(password)
+        return hashlib.sha1(password.encode("utf-8")).hexdigest().upper()  # noqa: S324
+    except UnicodeEncodeError:
+        # The codec's error holds the whole password and quotes the offending character.
+        raise ValueError("Password contains characters that cannot be encoded.") from None
 
 
 def _validate_prefix(prefix: str) -> str:
