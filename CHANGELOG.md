@@ -7,16 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+### Upgrade notes
+- **Exit codes:** `pwned account` and `pwned password` batch checks and `pwned monitor` now exit non-zero when a lookup fails, with or without `--fail-if-pwned` (for example 3 for a rejected API key, 5 for a rate limit, 6 for a network or server failure). A failed lookup takes priority over exit code 8. Before, they exited 0, or 8 if `--fail-if-pwned` was set and another lookup found something. A `--hashed` batch with an invalid hash now exits 2 instead of 0, or 8 if `--fail-if-pwned` finds something.
+- **New alerts:** using the same file for `--baseline` and `--save-baseline` now reports new exposures. Before, it never did. Scheduled jobs set up this way can start alerting and exiting with code 8.
+- **Vault audits:** when HIBP rejects an account lookup, `pwned audit --check-breaches` now finishes the report and sends any configured webhook, instead of stopping with exit code 2. It then exits 0, or 8 with `--fail-if-pwned`.
+- **Monitor state:** the first `--save-baselines` run writes new account baseline files and leaves the old account files in place. Domain baseline files keep their names. Upgrade every process that shares a history database. See [Monitoring & CI](https://github.com/domfahey/pwned/blob/main/docs/monitoring-and-ci.md) for how old baselines are used.
+- **SMTP alerts:** a username and password now require `use_tls` or `use_ssl`, unless `allow_insecure_auth = true` is set. Otherwise `pwned monitor` rejects the config with exit code 7 and checks nothing.
+- **Dependencies:** the minimum versions of `pydantic`, `pydantic-settings` and `pykeepass` are higher (see Changed).
+
 ### Added
 - Added contributor `.pre-commit-config.yaml` (local `uv run` hooks for ruff and mypy) and `.editorconfig`. Enable the hooks with `uvx pre-commit install`.
 - Added `SafePassword` and `SafePasswordCheck` (used as `Annotated[SecretStr, SafePasswordCheck(...)]`, with optional `min_length`/`max_length`) so Pydantic/FastAPI password fields reject breached passwords without echoing the submitted value in errors raised by this field's breach check. Type errors, errors on other fields or in model validators, and validators or constraints you add to the field still record the input; the Python Library Guide has a FastAPI handler that removes it.
 
 ### Changed
-- Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. CI now tests the minimum versions, the optional extras and the Docker image build.
+- Raised three minimum versions that did not work on Python 3.12: `pydantic>=2.3`, `pydantic-settings>=2.1` and `pykeepass>=4.1`. A manually started Extended CI workflow tests the minimum versions, the optional extras and the Docker image build.
+- `python-dotenv` is now a direct dependency. It was already installed through `pydantic-settings`.
+- The container image is now based on Python 3.13.
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.6.1 tarball.
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
 ### Fixed
+- Batch `account` and `password` checks and `monitor` runs return a non-zero exit code when a lookup fails, so CI jobs no longer pass without having checked anything.
+- `--baseline` and `--save-baseline` can point to the same file. The comparison now happens before the file is replaced.
+- `monitor` saves baselines and history only after notifications succeed, so a failed delivery no longer loses the alert. One failing channel no longer stops the others, and an email refused for some recipients counts as a failed delivery.
+- `pwned audit --check-breaches` and `domain-report` warn when the breach catalog cannot be loaded instead of reporting no correlations.
+- `pwned audit` continues when HIBP rejects an account lookup. It counts the affected accounts in `rejected_accounts` and redacts their addresses.
+- Webhook delivery errors no longer print the webhook URL. Webhook hosts and ports are validated before sending.
+- New exposure history databases are created with owner-only permissions. Existing files keep their permissions.
+- A wrong KeePass master password, an unreadable history database and a corrupt monitor baseline exit with code 7. `monitor` and `account-range` exit 1 instead of 2 when an API response does not match the expected format.
+- Opening an offline dump with the wrong hash mode is an error, also when it has no index. Resuming a single-file download in a different hash mode is refused instead of mixing both hash types.
+- Pwned Passwords responses with malformed lines are not cached and can no longer report a password as clean. A readable match in one is still reported.
+- `--outfile` can no longer replace the `--save-baseline` file, the history database or the output of an `offline` command. Files a command only reads, such as `--baseline` and `--offline-db`, and monitor baselines are not protected when `--force` is used. Without `--force`, a file created while the report is being written is no longer overwritten.
+- `pwned monitor` honors an explicit `--format`, `--json`, `--markdown` or `--no-cache` over the TOML config.
+- `--fail-if-pwned` on domain searches ignores aliases with no findings.
+- SARIF output now includes monitor, domain report, single-password (respecting `--threshold`), paste and account range findings.
+- `pwned serve` releases its port when startup fails.
 - `pwned audit` no longer crashes on a vault password containing an invalid Unicode character (a lone surrogate). It stops with exit code 7 and gives the entry's position. In entry names, usernames and domains, such characters are shown as `?`. Checking such a password through the library raises a `ValueError` that omits it.
 - Error messages and tracebacks no longer include the API key, GitHub token or other header values that the HTTP library rejects.
 - Surrounding whitespace is now stripped from the HIBP API key. Keys, GitHub tokens and PagerDuty routing keys containing whitespace, control or non-ASCII characters are rejected with a message that omits the value (CLI exit code 2; `ValueError` in library use). Surrounding whitespace is also stripped from `HIBP_USER_AGENT`.
@@ -25,27 +52,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline text-dump lookups skip malformed lines (blank rows, missing `:`, non-hex keys, non-digit counts) instead of returning a miss when a binary-search probe lands on one. A matching hash with an unreadable count raises `OSError`.
 - An empty response from the Pwned Passwords service is a failed lookup (CLI exit code 6, `HIBPError` in library use) instead of a clean result, and `offline download` no longer stores it. Self-hosted servers may still return empty ranges.
 - `pwned audit` reports a corrupt KeePass file with exit code 7 instead of a traceback.
-- `str()` and `repr()` of a `ValidationError` raised by validating `EmailNotifyConfig`, `GitHubIssueNotifyConfig`, `MonitorNotifyConfig` or `MonitorConfig` directly no longer include input values such as GitHub tokens, SMTP passwords, or webhook URLs (`hide_input_in_errors`). The error's `errors()` and `json()` still include the input, and so does the text when one of these models is validated inside another model or a `TypeAdapter`. `pwned monitor` config errors already omitted input values.
+- `str()` and `repr()` of a `ValidationError` raised by validating `EmailNotifyConfig`, `GitHubIssueNotifyConfig`, `MonitorNotifyConfig` or `MonitorConfig` directly no longer include input values such as GitHub tokens, SMTP passwords, or webhook URLs (`hide_input_in_errors`). The error's `errors()` and `json()` still include the input, and so does the text when one of these models is validated inside another model or a `TypeAdapter`.
+- `pwned monitor` config errors no longer echo input values. Before, they could print part or all of an SMTP password or GitHub token.
 - `repr()` and `str()` of `MonitorNotifyConfig` and `MonitorConfig` no longer show `webhook_url`, those of `EmailNotifyConfig` no longer show `username`, and those of `GitHubIssueNotifyConfig` no longer show `api_base_url`.
 - GitHub issue notification errors no longer print a username or password embedded in `api_base_url`.
 - SMTP email alerts reject username/password authentication without TLS or SSL unless `allow_insecure_auth` is set. The rule is checked when the config is validated and again by `send_email_notification` before it connects, so a config built with `model_copy(update=...)` or `model_construct()` cannot log in over cleartext. Unauthenticated cleartext SMTP is still allowed.
-- MCP `audit_vault` returns a tool error for CSV and other vault parse failures instead of aborting the `pwned mcp` stdio loop. Error text does not echo vault file contents or passwords. Corrupt compressed 1PUX members are included.
-- A 1PUX export with a corrupt LZMA-compressed member is now reported as an invalid archive by `pwned audit` and the MCP `audit_vault` tool. Before, it raised an unhandled error that ended the `pwned mcp` stdio loop. Other vault parse failures were already tool errors.
+- A CSV parser error (such as an oversized field) or a corrupt compressed 1PUX member no longer ends the `pwned mcp` stdio loop or raises an unhandled error in `pwned audit`. Both are reported as errors that do not echo vault contents or passwords.
 - An unexpected exception in any MCP tool now returns the tool error `Internal error in <tool>.` instead of ending the stdio loop. The exception class and stack frames are written to stderr, without the exception message.
 - Vault and baseline parse errors no longer quote file contents, in `pwned audit`, `--baseline` and MCP. Unsupported Bitwarden cipher and KDF types are quoted only when they are small integers, and a wrong-shaped domain baseline no longer names the alias. Corrupt 1PUX archive errors drop the `zipfile` detail, which could contain file data. Invalid JSON errors give only the line and column. Vault, baseline and wordlist files that are not valid UTF-8 are reported as such, with the file named, and undecodable `pass`, `gopass`, `bw`, `rbw` or `op` output names the command without quoting it.
 - MCP tool errors no longer quote rejected input: validation failures (`diff_baseline` snapshots, API responses) list the error types only, and Unicode errors use a fixed message.
 - `pwned mcp` answers a stdin line that is not valid UTF-8 with a JSON-RPC parse error and keeps serving. Stdin is decoded as UTF-8 whatever the locale.
-- Monitor runs no longer hold the history database write lock while sending notifications. History connections wait up to 30 s for the lock instead of failing after 5 s.
+- History connections wait up to 30 s for the database lock instead of failing after 5 s.
 - GitHub issue notifications with `dedup_title` now fail on a malformed issue search response instead of opening a possibly duplicate issue.
 - Single-file offline downloads on Windows accept destination names of 250 to 255 characters.
-- Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
-- Baseline shape errors now name the file whatever it is called. The file name was left out when the message already contained the text ` in <name>`, for example a domain alias `x in a` checked against a baseline file named `a`. `BaselineError` has a new `path` attribute, set when the message names its file.
+- Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool. The new `BaselineError` is a `ValueError` with a `path` attribute, set when the message names its file.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
 - Failed writes preserve other runs' saved baselines and roll back SQLite history. If restoration fails, the monitor retains backups and reports their location. Overlapping checks cannot overwrite newer findings for the same target.
 - Read-only history reports can calculate legacy changes without migrating the database. For runs with identical timestamps, reports use the recorded target types to narrow the candidates and warn about any remaining ambiguity.
 - Offline directory refreshes support long names, reject overlapping writers and validate lowercase range files before replacing them. Mode conversions preserve user extended attributes on macOS and Linux, retain recovery files if rollback encounters concurrent changes, and prevent false clean lookups during the switch. Reopen clients and restart `pwned serve` after conversion.
 - Monitor runs with `smart_precheck` and stealer logs now stop on a damaged `breaches` value in a domain baseline instead of saving it again.
-- Single-password SARIF respects `--threshold`, rate-limited password batches return exit code 5, and distinct encoded service paths and base URL queries use separate cache entries. Older cache entries refresh on first use.
+- Rate-limited password batches return exit code 5, and distinct encoded service paths and base URL queries use separate cache entries. Older cache entries refresh on first use.
 - Saving and clearing an API key now handles quoted dotenv assignments without changing unrelated settings.
 - Corrected `docs/python-api.md`: `send_webhook_notification` and `send_github_issue_notification` accept `client=` only, not `proxy=`.
 - Documented that the `pwned-audit` pre-commit hook runs in the `manual` stage (`pre-commit run pwned-audit --hook-stage manual`) in `docs/monitoring-and-ci.md`.
@@ -234,7 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/domfahey/pwned/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/domfahey/pwned/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/domfahey/pwned/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/domfahey/pwned/compare/v0.4.1...v0.5.0
