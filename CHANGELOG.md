@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Upgrade notes
+- **Python API:** in `audit_entries` and `async_audit_entries`, a failed account lookup (rate limit, network or server error) no longer raises. Check `AuditSummary.failed_accounts`, or pass `on_lookup_error`. With `check_breaches`, a custom `hibp_client` now also needs `get_subscription_status`.
+- **`audit --check-breaches`:** large vaults take longer, because account lookups now follow your subscription's rate limit. At 10 requests per minute, 300 addresses take about 30 minutes. The MCP `audit_vault` tool follows it too, so a large vault may exceed your MCP client's timeout.
+- **Pwned Passwords outages:** a lasting failure takes at least 1.5 seconds longer to report, because lookups are now retried.
+- **Cache:** the first cache write of each process also deletes expired entries, so it takes longer when the cache is large.
+
 ### Changed
 - The MCP `audit_vault` tool now checks up to 10 passwords at a time instead of one, like `pwned audit`. Account lookups still follow your subscription's rate limit
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.8.0 tarball.
@@ -309,7 +317,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/domfahey/pwned/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/domfahey/pwned/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/domfahey/pwned/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/domfahey/pwned/compare/v0.6.1...v0.7.0
