@@ -42,6 +42,23 @@ def test_keepass_reads_a_real_database(tmp_path: Path) -> None:
     assert entry.domains == ("example.com",)
 
 
+@pytest.mark.parametrize("damage", ["empty", "truncated", "header", "payload"])
+def test_keepass_corrupt_file_is_a_value_error(tmp_path: Path, damage: str) -> None:
+    path = tmp_path / "vault.kdbx"
+    import_module("pykeepass").create_database(str(path), password=MASTER).save()
+    data = bytearray(path.read_bytes())
+    if damage == "empty":
+        data.clear()
+    elif damage == "truncated":
+        del data[len(data) // 2 :]
+    else:
+        data[0 if damage == "header" else -40] ^= 0xFF
+    path.write_bytes(data)
+
+    with pytest.raises(ValueError, match="Could not read .* as a KeePass database"):
+        parse_keepass(path, master_password=MASTER)
+
+
 def test_keepass_wrong_password_is_a_value_error(tmp_path: Path) -> None:
     path = tmp_path / "vault.kdbx"
     import_module("pykeepass").create_database(str(path), password=MASTER).save()

@@ -87,7 +87,11 @@ class _MalformedRangeError(HIBPError):
         self.matches = _parse_range_response(text, suffix_length=suffix_length, skip_invalid=True)
 
 
-def _validated_range(text: str, *, ntlm: bool) -> dict[str, int]:
+def _validated_range(text: str, *, ntlm: bool, base: httpx.URL) -> dict[str, int]:
+    # Every range on the official service has matches, so an empty one means the lookup
+    # failed. A self-hosted server with a partial dump can have empty ranges.
+    if not text.strip() and base.host == httpx.URL(BASE_URL).host:
+        raise HIBPError("Empty password range response")
     width = 27 if ntlm else 35
     try:
         return _parse_range_response(text, suffix_length=width)
@@ -95,12 +99,14 @@ def _validated_range(text: str, *, ntlm: bool) -> dict[str, int]:
         raise _MalformedRangeError(text, suffix_length=width) from exc
 
 
-def _cached_range(cache: ResponseCache, key: str, *, ntlm: bool) -> dict[str, int] | None:
+def _cached_range(
+    cache: ResponseCache, key: str, *, ntlm: bool, base: httpx.URL
+) -> dict[str, int] | None:
     cached = cache.get(key)
     if cached is None:
         return None
     try:
-        return _validated_range(cached.decode("utf-8"), ntlm=ntlm)
+        return _validated_range(cached.decode("utf-8"), ntlm=ntlm, base=base)
     except HIBPError:
         # Earlier versions cached unvalidated responses. Refetch to repair the entry.
         return None
@@ -151,7 +157,7 @@ class PwnedPasswordsClient:
         normalized_prefix = _validate_prefix(prefix)
         if self._cache is not None:
             cache_key = _range_cache_key(self._client.base_url, normalized_prefix, ntlm=ntlm)
-            cached = _cached_range(self._cache, cache_key, ntlm=ntlm)
+            cached = _cached_range(self._cache, cache_key, ntlm=ntlm, base=self._client.base_url)
             if cached is not None:
                 return cached
         headers, params = _build_range_request_args(ntlm=ntlm, pad=pad)
@@ -169,7 +175,7 @@ class PwnedPasswordsClient:
             raise HIBPError(f"Request failed: {detail}") from cause
         if resp.status_code != 200:
             raise _range_http_error(resp)
-        counts = _validated_range(resp.text, ntlm=ntlm)
+        counts = _validated_range(resp.text, ntlm=ntlm, base=self._client.base_url)
         if self._cache is not None:
             self._cache.set(cache_key, resp.text.encode("utf-8"))
         return counts
@@ -271,7 +277,7 @@ class AsyncPwnedPasswordsClient:
         normalized_prefix = _validate_prefix(prefix)
         if self._cache is not None:
             cache_key = _range_cache_key(self._client.base_url, normalized_prefix, ntlm=ntlm)
-            cached = _cached_range(self._cache, cache_key, ntlm=ntlm)
+            cached = _cached_range(self._cache, cache_key, ntlm=ntlm, base=self._client.base_url)
             if cached is not None:
                 return cached
         headers, params = _build_range_request_args(ntlm=ntlm, pad=pad)
@@ -289,7 +295,7 @@ class AsyncPwnedPasswordsClient:
             raise HIBPError(f"Request failed: {detail}") from cause
         if resp.status_code != 200:
             raise _range_http_error(resp)
-        counts = _validated_range(resp.text, ntlm=ntlm)
+        counts = _validated_range(resp.text, ntlm=ntlm, base=self._client.base_url)
         if self._cache is not None:
             self._cache.set(cache_key, resp.text.encode("utf-8"))
         return counts

@@ -25,6 +25,9 @@ from pwned.passwords import (
     _validate_prefix,
 )
 
+# The service never returns an empty range; a padded one has rows with a count of 0.
+CLEAN_RANGE = "0" * 35 + ":0\n"
+
 SHA1_PASSWORD = hashlib.sha1(b"password").hexdigest().upper()
 PREFIX = SHA1_PASSWORD[:5]
 SUFFIX = SHA1_PASSWORD[5:]
@@ -127,7 +130,7 @@ class TestCheckPassword:
     @pytest.mark.parametrize(
         ("body", "expected"),
         [
-            ("", 0),
+            (CLEAN_RANGE, 0),
             (f"\n   \nNO_COLON_LINE\n{SUFFIX}:5\n", 5),
             (f"{SUFFIX.lower()}:123\n", 123),
             (f"  {SUFFIX}:7  \r\n", 7),
@@ -150,20 +153,20 @@ class TestCheckPassword:
     def test_ntlm_and_pad_defaults_and_opt_out(
         self, client: PwnedPasswordsClient, httpx_mock: HTTPXMock
     ) -> None:
-        httpx_mock.add_response(text="")
+        httpx_mock.add_response(text=CLEAN_RANGE)
         client.check_password("password")
         req1 = httpx_mock.get_request()
         assert req1 is not None
         assert req1.headers["Add-Padding"] == "true"
         assert "mode" not in req1.url.params
 
-        httpx_mock.add_response(text="")
+        httpx_mock.add_response(text=CLEAN_RANGE)
         client.check_password("password", pad=False)
         req2 = httpx_mock.get_requests()[-1]
         assert "Add-Padding" not in req2.headers
         assert "mode" not in req2.url.params
 
-        httpx_mock.add_response(text="")
+        httpx_mock.add_response(text="0" * 27 + ":0\n")
         client.check_password("password", ntlm=True, pad=True)
         req3 = httpx_mock.get_requests()[-1]
         assert req3.headers["Add-Padding"] == "true"
@@ -171,7 +174,7 @@ class TestCheckPassword:
 
     def test_default_user_agent_and_explicit_close(self, httpx_mock: HTTPXMock) -> None:
         c = PwnedPasswordsClient()
-        httpx_mock.add_response(text="")
+        httpx_mock.add_response(text=CLEAN_RANGE)
         c.check_password("password")
         req = httpx_mock.get_request()
         assert req is not None
@@ -380,7 +383,7 @@ class TestIsPwned:
         threshold: int,
         expected: bool,
     ) -> None:
-        body = f"{SUFFIX}:{count}\n" if count > 0 else ""
+        body = f"{SUFFIX}:{count}\n" if count > 0 else CLEAN_RANGE
         httpx_mock.add_response(url=f"{BASE_URL}/range/{PREFIX}", text=body)
         assert client.is_pwned("password", threshold=threshold) is expected
 
@@ -661,7 +664,7 @@ class TestIsHashPwned:
         threshold: int,
         expected: bool,
     ) -> None:
-        body = f"{SUFFIX}:{count}\n" if count > 0 else ""
+        body = f"{SUFFIX}:{count}\n" if count > 0 else CLEAN_RANGE
         httpx_mock.add_response(url=f"{BASE_URL}/range/{PREFIX}", text=body)
         assert client.is_hash_pwned(SHA1_PASSWORD, threshold=threshold) is expected
 
@@ -701,7 +704,7 @@ class TestAsyncHashMethods:
             )
             httpx_mock.add_response(
                 url=f"{BASE_URL}/range/{PREFIX}",
-                text="",
+                text=CLEAN_RANGE,
             )
             httpx_mock.add_response(
                 url=httpx.URL(f"{BASE_URL}/range/{ntlm[:5]}", params={"mode": "ntlm"}),
