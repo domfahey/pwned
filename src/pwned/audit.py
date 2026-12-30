@@ -297,6 +297,9 @@ def _decode_bw_cipher_parts(cipher_string: str) -> tuple[bytes, bytes, bytes]:
 def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[AuditEntry]:
     """Parse a password-protected Bitwarden encrypted JSON export."""
     try:
+        from cryptography.exceptions import (  # type: ignore[import-not-found]
+            InvalidSignature,
+        )
         from cryptography.hazmat.primitives import (  # type: ignore[import-not-found]
             hashes,
             hmac,
@@ -412,23 +415,34 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
     enc_key = HKDFExpand(algorithm=hashes.SHA256(), length=32, info=b"enc").derive(master_key)
     mac_key = HKDFExpand(algorithm=hashes.SHA256(), length=32, info=b"mac").derive(master_key)
 
-    def _decrypt(cipher_string: str) -> bytes:
+    def _decrypt(cipher_string: str, *, signature_error: str) -> bytes:
         iv, ct, mac = _decode_bw_cipher_parts(cipher_string)
         mac_verifier = hmac.HMAC(mac_key, hashes.SHA256())
         mac_verifier.update(iv + ct)
         try:
             mac_verifier.verify(mac)
+        except InvalidSignature as exc:
+            raise ValueError(signature_error) from exc
+        try:
             decryptor = Cipher(algorithms.AES(enc_key), modes.CBC(iv)).decryptor()
             padded = decryptor.update(ct) + decryptor.finalize()
             unpadder = PKCS7(128).unpadder()
             return bytes(unpadder.update(padded) + unpadder.finalize())
-        except Exception as exc:
-            raise ValueError(
-                "Invalid master password or corrupted Bitwarden encrypted export."
-            ) from exc
+        except ValueError as exc:
+            # The signature matched, so whatever wrote the file encrypted it wrongly.
+            raise ValueError("Malformed encrypted data in Bitwarden encrypted export.") from exc
 
-    _decrypt(enc_validation)
-    decrypted_raw = _decrypt(encrypted_data)
+    _decrypt(
+        enc_validation,
+        signature_error="Invalid master password or corrupted Bitwarden encrypted export.",
+    )
+    decrypted_raw = _decrypt(
+        encrypted_data,
+        signature_error=(
+            "The master password is correct, but the vault data in the Bitwarden encrypted "
+            "export is corrupted. Export the vault again."
+        ),
+    )
     try:
         decrypted_data = json.loads(decrypted_raw.decode("utf-8"))
     except (ValueError, RecursionError) as exc:

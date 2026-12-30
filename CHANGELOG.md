@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.9.0 tarball.
 
+### Fixed
+- A damaged Bitwarden encrypted export is no longer always reported as "Invalid master password". If the password is right and only the vault data is damaged, the error now says so
+
 ## [0.9.0] - 2026-12-30
 
 ### Upgrade notes

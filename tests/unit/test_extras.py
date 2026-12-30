@@ -67,7 +67,7 @@ def test_keepass_wrong_password_is_a_value_error(tmp_path: Path) -> None:
         parse_keepass(path, master_password="wrong-" + MASTER)
 
 
-def _bitwarden_export(kdf_type: int) -> dict[str, object]:
+def _bitwarden_export(kdf_type: int, damage: str = "") -> dict[str, object]:
     """Encrypt a vault the way Bitwarden does, independently of the code under test."""
     primitives = "cryptography.hazmat.primitives"
     ciphers = import_module(f"{primitives}.ciphers")
@@ -89,12 +89,18 @@ def _bitwarden_export(kdf_type: int) -> dict[str, object]:
     enc_key = hmac.digest(key, b"enc\x01", "sha256")
     mac_key = hmac.digest(key, b"mac\x01", "sha256")
 
-    def encrypt(plaintext: bytes) -> str:
+    def encrypt(plaintext: bytes, damage: str = "") -> str:
         iv = b"0123456789abcdef"
         padding = 16 - len(plaintext) % 16
         cipher = ciphers.Cipher(ciphers.algorithms.AES(enc_key), ciphers.modes.CBC(iv)).encryptor()
-        body = cipher.update(plaintext + bytes([padding]) * padding) + cipher.finalize()
-        parts = (iv, body, hmac.digest(mac_key, iv + body, "sha256"))
+        end = b"\0" if damage == "padding" else bytes([padding])
+        body = cipher.update(plaintext + end * padding) + cipher.finalize()
+        if damage == "length":
+            body = body[:-1]
+        mac = hmac.digest(mac_key, iv + body, "sha256")
+        if damage == "data":
+            body = bytes([body[0] ^ 1]) + body[1:]
+        parts = (iv, body, mac)
         return "2." + "|".join(base64.b64encode(part).decode() for part in parts)
 
     login = {"username": "alice", "password": "hunter2", "uris": [{"uri": "https://example.com"}]}
@@ -108,7 +114,7 @@ def _bitwarden_export(kdf_type: int) -> dict[str, object]:
         "kdfMemory": memory_mib,
         "kdfParallelism": lanes,
         "encKeyValidation_DO_NOT_EDIT": encrypt(b"validation"),
-        "data": encrypt(json.dumps(vault).encode()),
+        "data": encrypt(json.dumps(vault).encode(), damage),
     }
 
 
@@ -121,6 +127,23 @@ def test_crypto_decrypts_a_bitwarden_export(tmp_path: Path, kdf_type: int) -> No
     assert (entry.name, entry.username, entry.password) == ("Example", "alice", "hunter2")
     with pytest.raises(ValueError, match="Invalid master password"):
         parse_bitwarden_encrypted_json(path, master_password="wrong")
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        ("data", "The master password is correct, but the vault data"),
+        ("padding", "Malformed encrypted data"),
+        ("length", "Malformed encrypted data"),
+    ],
+)
+def test_crypto_damaged_bitwarden_export_is_not_blamed_on_the_password(
+    tmp_path: Path, damage: str, message: str
+) -> None:
+    path = tmp_path / "export.json"
+    path.write_text(json.dumps(_bitwarden_export(0, damage)), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"^{message}"):
+        parse_bitwarden_encrypted_json(path, master_password=MASTER)
 
 
 def test_strength_uses_zxcvbn() -> None:
