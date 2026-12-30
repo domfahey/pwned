@@ -198,15 +198,17 @@ asyncio.run(main())
 ### Pydantic / FastAPI Password Validator
 
 ```python
-from typing import Annotated
-from pydantic import AfterValidator, BaseModel
-from pwned import make_password_validator
-
-SafePassword = Annotated[str, AfterValidator(make_password_validator(threshold=1))]
+from pydantic import BaseModel
+from pwned import SafePassword
 
 class SignupForm(BaseModel):
     username: str
     password: SafePassword
+
+# password is a SecretStr; errors raised by this field's breach check omit the submitted value.
+# Type errors, errors on other fields and any validator or constraint you add still record the
+# input: see the Python Library Guide for a FastAPI handler that removes it.
+# SignupForm.model_validate({"username": "a", "password": "..."}).password.get_secret_value()
 ```
 
 ## Monitoring, CI/CD & GitHub Action
