@@ -286,7 +286,7 @@ pre-commit run pwned-audit --hook-stage manual --files vault.json
 
 ## Model Context Protocol (MCP)
 
-`pwned` complements HIBP's [official remote MCP server](https://haveibeenpwned.com/Docs/MCP) (`https://haveibeenpwned.com/mcp`) with a built-in, zero-dependency **local stdio MCP server** (`pwned mcp`) for workflows where plaintext passwords or internal vaults must never leave your machine (`check_password_hash`, `audit_vault`, `diff_baseline`, `lookup_breach`, `check_account_range`):
+`pwned` complements HIBP's [official remote MCP server](https://haveibeenpwned.com/Docs/MCP) (`https://haveibeenpwned.com/mcp`) with a built-in, zero-dependency **local stdio MCP server** (`pwned mcp`) for workflows where plaintext passwords or internal vaults must never leave your machine (`check_password_hash`, `audit_vault`, `diff_baseline`, `lookup_breach`, `check_account_range`). A failed tool call returns an `isError` result and the server keeps running:
 
 ```json
 {

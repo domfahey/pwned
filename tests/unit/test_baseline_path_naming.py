@@ -43,7 +43,7 @@ TEST_KEY = "00000000000000000000000000000000"
 STOCK_CASES = [
     ("a", "Baseline breaches must be a JSON array."),
     ("object", "Baseline search result must be a JSON object."),
-    ("prev.json", "Baseline breaches for alias 'ops' must be a JSON array."),
+    ("prev.json", "Baseline breaches for each alias must be a JSON array."),
 ]
 
 
@@ -87,7 +87,7 @@ def test_alias_that_reads_like_a_path_does_not_hide_the_file() -> None:
     with pytest.raises(BaselineError) as excinfo, baseline_file_errors(path):
         diff_domain_breaches({alias: ["Adobe"]}, {alias: "Adobe"})
     assert str(excinfo.value) == (
-        f"Invalid baseline {path}: Baseline breaches for alias {alias!r} must be a JSON array."
+        f"Invalid baseline {path}: Baseline breaches for each alias must be a JSON array."
     )
 
 
@@ -219,7 +219,7 @@ def test_cli_domain_baseline_names_a_relative_file(
     assert result.exit_code == 7
     assert result.stderr == (
         f"Error: Invalid baseline {Path(name)}: "
-        f"Baseline breaches for alias {alias!r} must be a JSON array.\n"
+        f"Baseline breaches for each alias must be a JSON array.\n"
     )
 
 
@@ -247,7 +247,7 @@ def test_cli_domain_baseline_names_a_relative_file(
             "domain",
             {"ops": "Adobe"},
             {"ops": ["Adobe"]},
-            "Baseline breaches for alias 'ops' must be a JSON array.",
+            "Baseline breaches for each alias must be a JSON array.",
             id="domain",
         ),
         pytest.param(
@@ -288,8 +288,7 @@ def test_mcp_diff_baseline_alias_that_reads_like_a_path(
     is_error, text = _diff_tool(MCPServer(), name, "current.json", "domain")
     assert is_error
     assert (
-        f"Invalid baseline {Path(name)}: "
-        f"Baseline breaches for alias {alias!r} must be a JSON array."
+        f"Invalid baseline {Path(name)}: Baseline breaches for each alias must be a JSON array."
     ) in text
 
 
@@ -346,7 +345,7 @@ def test_monitor_domain_alias_error_is_named_once(tmp_path: Path, tricky: bool) 
     _assert_named_once(
         excinfo.value,
         path,
-        f"Invalid baseline {path}: Baseline breaches for alias {alias!r} must be a JSON array.",
+        f"Invalid baseline {path}: Baseline breaches for each alias must be a JSON array.",
     )
 
 

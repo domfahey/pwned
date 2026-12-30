@@ -297,8 +297,9 @@ def test_diff_domain_breaches_invalid_previous_type_raises_value_error(previous:
 
 @pytest.mark.parametrize("value", ["not-a-list", None, {}, 0, "", False])
 def test_diff_domain_breaches_invalid_alias_value_raises_baseline_error(value: Any) -> None:
-    with pytest.raises(BaselineError, match="alias 'admin' must be a JSON array"):
+    with pytest.raises(BaselineError) as excinfo:
         diff_domain_breaches({"admin": ["Adobe"]}, {"admin": value})
+    assert str(excinfo.value) == "Baseline breaches for each alias must be a JSON array."
 
 
 def test_apply_baseline_names_the_file_with_the_wrong_shape(tmp_path: Path) -> None:
@@ -358,3 +359,14 @@ def test_relative_baseline_name_matching_field_still_identifies_file(
     with pytest.raises(BaselineError, match="Invalid baseline breaches:"):
         apply_baseline([Breach(Name="Demo")], path, path, diff_breaches)
     assert load_baseline(path) == {}
+
+
+def test_load_baseline_undecodable_file_does_not_quote_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_bytes(b'["\xff"]')
+    with pytest.raises(BaselineError, match="Invalid baseline JSON") as excinfo:
+        load_baseline(path)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "UTF-8" in message
+    assert "0xff" not in message

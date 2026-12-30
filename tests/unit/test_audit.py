@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac as std_hmac
 import json
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -1102,6 +1103,43 @@ class TestParseBitwardenEncryptedJson:
         with pytest.raises(ValueError):
             parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
 
+    @pytest.mark.parametrize(
+        ("field", "value", "message"),
+        [
+            (
+                "encKeyValidation_DO_NOT_EDIT",
+                "S3CRET-hunter2.zzz",
+                "Unsupported Bitwarden cipher type.",
+            ),
+            ("data", "31415926535.zzz", "Unsupported Bitwarden cipher type."),
+            ("data", "7.zzz", "Unsupported Bitwarden cipher type: '7'."),
+            ("kdfType", "S3CRET-hunter2", "Unsupported Bitwarden KDF type ("),
+            ("kdfType", ["S3CRET-hunter2"], "Unsupported Bitwarden KDF type ("),
+            ("kdfType", 31415926535, "Unsupported Bitwarden KDF type ("),
+            ("kdfType", 2, "Unsupported Bitwarden KDF type: 2 ("),
+        ],
+    )
+    def test_unsupported_type_errors_quote_only_small_integers(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        field: str,
+        value: object,
+        message: str,
+    ) -> None:
+        _install_fake_cryptography(monkeypatch)
+        payload = {**_make_bw_encrypted_payload({"items": []}), field: value}
+        export_file = tmp_path / "bw_enc.json"
+        export_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(ValueError) as excinfo:
+            parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
+
+        text = str(excinfo.value)
+        assert text.startswith(message)
+        assert "S3CRET" not in text
+        assert "31415926535" not in text
+
     def test_valid_argon2id_encrypted_json_decrypts_and_parses_items(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1715,6 +1753,7 @@ class TestParsePassAndGopass:
             *,
             capture_output: bool,
             text: bool,
+            errors: str,
             check: bool,
             env: dict[str, str],
         ) -> SimpleNamespace:
@@ -1792,6 +1831,7 @@ class TestParsePassAndGopass:
             *,
             capture_output: bool,
             text: bool,
+            errors: str,
             check: bool,
             env: dict[str, str],
         ) -> SimpleNamespace:
@@ -1850,6 +1890,33 @@ class TestParsePassAndGopass:
         monkeypatch.setattr("pwned.audit.subprocess.run", _ls_ok_show_fail)
         with pytest.raises(RuntimeError, match="exit code 3"):
             parse_gopass_store()
+
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+    def test_parse_gopass_store_undecodable_output_names_entry_without_bytes(
+        self, monkeypatch: pytest.MonkeyPatch, stream: str
+    ) -> None:
+        # 0x81 is invalid in both UTF-8 and cp1252, the usual Windows locale encoding.
+        script = (
+            "import sys\n"
+            "if sys.argv[1] == 'ls':\n"
+            "    print('work/jira')\n"
+            "else:\n"
+            f"    sys.{stream}.buffer.write(b'hunter2\\x81\\n')\n"
+        )
+        real_run = subprocess.run
+
+        def run_script(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return real_run([sys.executable, "-c", script, *cmd[1:]], **kwargs)
+
+        monkeypatch.setattr("pwned.audit.shutil.which", lambda _: "gopass")
+        monkeypatch.setattr("pwned.audit.subprocess.run", run_script)
+
+        with pytest.raises(ValueError) as excinfo:
+            parse_gopass_store()
+
+        assert type(excinfo.value) is ValueError
+        assert str(excinfo.value) == "gopass show work/jira returned output that is not valid text."
+        assert excinfo.value.__context__ is None
 
 
 class TestLoadExportWave2A:
@@ -3937,3 +4004,97 @@ def test_1pux_corrupt_deflate_stream_reports_invalid_archive(tmp_path: Path) -> 
     path.write_bytes(data)
     with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive"):
         load_export(path, source="1password-1pux")
+
+
+def _stored_1pux(path: Path, payload: bytes, compression: int = zipfile.ZIP_STORED) -> bytearray:
+    with zipfile.ZipFile(path, "w", compression=compression) as archive:
+        archive.writestr("export.data", payload)
+    return bytearray(path.read_bytes())
+
+
+def test_1pux_corrupt_local_header_does_not_echo_file_data(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    data = _stored_1pux(path, b'{"accounts":[],"password":"S3CRET-hunter2"}')
+    # A longer local-header name length makes zipfile quote file data as the "name".
+    data[26:28] = (70).to_bytes(2, "little")
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive") as excinfo:
+        load_export(path, source="1password-1pux")
+    message = str(excinfo.value)
+    assert "S3CRET" not in message
+    assert "accounts" not in message
+    assert str(path) in message
+    assert isinstance(excinfo.value.__cause__, zipfile.BadZipFile)
+
+
+def test_1pux_corrupt_lzma_stream_reports_invalid_archive(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    data = _stored_1pux(path, b'{"accounts":[]}' + b"x" * 200, zipfile.ZIP_LZMA)
+    start = data.index(b"export.data") + len(b"export.data")
+    data[start : start + 8] = b"\x00" * 8
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive") as excinfo:
+        load_export(path, source="1password-1pux")
+    assert str(path) in str(excinfo.value)
+
+
+def test_1pux_unsupported_compression_reports_invalid_archive(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    data = _stored_1pux(path, b'{"accounts":[]}')
+    central = data.index(b"PK\x01\x02")
+    data[8:10] = data[central + 10 : central + 12] = (99).to_bytes(2, "little")
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid 1PUX ZIP archive"):
+        load_export(path, source="1password-1pux")
+
+
+@pytest.mark.parametrize(
+    ("source", "payload"),
+    [
+        ("bitwarden-json", b'{"items":[],"password":"s3cret-\xff"}'),
+        ("csv", b"name,password\ns3cret-\xff,x\n"),
+        ("pwdump", b"user:1:aa:s3cret-\xff:::\n"),
+    ],
+)
+def test_undecodable_export_error_names_file_without_quoting_bytes(
+    tmp_path: Path,
+    source: ExportSource,
+    payload: bytes,
+) -> None:
+    path = tmp_path / "export.dat"
+    path.write_bytes(payload)
+    with pytest.raises(ValueError, match="UTF-8") as excinfo:
+        load_export(path, source=source)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "0xff" not in message
+    assert "position" not in message
+    assert isinstance(excinfo.value.__cause__, UnicodeDecodeError)
+
+
+def test_1pux_undecodable_json_error_does_not_quote_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "export.1pux"
+    path.write_bytes(_stored_1pux(path, b'{"accounts":[],"password":"s3cret-\xff"}'))
+    with pytest.raises(ValueError, match="Invalid 1PUX JSON") as excinfo:
+        load_export(path, source="1password-1pux")
+    assert "0xff" not in str(excinfo.value)
+    assert str(path) in str(excinfo.value)
+
+
+def test_invalid_json_export_error_gives_position_only(tmp_path: Path) -> None:
+    path = tmp_path / "export.json"
+    path.write_text('{"items": [\n  {"password": "s3cret" oops}\n]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid JSON") as excinfo:
+        load_export(path, source="bitwarden-json")
+    message = str(excinfo.value)
+    assert message.endswith(": syntax error at line 2 column 25.")
+    assert "s3cret" not in message
+    assert isinstance(excinfo.value.__cause__, json.JSONDecodeError)
+
+
+def test_json_export_with_oversized_integer_reports_invalid_json(tmp_path: Path) -> None:
+    path = tmp_path / "export.json"
+    path.write_text('{"items": ' + "9" * 5000 + "}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid JSON") as excinfo:
+        load_export(path, source="bitwarden-json")
+    assert str(excinfo.value) == f"Invalid JSON in {path}: not valid JSON."

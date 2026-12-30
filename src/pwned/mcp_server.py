@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import sys
-from collections.abc import Callable
+import traceback
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -276,6 +278,43 @@ def _get_positive_int(args: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
+def _validation_summary(exc: ValidationError) -> str:
+    """Summarize a pydantic error by count and error type, without input values or locations."""
+    errors = exc.errors()
+    kinds = ", ".join(sorted({str(error["type"]) for error in errors}))
+    noun = "validation error" if len(errors) == 1 else "validation errors"
+    return f"{len(errors)} {noun}: {kinds}"
+
+
+def _report_unexpected_error(tool: str, exc: Exception) -> None:
+    """Write the exception class and stack frames to stderr, without its message or locals."""
+    lines = [f"pwned mcp: unexpected {type(exc).__name__} in tool {tool!r}"]
+    lines.extend(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(exc.__traceback__, limit=None)
+    )
+    with contextlib.suppress(OSError, ValueError):
+        sys.stderr.write("\n".join(lines) + "\n")
+        sys.stderr.flush()
+
+
+def _tool_error_text(tool: str, exc: Exception) -> str:
+    """Return a tool error string that does not echo file contents or passwords."""
+    # UnicodeError and ValidationError are ValueErrors whose messages quote the input.
+    if isinstance(exc, UnicodeError):
+        return "Input contains text that is not valid UTF-8."
+    if isinstance(exc, ValidationError):
+        return f"Data did not match the expected format ({_validation_summary(exc)})."
+    if isinstance(exc, ValueError | OSError | RuntimeError | HIBPError):
+        # Messages from this package and the OS name paths, settings, arguments, entry names
+        # and kinds of failure, not file contents. A failed store CLI's stderr is passed
+        # through. A library's own ValueError is shown as is, so wrap one that can quote input
+        # where it is raised.
+        return str(exc)
+    _report_unexpected_error(tool, exc)
+    return f"Internal error in {tool}."
+
+
 class MCPServer:
     """Zero-dependency, privacy-first local JSON-RPC 2.0 MCP server for pwned."""
 
@@ -415,22 +454,32 @@ class MCPServer:
         previous = load_baseline(baseline_path)
         current_raw = load_baseline(current_path)
 
+        current: Any
+        try:
+            if kind == "breaches":
+                current = _breaches_adapter.validate_python(current_raw)
+            elif kind == "domain":
+                current = _domain_breaches_adapter.validate_python(current_raw)
+            elif kind == "search":
+                current = SearchResult.model_validate(current_raw)
+            else:
+                current = _account_batch_adapter.validate_python(current_raw)
+        except ValidationError as exc:
+            # pydantic's own message quotes the values it rejected, which come from the file.
+            raise ValueError(
+                f"{current_path} does not hold valid {kind!r} data ({_validation_summary(exc)})."
+            ) from exc
+
         diffed: Any
         with baseline_file_errors(baseline_path):
             if kind == "breaches":
-                diffed = diff_breaches(_breaches_adapter.validate_python(current_raw), previous)
+                diffed = diff_breaches(current, previous)
             elif kind == "domain":
-                diffed = diff_domain_breaches(
-                    _domain_breaches_adapter.validate_python(current_raw),
-                    previous,
-                )
+                diffed = diff_domain_breaches(current, previous)
             elif kind == "search":
-                diffed = diff_search_result(SearchResult.model_validate(current_raw), previous)
+                diffed = diff_search_result(current, previous)
             else:
-                diffed = diff_account_batch(
-                    _account_batch_adapter.validate_python(current_raw),
-                    previous,
-                )
+                diffed = diff_account_batch(current, previous)
         return serialize(diffed)
 
     def _tool_lookup_breach(self, arguments: dict[str, Any]) -> Any:
@@ -476,10 +525,14 @@ class MCPServer:
 
         try:
             tool_result = handler(arguments)
-        except (ValueError, OSError, RuntimeError, HIBPError, ValidationError) as exc:
+        except MemoryError:
+            raise
+        except Exception as exc:
+            # A failed tool call must never end the stdio loop, whatever the exception.
+            text = _tool_error_text(name, exc)
             return _result_response(
                 req_id,
-                {"content": [{"type": "text", "text": str(exc)}], "isError": True},
+                {"content": [{"type": "text", "text": text}], "isError": True},
             )
 
         return _result_response(
@@ -529,6 +582,24 @@ class MCPServer:
         return _error_response(req_id, -32601, "Method not found")
 
 
+def _read_lines(reader: TextIO) -> Iterator[str | None]:
+    """Yield each input line, or None for a line that is not valid UTF-8.
+
+    A text stream raises on undecodable bytes and loses the lines read along with them, so a
+    stream with a binary ``buffer`` (such as ``sys.stdin``) is decoded here one line at a time.
+    MCP stdio messages are UTF-8 whatever the stream's own encoding.
+    """
+    buffer = getattr(reader, "buffer", None)
+    if buffer is None:
+        yield from reader
+        return
+    for raw_line in buffer:
+        try:
+            yield raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            yield None
+
+
 def serve_stdio(
     server: MCPServer,
     *,
@@ -539,16 +610,20 @@ def serve_stdio(
     reader = sys.stdin if in_stream is None else in_stream
     writer = sys.stdout if out_stream is None else out_stream
 
-    for raw_line in reader:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except (ValueError, RecursionError) as exc:
-            response: dict[str, Any] | None = _error_response(None, -32700, f"Parse error: {exc}")
+    for raw_line in _read_lines(reader):
+        response: dict[str, Any] | None
+        if raw_line is None:
+            response = _error_response(None, -32700, "Parse error: not valid UTF-8")
         else:
-            response = server.handle_message(message)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError) as exc:
+                response = _error_response(None, -32700, f"Parse error: {exc}")
+            else:
+                response = server.handle_message(message)
 
         if response is not None:
             writer.write(json.dumps(response) + "\n")

@@ -740,3 +740,11 @@ def test_report_cannot_replace_saved_baseline(
     assert result.exit_code == 2
     assert "--outfile" in result.stderr
     assert not Path("snapshot").exists()
+
+
+def test_undecodable_wordlist_names_the_file_without_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "words.txt"
+    path.write_bytes(b"s3cret-\xff\n")
+    with pytest.raises(ValueError) as excinfo:
+        load_custom_wordlist(path)
+    assert str(excinfo.value) == f"Could not decode {path} as UTF-8."

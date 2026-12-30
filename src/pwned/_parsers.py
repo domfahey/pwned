@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 import struct
 from collections.abc import Iterable
@@ -218,3 +219,18 @@ def parse_pwdump_records(lines: Iterable[str]) -> list[tuple[str, str, str, str]
 def parse_pwdump_lines(lines: Iterable[str]) -> list[tuple[str, str, str]]:
     """Parse impacket secretsdump / pwdump lines into (domain, username, nt_hash_upper) tuples."""
     return [(domain, username, nt) for domain, username, _lm, nt in parse_pwdump_records(lines)]
+
+
+def describe_json_error(exc: BaseException) -> str:
+    """Describe why JSON text failed to load without quoting any of the input.
+
+    The standard messages can include bytes or characters of the document, which may be a
+    password vault. This keeps only the position of a syntax error.
+    """
+    if isinstance(exc, UnicodeError):
+        return "not valid UTF-8"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"syntax error at line {exc.lineno} column {exc.colno}"
+    if isinstance(exc, RecursionError):
+        return "nested too deeply"
+    return "not valid JSON"
