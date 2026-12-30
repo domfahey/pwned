@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.1 tarball.
+- The `pwned mcp` tool `audit_vault` and its docs now say that `check_breaches` sends the vault's email addresses to Have I Been Pwned when an API key is configured. It is still off by default.
+
+### Fixed
+- Audit findings no longer include credentials from a URL. When a browser or password-manager CSV entry has no name, its URL is used, so `https://user:password@host` appeared in reports and in `pwned mcp` results.
 
 ## [0.7.1] - 2026-12-30
 
