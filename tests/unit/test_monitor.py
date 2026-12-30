@@ -2685,7 +2685,7 @@ def test_committed_snapshot_uses_the_timestamp_taken_before_notification(
 ) -> None:
     db = tmp_path / "history.db"
     issued: list[datetime] = []
-    issued_before_report: list[datetime] = []
+    issued_before_notification: list[datetime] = []
 
     class _Clock(datetime):
         @classmethod
@@ -2694,15 +2694,20 @@ def test_committed_snapshot_uses_the_timestamp_taken_before_notification(
             issued.append(datetime(2020, 1, 1, 0, len(issued), tzinfo=UTC))
             return issued[-1]  # type: ignore[return-value]
 
-    def on_report(report: MonitorReport) -> None:
-        issued_before_report.extend(issued)
+    def webhook(*args: Any, **kwargs: Any) -> bool:
+        issued_before_notification.extend(issued)
+        return True
 
+    cfg = _account_config(
+        db, notify=MonitorNotifyConfig(webhook_url="https://hooks.example.test/alert")
+    )
     monkeypatch.setattr(monitor_module, "datetime", _Clock)
-    run_monitor(_account_config(db), _client_finding("Adobe"), on_report=on_report)
-    assert issued_before_report
+    monkeypatch.setattr(monitor_module, "send_webhook_notification", webhook)
+    run_monitor(cfg, _client_finding("Adobe"))
+    assert issued_before_notification
     with ExposureHistoryStore(db) as store:
         committed = store.list_exposures()[0].first_seen_at
-    assert committed in [reading.isoformat() for reading in issued_before_report]
+    assert committed in [reading.isoformat() for reading in issued_before_notification]
 
 
 def test_failed_on_report_leaves_history_uncommitted(tmp_path: Path) -> None:
