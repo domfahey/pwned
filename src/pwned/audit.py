@@ -451,6 +451,9 @@ def _extract_row_domains(
     return _collect_domains(raw_urls)
 
 
+_URL_USERINFO_RE = re.compile(r"^(\s*[A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
+
+
 def _parse_csv_columns(
     path: Path,
     *,
@@ -474,7 +477,8 @@ def _parse_csv_columns(
                 continue
             entries.append(
                 AuditEntry(
-                    name=_first_non_empty(row, header_map, *name_keys),
+                    # The name can be a URL, and findings show it.
+                    name=_URL_USERINFO_RE.sub(r"\1", _first_non_empty(row, header_map, *name_keys)),
                     username=_first_non_empty(row, header_map, *username_keys),
                     password=password,
                     domains=_extract_row_domains(row, header_map, url_keys),

@@ -155,7 +155,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Webhook URL from the environment** — every command with `--notify-webhook` can read the URL from `PWNED_NOTIFY_WEBHOOK`.
 - [x] **Bound vault KDF parameters and archive sizes** — Bitwarden KDF settings are limited to the maximums Bitwarden allows, and 1PUX `export.data` to 256 MiB after decompression.
 - [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
-- [ ] **MCP tool output scope** — tool errors can echo fragments of arbitrary local JSON files, and `audit_vault` with `check_breaches` sends vault email addresses to HIBP in full, which the MCP tools table doesn't mention. Hide error input, consider an allowed root directory, and document the email lookup.
+- [x] **MCP tool output scope** — tests confirm that tool errors do not quote file contents, and the `check_breaches` email lookup is documented. An allowed root directory was considered and left out.
 - [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 
 ### Reliability & Performance
