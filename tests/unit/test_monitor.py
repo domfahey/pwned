@@ -2848,6 +2848,62 @@ def test_invalid_since_is_reported_during_config_loading(tmp_path: Path, since: 
         load_monitor_config(path)
 
 
+def test_config_error_uses_only_error_fields_in_every_pydantic_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pydantic 2.3's ``errors()`` has no ``include_input`` argument; call it with none."""
+
+    class OldValidationError(Exception):
+        def errors(self) -> list[dict[str, Any]]:
+            return [
+                {
+                    "type": "value_error",
+                    "loc": ("notify", "email"),
+                    "msg": "Value error, bad pair",
+                    "input": {"password": "sentinel-secret"},
+                    "ctx": {"error": ValueError("sentinel-secret")},
+                    "url": "https://errors.pydantic.dev/2.3/v/value_error",
+                },
+                {"type": "missing", "loc": (), "msg": "Field required", "input": "sentinel-secret"},
+            ]
+
+    monkeypatch.setattr(monitor_module, "ValidationError", OldValidationError)
+    monkeypatch.setattr(MonitorConfig, "model_validate", Mock(side_effect=OldValidationError()))
+    path = tmp_path / "old.toml"
+    path.write_text('[[accounts]]\nemail = "alice@example.com"\n')
+    with pytest.raises(ValueError) as excinfo:
+        load_monitor_config(path)
+    assert str(excinfo.value) == (
+        f"Invalid monitor config in {path}: "
+        "notify.email: Value error, bad pair; config: Field required"
+    )
+    assert excinfo.value.__suppress_context__ is True
+
+
+def test_config_error_does_not_echo_expanded_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PWNED_TEST_SMTP_PASSWORD", "sentinel-smtp-password")
+    path = tmp_path / "secret.toml"
+    path.write_text(
+        "[notify.email]\n"
+        'host = "smtp.example.com"\n'
+        'from_addr = "alerts@example.com"\n'
+        'to_addrs = ["sec@example.com"]\n'
+        'password = "${PWNED_TEST_SMTP_PASSWORD}"\n'
+        "[[accounts]]\n"
+        'email = "a@b.com"\n'
+    )
+    with pytest.raises(ValueError) as excinfo:
+        load_monitor_config(path)
+    message = str(excinfo.value)
+    assert "sentinel-smtp-password" not in message
+    assert message == (
+        f"Invalid monitor config in {path}: notify.email: "
+        "Value error, Both username and password must be provided together for SMTP auth."
+    )
+
+
 def test_log_migration_skips_breach_only_snapshot_of_failed_sibling(tmp_path: Path) -> None:
     first = MonitorAccountTarget(email="alice@example.com", domain="one.example")
     second = first.model_copy(update={"domain": "two.example"})
