@@ -801,6 +801,7 @@ def test_github_issue_errors_do_not_expose_url_userinfo(dedup_title: bool) -> No
     cfg = GitHubIssueNotifyConfig(
         repo="o/r",
         token="ghp_tok",
+        allow_public_repo=True,
         api_base_url=f"https://user:{url_cred}@ghe.example.com/api/v3",
         dedup_title=dedup_title,
     )
@@ -826,7 +827,10 @@ def test_github_issue_errors_do_not_expose_url_userinfo(dedup_title: bool) -> No
 
 def test_github_issue_comment_keeps_url_userinfo_auth() -> None:
     cfg = GitHubIssueNotifyConfig(
-        repo="o/r", token="ghp_tok", api_base_url="https://user:p%40ss@ghe.example.com"
+        repo="o/r",
+        token="ghp_tok",
+        allow_public_repo=True,
+        api_base_url="https://user:p%40ss@ghe.example.com",
     )
     expected = httpx.BasicAuth("user", "p@ss")._auth_header
     requests: list[httpx.Request] = []
@@ -844,13 +848,16 @@ def test_github_issue_comment_keeps_url_userinfo_auth() -> None:
 
 
 def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: Any) -> None:
-    cfg = GitHubIssueNotifyConfig(repo="acme/sec-alerts", token="ghp_token_123")
+    cfg = GitHubIssueNotifyConfig(
+        repo="acme/sec-alerts", token="ghp_token_123", allow_public_repo=True
+    )
     data = {"breaches": [{"Name": "Adobe"}]}
 
     # Invalid api_base_url rejected before checking exposures
     insecure_cfg = GitHubIssueNotifyConfig(
         repo="acme/sec-alerts",
         token="ghp_token_123",
+        allow_public_repo=True,
         api_base_url="http://ghe.local/api/v3",
     )
     with pytest.raises(ValueError, match="https"):
@@ -965,6 +972,7 @@ def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: An
     no_dedup_cfg = GitHubIssueNotifyConfig(
         repo="acme/sec-alerts",
         token="ghp_token_123",
+        allow_public_repo=True,
         dedup_title=False,
     )
     httpx_mock.add_response(
@@ -1000,7 +1008,9 @@ def test_send_github_issue_notification_create_comment_and_errors(httpx_mock: An
 @pytest.mark.parametrize("stage", ["list", "create", "comment"])
 @pytest.mark.parametrize("raw", [b"bad", b"[" * 20000 + b"]" * 20000], ids=["invalid", "deep"])
 def test_github_bad_json_is_notification_error(httpx_mock: Any, stage: str, raw: bytes) -> None:
-    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", dedup_title=stage != "create")
+    cfg = GitHubIssueNotifyConfig(
+        repo="acme/test", token="fake", allow_public_repo=True, dedup_title=stage != "create"
+    )
     if stage == "comment":
         httpx_mock.add_response(json=[{"title": "Alert", "number": 1}])
     httpx_mock.add_response(content=raw)
@@ -1013,7 +1023,7 @@ def test_github_bad_json_is_notification_error(httpx_mock: Any, stage: str, raw:
     [{"unexpected": "object"}, "text", None, [[]], ["text"], [{"title": "Other"}, 1]],
 )
 def test_github_malformed_search_response_posts_nothing(httpx_mock: Any, payload: Any) -> None:
-    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", allow_public_repo=True)
     httpx_mock.add_response(method="GET", content=json.dumps(payload).encode())
     with pytest.raises(HIBPError, match="invalid search response"):
         send_github_issue_notification(cfg, ["exposure"], title="Alert")
@@ -1025,7 +1035,9 @@ def test_github_malformed_search_response_posts_nothing(httpx_mock: Any, payload
     [(True, []), (False, []), (False, {}), (False, {"number": True}), (False, {"number": 2.5})],
 )
 def test_github_invalid_post_response(httpx_mock: Any, comment: bool, payload: Any) -> None:
-    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", dedup_title=comment)
+    cfg = GitHubIssueNotifyConfig(
+        repo="acme/test", token="fake", allow_public_repo=True, dedup_title=comment
+    )
     if comment:
         httpx_mock.add_response(json=[{"title": "Alert", "number": 1}])
     httpx_mock.add_response(json=payload)
@@ -1053,7 +1065,7 @@ def test_webhook_summary_stops_encoding_after_limit(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.parametrize("invalid", [True, False, 0, -1])
 def test_github_dedup_skips_invalid_issue_numbers(httpx_mock: Any, invalid: int) -> None:
-    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", allow_public_repo=True)
     httpx_mock.add_response(json=[{"title": "Alert", "number": n} for n in (invalid, 42)])
     httpx_mock.add_response(json={})
     result = send_github_issue_notification(cfg, ["exposure"], title="Alert")
@@ -1062,7 +1074,7 @@ def test_github_dedup_skips_invalid_issue_numbers(httpx_mock: Any, invalid: int)
 
 
 def test_github_dedup_stops_on_repeated_full_page(httpx_mock: Any) -> None:
-    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake")
+    cfg = GitHubIssueNotifyConfig(repo="acme/test", token="fake", allow_public_repo=True)
     page = [{"title": "Other", "number": n} for n in range(1, 101)]
     for _ in range(2):
         httpx_mock.add_response(method="GET", json=page)

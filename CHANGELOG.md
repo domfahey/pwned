@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.0 tarball.
+- **GitHub issue alerts:** `pwned monitor` and `send_github_issue_notification()` no longer post to a public repository, because reports contain monitored email addresses. The notification fails instead, and nothing is posted. Set `allow_public_repo = true` under `[notify.github_issue]` to keep posting there. Private repositories need one extra API request per alert.
 
 ### Fixed
 - `--outfile` with `--force` can no longer replace a file that the same command reads, such as a `--baseline` file, batch input, vault export, offline dump or monitor config. It also refuses range files in a dump directory, entries in a password store and baselines in the monitor's `baseline_dir`. The command exits with code 2 before doing any work. Other files in those directories can still be replaced.

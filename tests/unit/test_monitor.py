@@ -2596,6 +2596,11 @@ def test_run_monitor_pagerduty_email_and_github_issue_notifications(
     gh_issues_url = "https://api.github.com/repos/acme/sec-alerts/issues"
     httpx_mock.add_response(url=PAGERDUTY_EVENTS_URL, status_code=202, json={"status": "success"})
     httpx_mock.add_response(
+        url="https://api.github.com/repos/acme/sec-alerts",
+        json={"private": True},
+        is_reusable=True,
+    )
+    httpx_mock.add_response(
         method="POST",
         url=gh_issues_url,
         status_code=201,
