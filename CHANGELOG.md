@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Offline text-dump lookups skip malformed lines (blank rows, missing `:`, non-hex keys, non-digit counts) instead of returning a miss when a binary-search probe lands on one. A matching hash with an unreadable count raises `OSError`.
 - Monitor runs no longer hold the history database write lock while sending notifications. History connections wait up to 30 s for the lock instead of failing after 5 s.
+- GitHub issue notifications with `dedup_title` now fail on a malformed issue search response instead of opening a possibly duplicate issue.
+- Single-file offline downloads on Windows accept destination names of 250 to 255 characters.
 - Baseline errors about a file's shape now name the file, in monitor runs, `--baseline` diffs and the MCP `diff_baseline` tool.
 - Monitor baselines now track breaches by filter and share pastes and stealer logs by email. A breach that disappears on a saved full check triggers a new alert if it returns under a filter. Changing log settings no longer repeats or suppresses breach and paste alerts. Migration skips damaged snapshots that cannot supply a needed category.
 - Failed writes preserve other runs' saved baselines and roll back SQLite history. If restoration fails, the monitor retains backups and reports their location. Overlapping checks cannot overwrite newer findings for the same target.
