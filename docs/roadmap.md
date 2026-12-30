@@ -137,7 +137,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 ### Correctness
 - [ ] **Same-file baselines never alert (priority)** — `account`, `domain`, and `search` write `--save-baseline` before diffing against `--baseline`, so the documented same-path setup diffs each snapshot against itself: no webhook, no exit 8. Diff first, then save.
 - [ ] **Exit non-zero when checks fail (priority)** — batch `account`/`password` runs and `monitor` record per-target errors (401, 429, network) but exit 0, even with `--fail-if-pwned`, so CI fails open. Exit with the most specific error code when any target errors.
-- [ ] **False negatives from malformed dump lines (priority)** — the text-dump binary search in `OfflinePasswordsClient` returns "not found" as soon as a probe lands on a line without `:`. Skip malformed lines instead, and add property tests checking text, directory, `PWNB`, and `PWNL` lookups against a reference set.
+- [x] **False negatives from malformed dump lines (priority)** — the text-dump binary search in `OfflinePasswordsClient` returns "not found" as soon as a probe lands on a line without `:`. Skip malformed lines instead, and add property tests checking text, directory, `PWNB`, and `PWNL` lookups against a reference set.
 - [ ] **`monitor` loses alerts when a notification fails** — baselines and history are saved before notifications are sent, so a failed send drops the alert permanently, and one failing channel stops the rest. Save after delivery and send each channel independently.
 - [ ] **Single-file download resume ignores hash mode** — resuming `offline download --single` with `--ntlm` after an interrupted SHA-1 run merges both hash types into one file. Key the `.part` work directory by mode or refuse a mismatched resume.
 - [ ] **Exit codes for bad API responses and corrupt baselines** — `account-range` and `monitor` catch pydantic `ValidationError` as a `ValueError` usage error (exit 2), and corrupt `monitor` baselines also exit 2 instead of 7.
@@ -175,14 +175,14 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [ ] **Scheduled integration tests** — the integration suite uses HIBP's public test key but never runs in CI; add a weekly scheduled job that doesn't gate PRs.
 - [ ] **Raise the coverage gate to 100%** — line and branch coverage is already 100%, but CI enforces 95%.
 - [ ] **Reproducible GitHub Action installs** — `action.yml` installs from git with fresh dependency resolution (ignoring `uv.lock`) and falls back to `main`; use the release image or a lockfile-derived constraints file.
-- [ ] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.
+- [x] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.
 
 ### Code Health & Docs
 - [ ] **Consolidate hashing helpers** — password hashing and hex validation are duplicated across `passwords.py`, `offline.py`, `offline_index.py`, and `_parsers.py`, with private helpers imported across modules.
 - [ ] **Split `audit.py`** — 1,600+ lines of vault parsers plus the audit engine; separate the parsers from the engine and share the duplicated sync/async breach-correlation setup.
-- [ ] **Fix the `proxy=` claim in the Python API docs** — `send_webhook_notification` and `send_github_issue_notification` accept `client=` only.
+- [x] **Fix the `proxy=` claim in the Python API docs** — `send_webhook_notification` and `send_github_issue_notification` accept `client=` only.
 - [ ] **Align package metadata with the SDK positioning** — the `pyproject.toml` description and the container image's description label still say "CLI tool and Python client", and the README's library install isn't pinned to a release tag.
-- [ ] **Pre-commit hook note on the docs site** — the `docs/monitoring-and-ci.md` snippet omits that the hook runs in the `manual` stage (`--hook-stage manual`), which the README explains.
+- [x] **Pre-commit hook note on the docs site** — the `docs/monitoring-and-ci.md` snippet omits that the hook runs in the `manual` stage (`--hook-stage manual`), which the README explains.
 
 ## Planned
 

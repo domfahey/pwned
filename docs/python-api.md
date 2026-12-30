@@ -91,6 +91,7 @@ async def check_async() -> int:
 asyncio.run(check_async())
 
 # Air-gapped lookup over a text dump, range directory, compact index (PWNB), or Bloom filter (PWNL)
+# Text dumps skip malformed rows; a matching hash with an unreadable count raises OSError.
 with OfflinePasswordsClient(Path("/data/pwned-passwords-sha1.txt")) as offline:
     count = offline.check_password("hunter2")
 
@@ -262,7 +263,7 @@ with ExposureHistoryStore(Path("history.sqlite3")) as store:
 
 ## Custom `httpx` Client & Proxy Injection
 
-All HTTP clients (`HIBPClient`, `AsyncHIBPClient`, `PwnedPasswordsClient`, `AsyncPwnedPasswordsClient`) and `download_offline_db` / `send_webhook_notification` / `send_github_issue_notification` accept `proxy="http://..."` or an externally managed `client=` (`httpx.Client` / `httpx.AsyncClient`) for connection pooling, custom TLS roots, corporate proxies, and deterministic testing. Externally injected clients are never closed by `pwned`.
+All HTTP clients (`HIBPClient`, `AsyncHIBPClient`, `PwnedPasswordsClient`, `AsyncPwnedPasswordsClient`) and `download_offline_db` accept `proxy="http://..."` or an externally managed `client=` (`httpx.Client` / `httpx.AsyncClient`) for connection pooling, custom TLS roots, corporate proxies, and deterministic testing. `send_webhook_notification` and `send_github_issue_notification` accept `client=` only (not `proxy=`). Externally injected clients are never closed by `pwned`.
 
 ## Exception Hierarchy
 
