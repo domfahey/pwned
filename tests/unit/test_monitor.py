@@ -2732,7 +2732,7 @@ def test_falsey_malformed_account_baseline_field_fails_closed(tmp_path: Path, va
         pytest.param([], "Baseline domain snapshot in {path} must", id="not-an-object"),
         pytest.param(
             {"breaches": {"ops": "Adobe"}},
-            "Invalid baseline {path}: Baseline breaches for alias 'ops'",
+            "Invalid baseline {path}: Baseline breaches for each alias",
             id="alias-not-an-array",
         ),
     ],

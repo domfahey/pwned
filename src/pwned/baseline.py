@@ -175,7 +175,8 @@ def diff_domain_breaches(current: Mapping[str, list[str]], previous: Any) -> dic
     for alias, breaches in current.items():
         raw_prev = previous.get(alias, [])
         if not isinstance(raw_prev, list):
-            raise BaselineError(f"Baseline breaches for alias {alias!r} must be a JSON array.")
+            # Aliases are keys read from a file, so the message does not name the one at fault.
+            raise BaselineError("Baseline breaches for each alias must be a JSON array.")
         seen = {b for b in raw_prev if isinstance(b, str)}
         new_breaches = [b for b in breaches if b not in seen]
         if new_breaches:

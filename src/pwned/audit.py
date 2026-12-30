@@ -234,12 +234,20 @@ def parse_bitwarden_json(path: Path) -> list[AuditEntry]:
     return _extract_bitwarden_entries(data)
 
 
+def _is_type_code(value: object) -> bool:
+    """Whether a rejected type value from a vault file is a small integer, safe to quote."""
+    if isinstance(value, str):
+        return len(value) <= 3 and value.isascii() and value.isdigit()
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 999
+
+
 def _decode_bw_cipher_parts(cipher_string: str) -> tuple[bytes, bytes, bytes]:
     if "." not in cipher_string:
         raise ValueError("Malformed Bitwarden cipher string.")
     enc_type, rest = cipher_string.split(".", 1)
     if enc_type != "2":
-        raise ValueError(f"Unsupported Bitwarden cipher type: {enc_type!r}.")
+        shown = f": {enc_type!r}" if _is_type_code(enc_type) else ""
+        raise ValueError(f"Unsupported Bitwarden cipher type{shown}.")
     parts = rest.split("|")
     if len(parts) != 3:
         raise ValueError("Malformed Bitwarden cipher string parts.")
@@ -296,8 +304,9 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
 
     kdf_type = payload.get("kdfType")
     if isinstance(kdf_type, bool) or kdf_type not in (0, 1):
+        shown = f": {kdf_type}" if _is_type_code(kdf_type) else ""
         raise ValueError(
-            f"Unsupported Bitwarden KDF type: {kdf_type!r} "
+            f"Unsupported Bitwarden KDF type{shown} "
             "(only PBKDF2 kdfType=0 and Argon2id kdfType=1 are supported)."
         )
 
@@ -652,14 +661,17 @@ def parse_pwdump(path: Path, *, exclude_machines: bool = False) -> list[AuditEnt
 
 def load_custom_wordlist(path: Path, *, ignore_comments: bool = True) -> list[str]:
     """Load deduplicated banned password terms from a UTF-8 newline-delimited file."""
-    with path.open(encoding="utf-8-sig") as fh:
-        return parse_input_lines(
-            fh,
-            strip=True,
-            ignore_comments=ignore_comments,
-            deduplicate=True,
-            skip_empty=True,
-        )
+    try:
+        with path.open(encoding="utf-8-sig") as fh:
+            return parse_input_lines(
+                fh,
+                strip=True,
+                ignore_comments=ignore_comments,
+                deduplicate=True,
+                skip_empty=True,
+            )
+    except UnicodeDecodeError:
+        raise ValueError(f"Could not decode {path} as UTF-8.") from None
 
 
 def parse_lastpass_csv(path: Path) -> list[AuditEntry]:
@@ -728,13 +740,17 @@ def _parse_pass_entry_output(entry_name: str, output: str) -> AuditEntry | None:
 
 
 def _run_store_cli(cmd: list[str], *, env: dict[str, str], label: str) -> str:
-    proc = subprocess.run(  # noqa: S603
-        cmd,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+    except UnicodeDecodeError:
+        # The decode error quotes a byte of the output, which may be part of a password.
+        raise ValueError(f"{label} returned output that is not valid text.") from None
     if proc.returncode != 0:
         detail = " ".join((proc.stderr or "").split())
         if detail:

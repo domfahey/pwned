@@ -297,8 +297,9 @@ def test_diff_domain_breaches_invalid_previous_type_raises_value_error(previous:
 
 @pytest.mark.parametrize("value", ["not-a-list", None, {}, 0, "", False])
 def test_diff_domain_breaches_invalid_alias_value_raises_baseline_error(value: Any) -> None:
-    with pytest.raises(BaselineError, match="alias 'admin' must be a JSON array"):
+    with pytest.raises(BaselineError) as excinfo:
         diff_domain_breaches({"admin": ["Adobe"]}, {"admin": value})
+    assert str(excinfo.value) == "Baseline breaches for each alias must be a JSON array."
 
 
 def test_apply_baseline_names_the_file_with_the_wrong_shape(tmp_path: Path) -> None:

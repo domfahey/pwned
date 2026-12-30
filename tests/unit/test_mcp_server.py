@@ -1037,7 +1037,25 @@ def test_undecodable_wordlist_error_does_not_echo_bytes(tmp_path: Path) -> None:
         )
     )
     assert err
-    assert text == "Input contains text that is not valid UTF-8."
+    assert text == f"Could not decode {wordlist} as UTF-8."
+
+
+def test_domain_baseline_shape_error_does_not_echo_file_keys(tmp_path: Path) -> None:
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"Tr0ub4dor&3": "x"}), encoding="utf-8")
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"Tr0ub4dor&3": []}), encoding="utf-8")
+    err, text = _parse_tool_result(
+        _call_tool(
+            _offline_server(tmp_path),
+            "diff_baseline",
+            {"baseline_path": str(baseline), "current_path": str(current), "kind": "domain"},
+        )
+    )
+    assert err
+    assert text == (
+        f"Invalid baseline {baseline}: Baseline breaches for each alias must be a JSON array."
+    )
 
 
 @pytest.mark.parametrize(

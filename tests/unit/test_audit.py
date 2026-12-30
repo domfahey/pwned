@@ -1102,6 +1102,43 @@ class TestParseBitwardenEncryptedJson:
         with pytest.raises(ValueError):
             parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
 
+    @pytest.mark.parametrize(
+        ("field", "value", "message"),
+        [
+            (
+                "encKeyValidation_DO_NOT_EDIT",
+                "S3CRET-hunter2.zzz",
+                "Unsupported Bitwarden cipher type.",
+            ),
+            ("data", "31415926535.zzz", "Unsupported Bitwarden cipher type."),
+            ("data", "7.zzz", "Unsupported Bitwarden cipher type: '7'."),
+            ("kdfType", "S3CRET-hunter2", "Unsupported Bitwarden KDF type ("),
+            ("kdfType", ["S3CRET-hunter2"], "Unsupported Bitwarden KDF type ("),
+            ("kdfType", 31415926535, "Unsupported Bitwarden KDF type ("),
+            ("kdfType", 2, "Unsupported Bitwarden KDF type: 2 ("),
+        ],
+    )
+    def test_unsupported_type_errors_quote_only_small_integers(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        field: str,
+        value: object,
+        message: str,
+    ) -> None:
+        _install_fake_cryptography(monkeypatch)
+        payload = {**_make_bw_encrypted_payload({"items": []}), field: value}
+        export_file = tmp_path / "bw_enc.json"
+        export_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(ValueError) as excinfo:
+            parse_bitwarden_encrypted_json(export_file, master_password="correct-horse")
+
+        text = str(excinfo.value)
+        assert text.startswith(message)
+        assert "S3CRET" not in text
+        assert "31415926535" not in text
+
     def test_valid_argon2id_encrypted_json_decrypts_and_parses_items(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1850,6 +1887,28 @@ class TestParsePassAndGopass:
         monkeypatch.setattr("pwned.audit.subprocess.run", _ls_ok_show_fail)
         with pytest.raises(RuntimeError, match="exit code 3"):
             parse_gopass_store()
+
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+    def test_parse_gopass_store_undecodable_output_names_entry_without_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: str
+    ) -> None:
+        redirect = " >&2" if stream == "stderr" else ""
+        exe = tmp_path / "gopass"
+        exe.write_text(
+            '#!/bin/sh\nif [ "$1" = ls ]; then echo work/jira; exit 0; fi\n'
+            f"printf 'hunter2\\377\\n'{redirect}\n",
+            encoding="utf-8",
+        )
+        exe.chmod(0o755)
+        monkeypatch.setattr("pwned.audit.shutil.which", lambda _: str(exe))
+
+        with pytest.raises(ValueError) as excinfo:
+            parse_gopass_store()
+
+        assert type(excinfo.value) is ValueError
+        assert str(excinfo.value) == "gopass show work/jira returned output that is not valid text."
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__suppress_context__
 
 
 class TestLoadExportWave2A:

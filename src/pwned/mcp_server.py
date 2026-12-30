@@ -306,7 +306,10 @@ def _tool_error_text(tool: str, exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return f"Data did not match the expected format ({_validation_summary(exc)})."
     if isinstance(exc, ValueError | OSError | RuntimeError | HIBPError):
-        # Raised on purpose by this package or the OS: names paths and settings, not contents.
+        # Messages from this package and the OS name paths, settings, arguments, entry names
+        # and kinds of failure, not file contents. A failed store CLI's stderr is passed
+        # through. A library's own ValueError is shown as is, so wrap one that can quote input
+        # where it is raised.
         return str(exc)
     _report_unexpected_error(tool, exc)
     return f"Internal error in {tool}."
