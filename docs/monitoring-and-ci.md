@@ -210,10 +210,13 @@ repo = "org/security-alerts"
 token = "${GITHUB_TOKEN}"
 labels = ["security", "pwned"]
 dedup_title = true
+# allow_public_repo = true  # post even if anyone can read the issues
 # api_base_url = "https://github.enterprise.local/api/v3"  # optional GHES endpoint
 ```
 
 When `dedup_title = true` *(default)*, `pwned` checks open issues matching the configured `labels` and alert title (ignoring pull requests) and appends a Markdown comment to the existing open issue instead of creating duplicate issues. Set `dedup_title = false` to open a new issue on every run with new exposures.
+
+Reports contain the monitored email addresses and their exposures, so `pwned` first checks that the repository is private. If it is public, or its visibility cannot be confirmed, nothing is posted and the notification fails. Set `allow_public_repo = true` to skip this check.
 
 Multiple channels (`webhook_url`, `[notify.email]`, and `[notify.github_issue]`) can be enabled simultaneously in the same `pwned.toml`; `MonitorReport.notifications_sent` lists every channel that delivered an alert (`"webhook"`, `"email"`, `"github_issue"`).
 

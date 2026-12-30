@@ -156,7 +156,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [ ] **Bound vault KDF parameters and archive sizes** — Bitwarden encrypted-export KDF iterations and memory, and 1PUX decompressed size, are unbounded, so a crafted file can hang `audit` or exhaust memory.
 - [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
 - [ ] **MCP tool output scope** — tool errors can echo fragments of arbitrary local JSON files, and `audit_vault` with `check_breaches` sends vault email addresses to HIBP in full, which the MCP tools table doesn't mention. Hide error input, consider an allowed root directory, and document the email lookup.
-- [ ] **GitHub issue alerts and repo visibility** — `monitor` posts monitored email addresses and their exposures into issues without checking whether the repository is public.
+- [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 
 ### Reliability & Performance
 - [ ] **Shared retry policy for Pwned Passwords** — `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` never retry, and the downloader has its own retry loop. Share one retry and error-mapping helper; land it with the `base_url` option under Planned.

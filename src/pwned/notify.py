@@ -380,6 +380,8 @@ class GitHubIssueNotifyConfig(_HIBPBase):
     labels: list[str] = Field(default_factory=lambda: ["security", "pwned"])
     api_base_url: str = Field(default=DEFAULT_GITHUB_API_URL, repr=False)
     dedup_title: bool = True
+    # Reports name monitored accounts, and anyone can read a public repository's issues.
+    allow_public_repo: bool = False
 
     @field_validator("repo")
     @classmethod
@@ -427,7 +429,8 @@ def send_github_issue_notification(
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    issues_url = f"{base_url}/repos/{config.repo}/issues"
+    repo_url = f"{base_url}/repos/{config.repo}"
+    issues_url = f"{repo_url}/issues"
 
     def decode_response(response: httpx.Response) -> Any:
         try:
@@ -437,6 +440,21 @@ def send_github_issue_notification(
 
     def _send(c: httpx.Client) -> dict[str, Any]:
         try:
+            if not config.allow_public_repo:
+                repo_resp = c.get(repo_url, headers=headers, auth=auth)
+                repo_resp.raise_for_status()
+                repo_data = decode_response(repo_resp)
+                private = repo_data.get("private") if isinstance(repo_data, dict) else None
+                if not isinstance(private, bool):
+                    raise HIBPError(
+                        "GitHub issue notification failed: invalid repository response."
+                    )
+                if not private:
+                    raise HIBPError(
+                        f"GitHub issue notification not sent: {config.repo} is public, so anyone "
+                        "could read the exposed accounts. Use a private repository, or set "
+                        "allow_public_repo = true."
+                    )
             if config.dedup_title:
                 page = 1
                 previous_numbers: list[int] | None = None
