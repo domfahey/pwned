@@ -32,11 +32,27 @@ class _KeyringModule(Protocol):
     def delete_password(self, service_name: str, username: str) -> None: ...
 
 
-def _validate_api_key(api_key: str) -> None:
-    if not api_key or not api_key.strip():
-        raise ValueError("API key must not be empty.")
-    if "\n" in api_key or "\r" in api_key:
-        raise ValueError("API key must not contain newline characters.")
+class CredentialError(ValueError):
+    """A key or token cannot be used. The message never includes the value."""
+
+
+def _clean_credential(value: str, label: str) -> str:
+    """Strip a key or token and reject anything that is not visible ASCII."""
+    cleaned = value.strip()
+    if not cleaned:
+        raise CredentialError(f"{label} must not be empty.")
+    if not all("!" <= char <= "~" for char in cleaned):
+        raise CredentialError(
+            f"{label} must not contain whitespace, control or non-ASCII characters."
+        )
+    return cleaned
+
+
+def _clean_api_key(api_key: str | None) -> str | None:
+    """Clean an optional API key; a blank one means no key."""
+    if api_key is None or not api_key.strip():
+        return None
+    return _clean_credential(api_key, "API key")
 
 
 def _edit_api_key_binding(content: str, new_key: str | None) -> tuple[bool, str]:
@@ -96,7 +112,7 @@ def get_keyring_api_key() -> str | None:
         value = kr.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
     except Exception:
         return None
-    return value if value else None
+    return (value.strip() or None) if value else None
 
 
 def get_config_dir() -> Path:
@@ -133,7 +149,7 @@ def _write_env_file_atomic(target: Path, content: str) -> None:
 
 def save_api_key(api_key: str, *, path: Path | None = None) -> Path:
     """Persist HIBP_API_KEY to the config .env file with restrictive permissions."""
-    _validate_api_key(api_key)
+    api_key = _clean_credential(api_key, "API key")
 
     target = path or get_config_file()
     created_parent = not target.parent.exists()
@@ -168,7 +184,7 @@ def clear_api_key(*, path: Path | None = None) -> bool:
 
 def save_api_key_keyring(api_key: str) -> None:
     """Persist HIBP_API_KEY to the OS keyring."""
-    _validate_api_key(api_key)
+    api_key = _clean_credential(api_key, "API key")
     kr = _require_keyring()
     kr.set_password(KEYRING_SERVICE, KEYRING_USERNAME, api_key)
 
@@ -216,16 +232,19 @@ class Settings(BaseSettings):
 
     @field_validator("api_key", mode="before")
     @classmethod
-    def _empty_str_to_none(cls, v: object) -> object:
-        if isinstance(v, str) and not v:
-            return None
+    def _strip_api_key(cls, v: object) -> object:
+        # Only strip here: a ValidationError would echo the value.
+        if isinstance(v, SecretStr):
+            v = v.get_secret_value()
+        if isinstance(v, str):
+            return v.strip() or None
         return v
 
     @field_validator("user_agent", mode="before")
     @classmethod
     def _empty_user_agent_to_default(cls, v: object) -> object:
-        if isinstance(v, str) and not v.strip():
-            return DEFAULT_USER_AGENT
+        if isinstance(v, str):
+            return v.strip() or DEFAULT_USER_AGENT
         return v
 
     def get_api_key(self) -> str | None:
@@ -238,7 +257,7 @@ def _dotenv_has_api_key(path: Path) -> tuple[bool, bool]:
     values = DotEnvSettingsSource(Settings, env_file=path, env_file_encoding="utf-8")()
     if "api_key" not in values:
         return False, False
-    return True, bool(values["api_key"])
+    return True, bool((values["api_key"] or "").strip())
 
 
 def get_api_key_source(
@@ -247,10 +266,10 @@ def get_api_key_source(
 ) -> Literal["cli", "env", "dotenv", "xdg", "keyring", "none"]:
     """Return the active HIBP API key source according to precedence."""
     if api_key is not None:
-        return "cli" if api_key else "none"
+        return "cli" if api_key.strip() else "none"
     env = EnvSettingsSource(Settings)()
     if "api_key" in env:
-        return "env" if env["api_key"] else "none"
+        return "env" if env["api_key"].strip() else "none"
 
     cwd_defined, cwd_non_empty = _dotenv_has_api_key(Path(".env"))
     if cwd_defined:

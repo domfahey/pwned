@@ -22,7 +22,7 @@ from pydantic import Field
 
 from pwned._parsers import _parse_range_response
 from pwned._publication import try_exclusive_rename
-from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError
+from pwned.client import MAX_RETRIES, REQUEST_TIMEOUT, HIBPError, _describe_request_error
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import NonNegativeInt, _HIBPBase
 from pwned.offline import _CONVERSION_PREFIX, _detect_directory_mode, _is_range_file
@@ -827,7 +827,8 @@ async def _download_offline_db(
                         await sleep(_retry_delay(attempt))
                         attempt += 1
                         continue
-                    raise HIBPError(f"Request failed for prefix {prefix}: {exc}") from exc
+                    detail, cause = _describe_request_error(exc)
+                    raise HIBPError(f"Request failed for prefix {prefix}: {detail}") from cause
 
                 if resp.status_code == 304 and "If-None-Match" in headers:
                     if original is not None:
