@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.8.0 tarball.
 
+### Tests & CI
+- Added a weekly CI job that runs the integration tests against the live Have I Been Pwned service with its public test key, so an API change is noticed. It is not required for merging
+
 ## [0.8.0] - 2026-12-30
 
 ### Upgrade notes
