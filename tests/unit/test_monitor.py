@@ -2818,6 +2818,59 @@ def test_domain_breach_only_preserves_unused_damaged_logs(tmp_path: Path) -> Non
         run_monitor(config, client)
 
 
+def _unchanged_domain(
+    tmp_path: Path, snapshot: dict[str, Any], *, logs: bool = True
+) -> tuple[MonitorConfig, Mock, Path]:
+    """A saved marker matching the latest breach, so the domain takes the pre-check shortcut."""
+    target = MonitorDomainTarget(domain="example.com", include_stealer_logs=logs)
+    path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
+    marker = {"Name": "Latest", "AddedDate": None, "ModifiedDate": None}
+    save_baseline(path, {**snapshot, "latest_breach": marker})
+    client = Mock(spec=HIBPClient)
+    client.get_latest_breach.return_value = Breach(Name="Latest")
+    client.get_stealer_logs_by_email_domain.return_value = {"ops": ["new.example"]}
+    config = MonitorConfig(baseline_dir=tmp_path, domains=[target], smart_precheck=True)
+    return config, client, path
+
+
+@pytest.mark.parametrize(
+    "breaches",
+    [None, "damaged", ["Adobe"], {"ops": "Adobe"}, {"ops": ["Adobe"], "dev": {}}],
+)
+def test_domain_precheck_rejects_damaged_breaches(tmp_path: Path, breaches: Any) -> None:
+    config, client, path = _unchanged_domain(tmp_path, {"breaches": breaches})
+    original = path.read_bytes()
+    with pytest.raises(BaselineError, match=re.escape(str(path))):
+        run_monitor(config, client, save_baselines=True)
+    assert path.read_bytes() == original
+    client.get_stealer_logs_by_email_domain.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "kept"),
+    [
+        ({}, {}),
+        ({"stealer_logs": None}, {}),
+        ({"breaches": {"ops": ["Adobe", 1, {}]}}, {"ops": ["Adobe", 1, {}]}),
+    ],
+)
+def test_domain_precheck_accepts_snapshots_the_full_check_accepts(
+    tmp_path: Path, snapshot: dict[str, Any], kept: dict[str, Any]
+) -> None:
+    config, client, path = _unchanged_domain(tmp_path, snapshot)
+    report = run_monitor(config, client, save_baselines=True)
+    assert report.domains_skipped == 1
+    assert report.domains[0].new_stealer_logs == {"ops": ["new.example"]}
+    assert json.loads(path.read_text())["breaches"] == kept
+
+
+def test_domain_precheck_without_logs_ignores_unused_damaged_breaches(tmp_path: Path) -> None:
+    config, client, path = _unchanged_domain(tmp_path, {"breaches": "damaged"}, logs=False)
+    original = path.read_bytes()
+    assert run_monitor(config, client, save_baselines=True).domains[0].status == "clean"
+    assert path.read_bytes() == original
+
+
 def test_repeated_precheck_keeps_first_domain_version(tmp_path: Path) -> None:
     target = MonitorDomainTarget(domain="example.com", include_stealer_logs=True)
     path = tmp_path / f"domain_{_domain_hash(target.domain)}.json"
