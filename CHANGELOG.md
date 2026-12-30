@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Commands with `--notify-webhook` can read the URL from the `PWNED_NOTIFY_WEBHOOK` environment variable, which keeps it out of process listings and shell history. The flag wins over the variable, and so does `notify.webhook_url` in the `monitor` config.
+
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.7.1 tarball.
 

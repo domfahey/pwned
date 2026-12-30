@@ -30,6 +30,12 @@ API keys are resolved in order (highest priority first):
 4. XDG config file (`~/.config/pwned/.env`, written with `0600` POSIX permissions via `pwned auth set --backend file` or as the `--backend auto` fallback when OS Keychain is unavailable)
 5. OS Keychain (preferred by `pwned auth set --backend auto` when `pwned[keyring]` is installed — saving to keyring automatically clears any stale `~/.config/pwned/.env` key; also selectable via `--backend keyring`)
 
+## Webhook URL
+
+`account`, `domain`, `domain-report`, `search`, `audit`, and `monitor` read the webhook URL from the `PWNED_NOTIFY_WEBHOOK` environment variable when `--notify-webhook` is not given. Prefer the variable: a URL on the command line shows up in process listings and shell history. It is read from the environment only, not from `.env` files. A blank value counts as unset.
+
+Order of precedence: `--notify-webhook`, then `notify.webhook_url` in `pwned.toml` (`monitor` only), then `PWNED_NOTIFY_WEBHOOK`.
+
 ## Short Command Aliases
 
 | Alias | Command |
@@ -177,7 +183,7 @@ Check breaches for an email/username or batch via `--file`/`--stdin`.
 | `--rpm INT` | Requests-per-minute pacing override (auto-detects from `/subscription/status` when omitted) |
 | `--baseline FILE` / `--save-baseline FILE` | Diff against or save JSON baseline snapshot |
 | `--stats` | Print batch statistics to stderr |
-| `--notify-webhook URL` / `--webhook-format [auto\|slack\|discord\|teams\|pagerduty\|generic]` | Send HTTPS webhook alert on exposures |
+| `--notify-webhook URL` / `--webhook-format [auto\|slack\|discord\|teams\|pagerduty\|generic]` | Send HTTPS webhook alert on exposures (URL also from [`PWNED_NOTIFY_WEBHOOK`](#webhook-url)) |
 | `--fail-if-pwned` / `--fail-if-found` | Exit `8` if exposed |
 
 #### `pwned search ACCOUNT`
@@ -193,7 +199,7 @@ List breached aliases for a verified domain (`--baseline`, `--save-baseline`, `-
 Cross-reference a verified domain's breached aliases (and optional `--include-stealer-logs`) with breach catalog metadata to summarize top breaches, recency, and counts by compromised `DataClasses`. Supports `--history-db PATH` (to attach SQLite remediation trends), `--cache`, `--notify-webhook`, `--webhook-format`, `--fail-if-pwned` / `--fail-if-found`, and all `--format` options (`markdown`, `html`, `json`, `table`, etc.).
 
 #### `pwned monitor`
-Run declarative TOML monitoring across accounts and domains (`--config pwned.toml`, `--save-baselines`, `--smart-precheck`, `--db PATH`, `--notify-webhook`, `--webhook-format [auto|slack|discord|teams|pagerduty|generic]`, `--pagerduty-routing-key` / `PAGERDUTY_ROUTING_KEY`, `--fail-if-pwned` / `--fail-if-found`), with optional `[notify.email]` SMTP alerts and `[notify.github_issue]` GitHub Issue auto-creation/commenting in `pwned.toml`. See [Monitoring, Webhooks & CI/CD](monitoring-and-ci.md).
+Run declarative TOML monitoring across accounts and domains (`--config pwned.toml`, `--save-baselines`, `--smart-precheck`, `--db PATH`, `--notify-webhook` / `PWNED_NOTIFY_WEBHOOK`, `--webhook-format [auto|slack|discord|teams|pagerduty|generic]`, `--pagerduty-routing-key` / `PAGERDUTY_ROUTING_KEY`, `--fail-if-pwned` / `--fail-if-found`), with optional `[notify.email]` SMTP alerts and `[notify.github_issue]` GitHub Issue auto-creation/commenting in `pwned.toml`. See [Monitoring, Webhooks & CI/CD](monitoring-and-ci.md).
 
 #### `pwned subscribed-domains [list]` (`sd`)
 List all verified domains associated with your API key (`pwned subscribed-domains` and `pwned subscribed-domains list` are equivalent).
