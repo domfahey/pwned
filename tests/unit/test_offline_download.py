@@ -3314,8 +3314,8 @@ def _reject_long_names_like_windows(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def stat_like_windows(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
         if len(path.name) > 255:
-            error = OSError(errno.EINVAL, "The filename, directory name, or volume label")
-            error.winerror = 123  # type: ignore[attr-defined]
+            error: Any = OSError(errno.EINVAL, "The filename, directory name, or volume label")
+            error.winerror = 123
             raise error
         return original(path, *args, **kwargs)
 
