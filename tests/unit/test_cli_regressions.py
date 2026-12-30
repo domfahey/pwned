@@ -493,7 +493,9 @@ def test_password_batch_upstream_failure_takes_priority_over_findings(
     cli_runner: CliRunner, httpx_mock: HTTPXMock
 ) -> None:
     httpx_mock.add_response(url="https://api.pwnedpasswords.com/range/AAAAA", text="A" * 35 + ":4")
-    httpx_mock.add_response(url="https://api.pwnedpasswords.com/range/BBBBB", status_code=503)
+    httpx_mock.add_response(
+        url="https://api.pwnedpasswords.com/range/BBBBB", status_code=503, is_reusable=True
+    )
     result = cli_runner.invoke(
         cli,
         ["password", "--stdin", "--hashed", "--json", "--fail-if-pwned"],

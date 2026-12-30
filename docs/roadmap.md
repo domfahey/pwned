@@ -159,7 +159,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 
 ### Reliability & Performance
-- [ ] **Shared retry policy for Pwned Passwords** — `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` never retry, and the downloader has its own retry loop. Share one retry and error-mapping helper; land it with the `base_url` option under Planned.
+- [x] **Shared retry policy for Pwned Passwords** — both clients retry a range request up to 2 more times after connection errors and HTTP 429, 500, 502, 503 or 504, but not after timeouts. The downloader keeps its own retry loop; the `base_url` option is still under Planned.
 - [ ] **Rate-limit audit email lookups** — `audit --check-breaches` sends account lookups without RPM pacing, and one persistent 429 aborts the whole audit. Reuse the `batch` pacing and record per-email errors.
 - [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
 - [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.

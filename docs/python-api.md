@@ -125,6 +125,16 @@ with PwnedRangeServer(offline_db=Path("/data/pwned-sha1.pwnb"), host="127.0.0.1"
 # Or: create_range_server(port=8080, cache=ResponseCache())
 ```
 
+### Range request retries
+
+`PwnedPasswordsClient` and `AsyncPwnedPasswordsClient` retry a failed range request up to 2 more times, waiting 0.5 s and then 1 s. This covers the validators, batch checks, vault audits and `pwned serve` proxy mode, which all use these clients.
+
+- Retried: connection errors (failed or dropped connections) and HTTP `429`, `500`, `502`, `503` and `504`.
+- Not retried: timeouts, other `4xx` responses and invalid or empty response bodies.
+- On `429`, a `Retry-After` of up to 5 seconds replaces the wait. A longer one raises `RateLimitError` at once.
+
+After the last attempt the same exception as for a single failure is raised.
+
 ## Vault Auditing, Live CLI Connectors & Breach Correlation
 
 ```python
@@ -319,4 +329,4 @@ All HTTP clients (`HIBPClient`, `AsyncHIBPClient`, `PwnedPasswordsClient`, `Asyn
 | `UnauthorizedError` | HTTP `401` (missing, malformed, or invalid `hibp-api-key`) |
 | `ForbiddenError` | HTTP `403` (missing `User-Agent`, unverified domain, or plan tier restriction) |
 | `NotFoundError` | HTTP `404` (no results found, or endpoint-specific detail such as `verifyMetaTag`) |
-| `RateLimitError` | HTTP `429` exhausted after `max_retries`; exposes `.retry_after: int \| None` |
+| `RateLimitError` | HTTP `429` after any retries (`max_retries` for the HIBP clients); exposes `.retry_after: int \| None` |
