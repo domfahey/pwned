@@ -154,7 +154,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
 - [ ] **Webhook URL from the environment** — `--notify-webhook` has no environment variable, so the URL (a credential) shows up in `ps` output and shell history; `--pagerduty-routing-key` already has one.
 - [ ] **Bound vault KDF parameters and archive sizes** — Bitwarden encrypted-export KDF iterations and memory, and 1PUX decompressed size, are unbounded, so a crafted file can hang `audit` or exhaust memory.
-- [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
+- [x] **`pwned serve` connection limits** — idle connections close after 30 seconds and at most 128 are handled at once.
 - [ ] **MCP tool output scope** — tool errors can echo fragments of arbitrary local JSON files, and `audit_vault` with `check_breaches` sends vault email addresses to HIBP in full, which the MCP tools table doesn't mention. Hide error input, consider an allowed root directory, and document the email lookup.
 - [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 

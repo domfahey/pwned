@@ -7,7 +7,7 @@ import time
 from contextlib import ExitStack
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import BinaryIO, Literal, Protocol, cast
+from typing import Any, BinaryIO, Literal, Protocol, cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -34,6 +34,8 @@ _SHA1_SUFFIX_LEN = 35
 _NTLM_SUFFIX_LEN = 27
 _PADDING_MIN_LINES = 800
 _PADDING_BUCKET_SPAN = 201  # 800..1000 inclusive
+_IDLE_TIMEOUT_SECONDS = 30.0
+_MAX_CONNECTIONS = 128
 
 ServerBackendKind = Literal["offline", "proxy"]
 ServerModeKind = Literal["sha1", "ntlm", "auto"]
@@ -324,6 +326,11 @@ class _RangeRequestHandler(BaseHTTPRequestHandler):
     def _range_server(self) -> PwnedRangeServer:
         return cast(_RangeThreadingHTTPServer, self.server).range_server
 
+    def setup(self) -> None:
+        super().setup()
+        # The stdlib handler closes the connection when a read or write times out.
+        self.connection.settimeout(_IDLE_TIMEOUT_SECONDS)
+
     def log_message(self, format: str, *args: object) -> None:
         if self._range_server.access_log:
             super().log_message(format, *args)
@@ -441,7 +448,25 @@ class _RangeThreadingHTTPServer(ThreadingHTTPServer):
         range_server: PwnedRangeServer,
     ) -> None:
         self.range_server = range_server
+        self._slots = threading.BoundedSemaphore(_MAX_CONNECTIONS)
         super().__init__(server_address, _RangeRequestHandler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Never wait for a slot: this runs in the accept loop, which shutdown() needs.
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()  # No thread started, so nothing else will release it.
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class PwnedRangeServer:
