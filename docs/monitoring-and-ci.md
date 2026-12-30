@@ -143,11 +143,13 @@ with ExposureHistoryStore(Path("history.sqlite3")) as store:
 # First run: save snapshot
 pwned domain example.com --save-baseline domain-baseline.json
 
+# The URL comes from the environment, so it stays out of the process list
+export PWNED_NOTIFY_WEBHOOK="https://hooks.slack.com/services/..."
+
 # Subsequent cron/CI runs: alert and exit 8 only on newly discovered exposures
 pwned domain example.com \
   --baseline domain-baseline.json \
   --save-baseline domain-baseline.json \
-  --notify-webhook "$PWNED_WEBHOOK_URL" \
   --fail-if-pwned
 ```
 
@@ -156,6 +158,8 @@ pwned domain example.com \
 ### HTTPS Webhooks (`--notify-webhook` & `[notify]`)
 
 Supported on `account`, `domain`, `domain-report`, `search`, `audit`, and `monitor`:
+
+- **URL from the environment (`PWNED_NOTIFY_WEBHOOK`):** A webhook URL is a credential, and anything on the command line shows up in process listings and shell history, even when written as `"$PWNED_NOTIFY_WEBHOOK"`. Set the variable and leave out `--notify-webhook`. While it is set, every command listed above sends alerts to it. It is separate from `PWNED_WEBHOOK_URL`, which the `pwned.toml` examples use for `monitor` only. An explicit `--notify-webhook` wins. On `monitor`, `notify.webhook_url` in `pwned.toml` also wins over the variable. A blank value counts as unset.
 
 - **Formats (`--webhook-format`):** `auto` *(default)*, `slack`, `discord`, `teams`, `pagerduty`, `generic`.
   - **Slack (`slack`):** Auto-detected for `hooks.slack.com` and `hooks.gov.slack.com` (Slack Block Kit).

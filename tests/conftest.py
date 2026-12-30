@@ -9,6 +9,12 @@ from click.testing import CliRunner, Result
 
 
 @pytest.fixture(autouse=True)
+def _no_webhook_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never post to a webhook exported in the developer's shell."""
+    monkeypatch.delenv("PWNED_NOTIFY_WEBHOOK", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_os_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never touch the real OS keyring, even if the keyring extra is installed.
 

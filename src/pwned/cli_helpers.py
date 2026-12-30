@@ -50,6 +50,27 @@ class ExitCode(IntEnum):
 # Range files and the index in a per-prefix dump directory, in lowercase.
 _DUMP_FILE_RE = re.compile(r"[0-9a-f]{5}\.txt|\.pwned-index\.json")
 
+WEBHOOK_URL_ENVVAR = "PWNED_NOTIFY_WEBHOOK"
+
+
+def _drop_blank_env(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    # A blank variable means unset. A blank flag is still passed on and rejected.
+    source = ctx.get_parameter_source(str(param.name))
+    if source is click.core.ParameterSource.ENVIRONMENT and not (value or "").strip():
+        return None
+    return value
+
+
+def webhook_url_option[F: Callable[..., Any]](help_text: str) -> Callable[[F], F]:
+    """Declare --notify-webhook. The URL is a credential, so it can also come from the env."""
+    return click.option(
+        "--notify-webhook",
+        default=None,
+        envvar=WEBHOOK_URL_ENVVAR,
+        callback=_drop_blank_env,
+        help=help_text,
+    )
+
 
 class FileOrStoreError(click.ClickException):
     """Click exception for local file, config, vault, or credential-store failures."""

@@ -152,7 +152,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Password validators echo the plaintext password (priority)** — the documented `SafePassword` Pydantic/FastAPI pattern includes the rejected password in `ValidationError` text and FastAPI 422 bodies. Ship a safe annotated type and update the examples to hide input.
 - [x] **Refuse SMTP login over cleartext** — `EmailNotifyConfig` accepts credentials with neither `use_tls` nor `use_ssl`; require TLS or an explicit opt-in.
 - [x] **Owner-only permissions on the history database** — `ExposureHistoryStore` creates the SQLite file and WAL files with the default umask, unlike the cache, baselines, and config file (`0600`).
-- [ ] **Webhook URL from the environment** — `--notify-webhook` has no environment variable, so the URL (a credential) shows up in `ps` output and shell history; `--pagerduty-routing-key` already has one.
+- [x] **Webhook URL from the environment** — every command with `--notify-webhook` can read the URL from `PWNED_NOTIFY_WEBHOOK`.
 - [ ] **Bound vault KDF parameters and archive sizes** — Bitwarden encrypted-export KDF iterations and memory, and 1PUX decompressed size, are unbounded, so a crafted file can hang `audit` or exhaust memory.
 - [ ] **`pwned serve` connection limits** — the request handler has no socket timeout and the threading server no thread cap, so idle clients each hold a thread indefinitely.
 - [ ] **MCP tool output scope** — tool errors can echo fragments of arbitrary local JSON files, and `audit_vault` with `check_breaches` sends vault email addresses to HIBP in full, which the MCP tools table doesn't mention. Hide error input, consider an allowed root directory, and document the email lookup.
