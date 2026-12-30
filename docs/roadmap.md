@@ -172,7 +172,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Real-crypto vault tests** — Bitwarden decryption, KeePass, keyring and zxcvbn are tested against the real packages (`make test-extras`).
 - [x] **Test minimum dependency versions** — the `extras` CI job tests the declared minimums with `--resolution lowest-direct`.
 - [ ] **Precise Bitwarden decryption errors** — narrow the `except Exception` that reports any failure as "Invalid master password".
-- [ ] **Scheduled integration tests** — the integration suite uses HIBP's public test key but never runs in CI; add a weekly scheduled job that doesn't gate PRs.
+- [x] **Scheduled integration tests** — `.github/workflows/integration.yml` runs the live tests every Monday with HIBP's public test key. It is not a required check.
 - [ ] **Raise the coverage gate to 100%** — line and branch coverage is already 100%, but CI enforces 95%.
 - [ ] **Reproducible GitHub Action installs** — `action.yml` installs from git with fresh dependency resolution (ignoring `uv.lock`) and falls back to `main`; use the release image or a lockfile-derived constraints file.
 - [x] **Contributor pre-commit config** — no `.pre-commit-config.yaml` or `.editorconfig`, so lint, format, and type errors surface only in CI.

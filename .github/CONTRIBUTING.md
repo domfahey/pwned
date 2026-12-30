@@ -19,7 +19,7 @@ make doctor
 make check            # Run ruff lint/format check, mypy strict, and unit tests
 make format           # Auto-fix lint issues and format code
 make coverage         # Run unit tests with coverage report
-make test-integration # Run live HIBP integration tests (requires network)
+make test-integration # Run live HIBP integration tests (requires network; also runs weekly in CI)
 ```
 
 Optional local hooks in `.pre-commit-config.yaml` run the same ruff and mypy checks through `uv run`. `pre-commit` is not a project dependency:
