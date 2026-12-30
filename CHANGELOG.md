@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a Fixes & Hardening section to `docs/roadmap.md` from a code audit of v0.6.1.
 
 ### Fixed
+- `pwned audit` no longer crashes on a vault password containing an invalid Unicode character (a lone surrogate). It stops with exit code 7 and gives the entry's position. In entry names, usernames and domains, such characters are shown as `?`. Checking such a password through the library raises a `ValueError` that omits it.
 - Error messages and tracebacks no longer include the API key, GitHub token or other header values that the HTTP library rejects.
 - Surrounding whitespace is now stripped from the HIBP API key. Keys, GitHub tokens and PagerDuty routing keys containing whitespace, control or non-ASCII characters are rejected with a message that omits the value (CLI exit code 2; `ValueError` in library use). Surrounding whitespace is also stripped from `HIBP_USER_AGENT`.
 - A User-Agent that is not printable ASCII (`HIBP_USER_AGENT`, `--user-agent` or the `user_agent` argument) is rejected with a clear message (CLI exit code 2; `ValueError` in library use) instead of an unhandled `UnicodeEncodeError`.

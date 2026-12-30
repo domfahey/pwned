@@ -1021,7 +1021,10 @@ def test_lone_surrogate_password_error_does_not_echo_characters(tmp_path: Path) 
         _call_tool(_offline_server(tmp_path), "audit_vault", {"path": str(path)})
     )
     assert err
-    assert text == "Input contains text that is not valid UTF-8."
+    assert text == (
+        "The password of entry 1 of 1 (counting only entries with a password) contains "
+        "characters that cannot be encoded as UTF-8."
+    )
 
 
 def test_undecodable_wordlist_error_does_not_echo_bytes(tmp_path: Path) -> None:
