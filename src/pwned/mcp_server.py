@@ -80,7 +80,9 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "description": (
             "Audit a plaintext password-manager export or local pass/gopass store for "
             "compromised, reused, and weak passwords. Returns sanitized findings only; "
-            "encrypted vaults requiring master passwords are rejected."
+            "encrypted vaults requiring master passwords are rejected. With an API key "
+            "configured, enabling check_breaches sends the vault's email addresses to "
+            "Have I Been Pwned."
         ),
         "inputSchema": {
             "type": "object",
@@ -141,8 +143,9 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "default": False,
                     "description": (
-                        "Correlate vault entry domains (and account emails when API key "
-                        "is configured) against HIBP breaches."
+                        "Correlate vault entry domains against HIBP breaches. When an API key "
+                        "is configured, enabling this also sends the vault's email addresses "
+                        "to Have I Been Pwned, in full, to look up each account's breaches."
                     ),
                 },
             },

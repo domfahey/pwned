@@ -37,6 +37,15 @@ pwned audit vault-encrypted.json \
   --format html > vault-audit.html
 ```
 
+To stop a crafted file from hanging the audit or exhausting memory, the key-derivation settings in an encrypted export are limited. Larger values are rejected with exit code `7`:
+
+| `kdfType` | `kdfIterations` | `kdfMemory` | `kdfParallelism` |
+|---|---|---|---|
+| `0` (PBKDF2) | 2,000,000 | not used | not used |
+| `1` (Argon2id) | 10 | 1024 MiB | 16 |
+
+For the same reason, `export.data` in a `.1pux` archive may be at most 256 MiB after decompression.
+
 ### Active Directory `secretsdump.py` / `pwdump` Audit (Air-Gapped)
 Check corporate NTLM hashes against a local NTLM Pwned Passwords dump, detect shared hashes (`--check-reuse`), flag Active Directory credential hygiene issues (`--check-ad-hygiene`), exclude `$` computer accounts (`--exclude-machines`), and screen against a company-specific banned dictionary (`--custom-wordlist`):
 

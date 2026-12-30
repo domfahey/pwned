@@ -41,6 +41,7 @@ from pwned.cli_helpers import (
     read_stdin_line,
     render_output,
     require_api_key,
+    webhook_url_option,
 )
 from pwned.cli_helpers import (
     handle_errors as handle_errors,
@@ -497,10 +498,9 @@ def _run_account_single(
     is_flag=True,
     help="Exit with code 8 if any account is found in breaches.",
 )
-@click.option(
-    "--notify-webhook",
-    default=None,
-    help="HTTPS webhook URL (Slack, Discord, or generic) to notify on exposures.",
+@webhook_url_option(
+    "HTTPS webhook URL (Slack, Discord, or generic) to notify on exposures "
+    "(or set PWNED_NOTIFY_WEBHOOK)."
 )
 @click.option(
     "--webhook-format",
@@ -633,10 +633,9 @@ def account(
     is_flag=True,
     help="Exit with code 8 if any domain aliases are found in breaches.",
 )
-@click.option(
-    "--notify-webhook",
-    default=None,
-    help="HTTPS webhook URL (Slack, Discord, or generic) to notify on exposures.",
+@webhook_url_option(
+    "HTTPS webhook URL (Slack, Discord, or generic) to notify on exposures "
+    "(or set PWNED_NOTIFY_WEBHOOK)."
 )
 @click.option(
     "--webhook-format",

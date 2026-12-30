@@ -252,6 +252,14 @@ def _is_type_code(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 999
 
 
+# The highest values Bitwarden's own settings allow. A file asking for more could keep key
+# derivation running for hours or exhaust memory.
+_BW_MAX_PBKDF2_ITERATIONS = 2_000_000
+_BW_MAX_ARGON2_ITERATIONS = 10
+_BW_MAX_ARGON2_MEMORY_MIB = 1024
+_BW_MAX_ARGON2_PARALLELISM = 16
+
+
 def _decode_bw_cipher_parts(cipher_string: str) -> tuple[bytes, bytes, bytes]:
     if "." not in cipher_string:
         raise ValueError("Malformed Bitwarden cipher string.")
@@ -348,6 +356,20 @@ def parse_bitwarden_encrypted_json(path: Path, *, master_password: str) -> list[
         kdf_memory = 0
         kdf_parallelism = 0
 
+    if kdf_type == 0:
+        limits = [("kdfIterations", kdf_iterations, _BW_MAX_PBKDF2_ITERATIONS)]
+    else:
+        limits = [
+            ("kdfIterations", kdf_iterations, _BW_MAX_ARGON2_ITERATIONS),
+            ("kdfMemory", kdf_memory, _BW_MAX_ARGON2_MEMORY_MIB),
+            ("kdfParallelism", kdf_parallelism, _BW_MAX_ARGON2_PARALLELISM),
+        ]
+    for name, value, limit in limits:
+        if value > limit:
+            raise ValueError(
+                f"Bitwarden encrypted JSON export has '{name}' above the limit of {limit}."
+            )
+
     enc_validation = payload.get("encKeyValidation_DO_NOT_EDIT")
     if not isinstance(enc_validation, str) or not enc_validation:
         raise ValueError(
@@ -429,6 +451,9 @@ def _extract_row_domains(
     return _collect_domains(raw_urls)
 
 
+_URL_USERINFO_RE = re.compile(r"^(\s*[A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
+
+
 def _parse_csv_columns(
     path: Path,
     *,
@@ -452,7 +477,8 @@ def _parse_csv_columns(
                 continue
             entries.append(
                 AuditEntry(
-                    name=_first_non_empty(row, header_map, *name_keys),
+                    # The name can be a URL, and findings show it.
+                    name=_URL_USERINFO_RE.sub(r"\1", _first_non_empty(row, header_map, *name_keys)),
                     username=_first_non_empty(row, header_map, *username_keys),
                     password=password,
                     domains=_extract_row_domains(row, header_map, url_keys),
@@ -533,11 +559,16 @@ def _extract_1pux_item(item: object) -> AuditEntry | None:
     )
 
 
+# A small zip member can expand to any size.
+_MAX_1PUX_EXPORT_DATA_BYTES = 256 * 1024 * 1024
+
+
 def parse_1password_1pux(path: Path) -> list[AuditEntry]:
     """Parse a 1Password 1PUX ZIP export into credential audit entries."""
     try:
-        with zipfile.ZipFile(path) as zf:
-            raw_bytes = zf.read("export.data")
+        with zipfile.ZipFile(path) as zf, zf.open("export.data") as member:
+            # The size in the zip header is the file's own claim, so bound the read itself.
+            raw_bytes = member.read(_MAX_1PUX_EXPORT_DATA_BYTES + 1)
     except (
         zipfile.BadZipFile,
         zlib.error,
@@ -550,6 +581,12 @@ def parse_1password_1pux(path: Path) -> list[AuditEntry]:
         raise ValueError(f"Invalid 1PUX ZIP archive in {path}.") from exc
     except KeyError as exc:
         raise ValueError(f"1PUX archive {path} is missing 'export.data'.") from exc
+
+    if len(raw_bytes) > _MAX_1PUX_EXPORT_DATA_BYTES:
+        raise ValueError(
+            f"'export.data' in {path} is larger than the limit of "
+            f"{_MAX_1PUX_EXPORT_DATA_BYTES} bytes."
+        )
 
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
