@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-31
+
+### Upgrade notes
+- **`monitor` counts:** `accounts_checked` and `domains_checked` no longer include failed lookups, so they can be lower than before. For the number of configured targets, add `accounts_failed` and `domains_failed`. Alerts and exit codes are unchanged.
+- **History database:** the first run saved by this version adds two columns to an existing `--db` file. v0.9.0 can still read and write that file, but its runs count failed lookups as checked and leave the new columns empty.
+
 ### Added
 - `pwned audit --evidence DIR` saves a small dated record of each audit: when it ran, what it covered, how it ended and the totals, without any vault data. `--evidence-scope TEXT` labels what was audited
 
@@ -330,7 +336,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/domfahey/pwned/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/domfahey/pwned/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/domfahey/pwned/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/domfahey/pwned/compare/v0.7.0...v0.7.1
