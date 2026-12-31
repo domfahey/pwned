@@ -195,7 +195,7 @@ Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.co
 - [ ] **SIEM export** — send findings to Splunk (HEC) or Elastic in the OCSF security-event format, alongside the existing SARIF output.
 
 ### Blocking Breached Passwords at the Source
-- [ ] **Linux password filter (priority)** — a PAM hook (via `pam_exec`) that rejects breached passwords on `passwd` using the local `PWNL` Bloom filter, with no network calls.
+- [ ] **Linux password filter (priority)** — reject breached passwords on `passwd` with a local filter and no network calls. See the [proposed design](design/linux-password-filter.md), which recommends the existing passwdqc module over a `pam_exec` hook.
 - [ ] **Login-time checks for web apps** — FastAPI/Starlette middleware and Flask/Django hooks that recheck passwords on successful login (NIST 800-63B). Prerequisites: a `base_url` option on `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` so validators can target `pwned serve`, and an offline validator backed by the local Bloom filter.
 - [ ] **Deploying `pwned serve`** — Helm chart and scheduled index refreshes for air-gapped deployments of a self-hosted Pwned Passwords API (`/healthz` and Prometheus `/metrics` already ship in v0.6.0).
 
