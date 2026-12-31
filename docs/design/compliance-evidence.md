@@ -1,6 +1,6 @@
 # Design: compliance evidence report
 
-- Status: Proposed. Nothing here is built yet.
+- Status: Partly built. `audit --evidence` saves records ([format](../vault-auditing.md#evidence-records-evidence-dir)). The report and `monitor` records are not built yet.
 - Date: 2026-12-30
 
 ## Summary
@@ -44,7 +44,7 @@ Two existing numbers must not be used as evidence as they stand. See [What must 
 
 1. **Failed lookups were counted as checked (fixed after v0.9.0).** `monitor` stored the number of *configured* accounts and domains. Failures are now counted separately. For runs recorded by v0.9.0 or earlier the failed counts are unknown (`NULL`), so the report must not present their checked counts as evidence.
 2. **"Remediation rate" does not measure remediation.** An exposure is marked resolved when HIBP stops returning it. In the same test, a breach that disappeared from the results gave a rate of 100%. Nobody had changed a password. The report must call this "no longer reported" and leave the rate out.
-3. **Reports carry no date, version or scope.** `AuditSummary` and `MonitorReport` do not say when they were made, by which version, or what they covered. `audit` stores nothing at all.
+3. **Reports carry no date, version or scope.** `AuditSummary` and `MonitorReport` do not say when they were made, by which version, or what they covered. Evidence records now add these for `audit`.
 
 ## Proposed design
 
@@ -87,7 +87,7 @@ A damaged or unknown record stops the report with an error that names the file, 
 ## Order of work
 
 1. Fix the count of failed lookups in `monitor` history. Done.
-2. Add evidence records to `audit`.
+2. Add evidence records to `audit`. Done.
 3. Add `evidence-report`.
 4. Add records to `monitor`.
 

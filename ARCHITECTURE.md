@@ -11,7 +11,7 @@ Dependencies point downward. Lower layers never import the CLI.
 | Layer | Modules | Role |
 |---|---|---|
 | Surfaces | `cli.py`, `cli_commands.py`, `cli_helpers.py`, `mcp_server.py`, `server.py`, `action.yml`, `Dockerfile` | Parse input, call features, render output. Kept thin. |
-| Features | `audit.py`, `strength.py`, `validators.py`, `batch.py`, `filtering.py`, `reporting.py`, `baseline.py`, `monitor.py`, `history.py`, `notify.py`, `doctor.py` | Domain logic, usable as a library. |
+| Features | `audit.py`, `strength.py`, `validators.py`, `batch.py`, `filtering.py`, `reporting.py`, `baseline.py`, `monitor.py`, `history.py`, `evidence.py`, `notify.py`, `doctor.py` | Domain logic, usable as a library. |
 | Lookups | `client.py`, `async_client.py`, `passwords.py`, `cache.py`, `offline.py`, `offline_index.py`, `offline_download.py` | Talk to HIBP or read local dumps. |
 | Foundation | `models.py`, `_parsers.py`, `config.py`, `formatting.py` | Pydantic models, stdlib parsers, settings, output formats. |
 
@@ -80,6 +80,9 @@ not guess. Damaged files that cannot affect the result are skipped. See
   and paste data for that target.
 - The SQLite history database stores target emails and domains in plain text. Protect it like any
   other file that holds account data.
+- Evidence records (`evidence.py`) hold counts, settings and the user's scope label. They never hold
+  passwords, hashes, account names, entry names, file paths or error messages. A check that did not
+  run is `null`, never `0`.
 
 ## Concurrency
 

@@ -149,6 +149,41 @@ pwned audit Work --source 1password-cli \
 - **`--check-strength`:** Evaluates each plaintext entry with a built-in zero-dependency heuristic scorer (length `< 8` / `< 12`, character class diversity, Shannon entropy, repeated characters, keyboard/sequential runs, and username/title overlap) producing a `0..4` score and actionable reasons. When the optional `pwned[strength]` extra (`zxcvbn`) is installed, scores and feedback are automatically enhanced with `zxcvbn`.
 - **Vault Risk Score (`risk_score`):** When `--check-strength` is enabled, `AuditSummary` includes a `0..100` composite risk score weighting compromised (`60%`), reused (`25%`), and weak (`15%`) entries.
 
+## Evidence Records (`--evidence DIR`)
+
+Save a small dated record of each audit, for example to show an auditor that checks ran:
+
+```bash
+pwned audit dc-dump.pwdump --source pwdump --offline-db ./ntlm-ranges \
+  --evidence ./audit-evidence --evidence-scope "Production AD"
+```
+
+Each run adds one JSON file, such as `audit-20261230T225905Z-1a2b3c4d.json`. `pwned` never changes or deletes earlier records. On macOS and Linux, only your user account can read the file.
+
+- **What it holds:** the `pwned` version, start and finish times (UTC), scope label, source type, password data used, hash mode, threshold, checks that were on, totals, and how the run ended.
+- **What it never holds:** passwords, hashes, email addresses, usernames, entry names, file paths, or error messages. The scope label is saved exactly as you type it, so keep private details out of it.
+
+| `outcome` | Meaning |
+|---|---|
+| `completed` | Every check that was on finished |
+| `incomplete` | All passwords were checked, but with `--check-breaches` the breach catalog was unavailable or some account lookups failed or were rejected. `failed_accounts` and `rejected_accounts` give the numbers |
+| `failed` | The audit stopped early. `error` gives the kind of failure, such as `network_error` or `cancelled` |
+
+How to read the totals:
+
+- `null` means that a check was off or did not finish. `0` means that it ran and found nothing.
+- `hashed_entries` are entries that hold only a hash. `--check-strength` skips them.
+- `checks` lists `account_breaches` only when an API key was set. Without one, `--check-breaches` looks up websites but not accounts.
+- For `--offline-db`, `modified_at` is the modification time of the file or directory. Copying a dump can change it, so it does not prove how old the data is.
+- `cache_enabled` is true when `--cache` was on, so some online answers may have come from the local cache.
+
+Other behavior:
+
+- The record is saved after the report and any webhook alert. If saving fails, you still get both, and the command exits with code `7`. If the audit had already failed, it keeps its own exit code and prints a warning.
+- `pwned` creates the directory if needed, and stops before any lookup if it cannot write there.
+- A command rejected before it starts, such as one with a missing export file, writes no record. Neither does a process that is killed. Both show up as a gap.
+- A record supports a control but does not prove compliance, and anyone who can write to the directory can change it. Keep records in storage that prevents changes, for at least 12 months or for the audit period if that is longer.
+
 ## Performance & Privacy Tips
 
 - Use `--cache` during online audits to cache 5-character `/range/{prefix}` buckets locally across repeated runs.
