@@ -67,6 +67,7 @@ nav:
   - HIBP API v3 Coverage: hibp-api-coverage.md
   - Python Library: python-api.md
   - Vault & AD Auditing: vault-auditing.md
+  - Blocking Breached Passwords on Linux: linux-passwords.md
   - Monitoring & CI/CD: monitoring-and-ci.md
   - Offline & Local MCP: offline-and-mcp.md
   - Roadmap: roadmap.md
