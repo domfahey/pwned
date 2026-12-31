@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-31
+
+### Upgrade notes
+- **Check your validators if you use a Bloom filter with a `threshold` above 1.** Earlier versions accepted every password with those settings. This version raises `ValueError`, so set `threshold` to 1, or use a compact index, which has breach counts.
+
 ### Added
-- A [guide](docs/linux-passwords.md) to blocking breached passwords in `passwd` on Debian, Ubuntu, Rocky Linux and Fedora, with a filter built from `pwned offline download`. Extended CI runs the guide's commands on seven Linux versions
+- A [guide](https://domfahey.github.io/pwned/linux-passwords/) to blocking breached passwords in `passwd` on Debian, Ubuntu, Rocky Linux and Fedora, with a filter built from `pwned offline download`. Extended CI runs the guide's commands on seven Linux versions
 - `PwnedPasswordsClient` and `AsyncPwnedPasswordsClient` accept `base_url`, to check passwords against your own `pwned serve`
 - `async_validate_password_not_pwned` accepts an `OfflinePasswordsClient`
-- `password_status` and `async_password_status` say whether a password is breached, not found or could not be checked, for use at login. A [guide](docs/login-checks.md) has recipes for Django, Flask and FastAPI, which Extended CI runs with the real frameworks
+- `password_status` and `async_password_status` say whether a password is breached, not found or could not be checked, for use at login. A [guide](https://domfahey.github.io/pwned/login-checks/) has recipes for Django, Flask and FastAPI, which Extended CI runs with the real frameworks
 
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.10.0 tarball.
@@ -349,7 +354,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/domfahey/pwned/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/domfahey/pwned/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/domfahey/pwned/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/domfahey/pwned/compare/v0.7.1...v0.8.0
