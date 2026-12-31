@@ -238,6 +238,33 @@ async def hide_validation_input(request: Request, exc: RequestValidationError) -
     return JSONResponse(status_code=422, content={"detail": detail})
 ```
 
+### Checking passwords locally
+
+By default the validators ask `api.pwnedpasswords.com`. To keep checks on your own systems, pass a `client`. Create it once when the app starts, not once per request.
+
+```python
+from typing import Annotated
+
+from pydantic import SecretStr
+from pwned import OfflinePasswordsClient, PwnedPasswordsClient, SafePasswordCheck
+
+# Ask your own `pwned serve`, or another server with the same API
+server = PwnedPasswordsClient(base_url="http://127.0.0.1:8080")
+ServerPassword = Annotated[SecretStr, SafePasswordCheck(client=server)]
+
+# Or read a file, with no network calls
+offline = OfflinePasswordsClient("/data/pwned-sha1.bloom")
+OfflinePassword = Annotated[SecretStr, SafePasswordCheck(client=offline)]
+```
+
+`validate_password_not_pwned` and `make_password_validator` accept the same clients. `async_validate_password_not_pwned` accepts an `AsyncPwnedPasswordsClient`, which also has `base_url`, or an `OfflinePasswordsClient`, which it reads in a worker thread.
+
+- **`base_url`** must be an `http://` or `https://` address. Use `https://` unless the server is on the same machine or a network you trust. A server that returns an empty range counts as "not breached", so test the address with a password you know is breached, such as `password`.
+- **An offline file** can be any format that [`pwned offline`](offline-and-mcp.md) creates. A Bloom filter is the smallest, but has two limits:
+    - It sometimes rejects a password that was never breached: about 1 in 100 at the default setting. For signup or login checks, build it with `--fpr 0.0001` (about 1 in 10,000), which takes about 2.4 bytes per hash instead of 1.2. It never misses a password that is in the file.
+    - It has no breach counts, so `threshold` must be 1. Use a compact index (`PWNB`) for exact results or a higher threshold.
+- **`fail_open=True`** covers a server that cannot be reached. It does not cover problems with an offline file.
+
 For Django forms or `AUTH_PASSWORD_VALIDATORS`, wrap `validate_password_not_pwned(password)` and re-raise `ValueError` as `django.core.exceptions.ValidationError`. See [Have I Been Pwned's NIST SP 800-63B guidance](https://haveibeenpwned.com/NIST) for compromised-password screening compliance details.
 
 ## Reporting, Notifications, Monitoring & Formatting
