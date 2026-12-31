@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `pwned audit --evidence DIR` saves a small dated record of each audit: when it ran, what it covered, how it ended and the totals, without any vault data. `--evidence-scope TEXT` labels what was audited
+
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.9.0 tarball.
 

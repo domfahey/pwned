@@ -43,6 +43,7 @@ src/pwned/
 ├── client.py           # Sync HIBP API client (`HIBPClient`)
 ├── config.py           # pydantic-settings configuration with XDG fallback and OS Keychain backend
 ├── doctor.py           # End-user environment, credential, cache, offline DB, and API diagnostics (`run_doctor`)
+├── evidence.py         # Dated audit records without vault data (`audit --evidence`)
 ├── filtering.py        # Breach filtering and sorting helpers
 ├── formatting.py       # Output formatters (`text`, `json`, `jsonl`, `csv`, `table`, `sarif`, `markdown`, `html`)
 ├── history.py          # SQLite exposure history & remediation tracking (`ExposureHistoryStore`)

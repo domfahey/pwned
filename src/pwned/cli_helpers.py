@@ -101,6 +101,19 @@ def _check_error_code(error: HIBPError) -> ExitCode:
     return ExitCode.NETWORK_ERROR
 
 
+def error_category(error: BaseException) -> str:
+    """Name the kind of failure without its message, which can hold paths or account names."""
+    if isinstance(error, (KeyboardInterrupt, click.Abort)):
+        return ExitCode.CANCELLED.name.lower()
+    if isinstance(error, HIBPError):
+        return _check_error_code(error).name.lower()
+    if isinstance(error, click.ClickException):
+        return ExitCode(error.exit_code).name.lower()
+    if isinstance(error, OSError):
+        return ExitCode.FILE_OR_STORE_ERROR.name.lower()
+    return ExitCode.ERROR.name.lower()
+
+
 class CheckFailures:
     """Collect a batch exit status without retaining exceptions or input data."""
 

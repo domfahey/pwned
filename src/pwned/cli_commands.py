@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,6 +33,7 @@ from pwned.cli_helpers import (
     check_output_directory,
     check_output_path,
     emit_text,
+    error_category,
     get_cache,
     get_output_format,
     handle_errors,
@@ -53,6 +55,7 @@ from pwned.config import (
     save_api_key_keyring,
 )
 from pwned.doctor import run_doctor
+from pwned.evidence import EVIDENCE_FILE_RE, AuditEvidence, EvidenceCheck
 from pwned.formatting import format_output
 from pwned.mcp_server import MCPServer, serve_stdio
 from pwned.models import Breach, BreachedAccountRangeResult, EmailAlias, SearchResult
@@ -486,6 +489,24 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
     render_output(ctx, {"domain": domain, "verified": True})
 
 
+@contextlib.contextmanager
+def _saving_evidence(evidence: AuditEvidence | None) -> Iterator[None]:
+    """Save the record last, so that a failed save never costs the user the report or alert."""
+    if evidence is None:
+        yield
+        return
+    try:
+        yield
+    except BaseException as exc:
+        evidence.stopped(error_category(exc))
+        try:
+            evidence.save()
+        except OSError as save_error:
+            click.echo(f"Warning: could not save the evidence record: {save_error}", err=True)
+        raise
+    evidence.save()
+
+
 @click.command()
 @click.argument(
     "path", required=False, type=CommandPath(exists=False, dir_okay=True, path_type=Path)
@@ -589,6 +610,18 @@ def domain_verify_meta_check(ctx: click.Context, domain: str) -> None:
     is_flag=True,
     help="Exit 8 for compromised, wordlist, AD or breach findings, or rejected account lookups.",
 )
+@click.option(
+    "--evidence",
+    "evidence_dir",
+    type=CommandPath(file_okay=False, path_type=Path),
+    default=None,
+    help="Directory in which to save a dated record of this audit, without any vault data.",
+)
+@click.option(
+    "--evidence-scope",
+    default=None,
+    help="Label for what was audited, saved in the record (requires --evidence).",
+)
 @click.pass_context
 @handle_errors
 def audit(
@@ -611,6 +644,8 @@ def audit(
     notify_webhook: str | None,
     webhook_format: str,
     fail_if_pwned: bool,
+    evidence_dir: Path | None,
+    evidence_scope: str | None,
 ) -> None:
     """Audit a password-manager export locally via k-anonymity."""
     if source not in (*_STORE_SOURCES, *_CLI_VAULT_SOURCES):
@@ -627,40 +662,91 @@ def audit(
         raise click.UsageError("--include-stealer-logs requires --check-breaches.")
     if include_stealer_logs:
         require_api_key(ctx)
-
-    master_password: str | None = None
-    if source == "keepass":
-        master_password = click.prompt("KeePass master password", hide_input=True, err=True)
-    elif source == "bitwarden-encrypted-json":
-        master_password = click.prompt("Bitwarden export password", hide_input=True, err=True)
-    try:
-        entries = load_export(
-            path,
-            source=cast(ExportSource, source),
-            master_password=master_password,
-            exclude_machines=exclude_machines,
-        )
-        wordlist_terms = (
-            load_custom_wordlist(custom_wordlist) if custom_wordlist is not None else None
-        )
-    except (OSError, UnicodeDecodeError, ValueError, RuntimeError) as exc:
-        raise FileOrStoreError(str(exc)) from exc
+    if evidence_scope is not None:
+        if evidence_dir is None:
+            raise click.UsageError("--evidence-scope requires --evidence.")
+        evidence_scope = evidence_scope.strip()
+        if not evidence_scope:
+            raise click.UsageError("--evidence-scope cannot be blank.")
+    check_output_directory(ctx, evidence_dir, EVIDENCE_FILE_RE)
 
     settings = ctx.obj["settings"]
     effective_ntlm = ntlm or mode == "ntlm" or source == "pwdump"
+    evidence: AuditEvidence | None = None
+    if evidence_dir is not None:
+        selected: dict[EvidenceCheck, bool] = {
+            "passwords": True,
+            "reuse": check_reuse,
+            "strength": check_strength,
+            "ad_hygiene": check_ad_hygiene,
+            "custom_wordlist": custom_wordlist is not None,
+            "site_breaches": check_breaches,
+            # Without a key, only the site domains are looked up.
+            "account_breaches": check_breaches and bool(settings.get_api_key()),
+            "stealer_logs": include_stealer_logs,
+        }
+        evidence = AuditEvidence(
+            evidence_dir,
+            scope=evidence_scope,
+            source=cast(ExportSource, source),
+            hash_mode="ntlm" if effective_ntlm else "sha1",
+            threshold=threshold,
+            machine_accounts_excluded=exclude_machines,
+            checks=[check for check, on in selected.items() if on],
+        )
+
     failures = CheckFailures()
-    if offline_db is not None:
+    with _saving_evidence(evidence):
+        master_password: str | None = None
+        if source == "keepass":
+            master_password = click.prompt("KeePass master password", hide_input=True, err=True)
+        elif source == "bitwarden-encrypted-json":
+            master_password = click.prompt("Bitwarden export password", hide_input=True, err=True)
         try:
-            offline_cm = OfflinePasswordsClient(offline_db, ntlm=effective_ntlm)
-        except ValueError as exc:
-            raise click.UsageError(str(exc)) from exc
-        with offline_cm as offline_client:
-            if check_breaches:
-                with HIBPClient(
-                    api_key=settings.get_api_key(),
-                    user_agent=settings.user_agent,
-                    cache=get_cache(ctx),
-                ) as hibp_client:
+            entries = load_export(
+                path,
+                source=cast(ExportSource, source),
+                master_password=master_password,
+                exclude_machines=exclude_machines,
+            )
+            wordlist_terms = (
+                load_custom_wordlist(custom_wordlist) if custom_wordlist is not None else None
+            )
+        except (OSError, UnicodeDecodeError, ValueError, RuntimeError) as exc:
+            raise FileOrStoreError(str(exc)) from exc
+
+        if evidence is not None:
+            evidence.loaded(entries)
+        if offline_db is not None:
+            try:
+                offline_cm = OfflinePasswordsClient(offline_db, ntlm=effective_ntlm)
+            except ValueError as exc:
+                raise click.UsageError(str(exc)) from exc
+            with offline_cm as offline_client:
+                if evidence is not None:
+                    evidence.used_offline(offline_client)
+                if check_breaches:
+                    with HIBPClient(
+                        api_key=settings.get_api_key(),
+                        user_agent=settings.user_agent,
+                        cache=get_cache(ctx),
+                    ) as hibp_client:
+                        summary = audit_entries(
+                            entries,
+                            offline_client,
+                            threshold=threshold,
+                            ntlm=effective_ntlm,
+                            pad=pad,
+                            check_reuse=check_reuse,
+                            check_strength=check_strength,
+                            check_ad_hygiene=check_ad_hygiene,
+                            custom_wordlist=wordlist_terms,
+                            check_breaches=True,
+                            hibp_client=hibp_client,
+                            include_stealer_logs=include_stealer_logs,
+                            on_lookup_error=failures,
+                        )
+                else:
                     summary = audit_entries(
                         entries,
                         offline_client,
@@ -671,75 +757,63 @@ def audit(
                         check_strength=check_strength,
                         check_ad_hygiene=check_ad_hygiene,
                         custom_wordlist=wordlist_terms,
-                        check_breaches=True,
-                        hibp_client=hibp_client,
-                        include_stealer_logs=include_stealer_logs,
-                        on_lookup_error=failures,
                     )
-            else:
-                summary = audit_entries(
-                    entries,
-                    offline_client,
-                    threshold=threshold,
-                    ntlm=effective_ntlm,
-                    pad=pad,
-                    check_reuse=check_reuse,
-                    check_strength=check_strength,
-                    check_ad_hygiene=check_ad_hygiene,
-                    custom_wordlist=wordlist_terms,
-                )
-    else:
+        else:
+            if evidence is not None:
+                evidence.used_online(cache_enabled=bool(ctx.obj.get("use_cache", False)))
 
-        async def _run_online_audit() -> AuditSummary:
-            async with AsyncPwnedPasswordsClient(
-                user_agent=settings.user_agent,
-                cache=get_cache(ctx),
-            ) as pw_client:
-                if check_breaches:
-                    async with AsyncHIBPClient(
-                        api_key=settings.get_api_key(),
-                        user_agent=settings.user_agent,
-                        cache=get_cache(ctx),
-                    ) as hibp_client:
-                        return await async_audit_entries(
-                            entries,
-                            pw_client,
-                            threshold=threshold,
-                            ntlm=effective_ntlm,
-                            pad=pad,
-                            check_reuse=check_reuse,
-                            check_strength=check_strength,
-                            concurrency=concurrency,
-                            check_ad_hygiene=check_ad_hygiene,
-                            custom_wordlist=wordlist_terms,
-                            check_breaches=True,
-                            hibp_client=hibp_client,
-                            include_stealer_logs=include_stealer_logs,
-                            on_lookup_error=failures,
-                        )
-                return await async_audit_entries(
-                    entries,
-                    pw_client,
-                    threshold=threshold,
-                    ntlm=effective_ntlm,
-                    pad=pad,
-                    check_reuse=check_reuse,
-                    check_strength=check_strength,
-                    concurrency=concurrency,
-                    check_ad_hygiene=check_ad_hygiene,
-                    custom_wordlist=wordlist_terms,
-                )
+            async def _run_online_audit() -> AuditSummary:
+                async with AsyncPwnedPasswordsClient(
+                    user_agent=settings.user_agent,
+                    cache=get_cache(ctx),
+                ) as pw_client:
+                    if check_breaches:
+                        async with AsyncHIBPClient(
+                            api_key=settings.get_api_key(),
+                            user_agent=settings.user_agent,
+                            cache=get_cache(ctx),
+                        ) as hibp_client:
+                            return await async_audit_entries(
+                                entries,
+                                pw_client,
+                                threshold=threshold,
+                                ntlm=effective_ntlm,
+                                pad=pad,
+                                check_reuse=check_reuse,
+                                check_strength=check_strength,
+                                concurrency=concurrency,
+                                check_ad_hygiene=check_ad_hygiene,
+                                custom_wordlist=wordlist_terms,
+                                check_breaches=True,
+                                hibp_client=hibp_client,
+                                include_stealer_logs=include_stealer_logs,
+                                on_lookup_error=failures,
+                            )
+                    return await async_audit_entries(
+                        entries,
+                        pw_client,
+                        threshold=threshold,
+                        ntlm=effective_ntlm,
+                        pad=pad,
+                        check_reuse=check_reuse,
+                        check_strength=check_strength,
+                        concurrency=concurrency,
+                        check_ad_hygiene=check_ad_hygiene,
+                        custom_wordlist=wordlist_terms,
+                    )
 
-        summary = asyncio.run(_run_online_audit())
-    if summary.catalog_warning:
-        click.echo(f"Warning: {summary.catalog_warning}", err=True)
-    render_output(ctx, summary)
-    _maybe_notify(
-        notify_webhook,
-        cast(WebhookFormat, webhook_format),
-        summary,
-        title="pwned Vault Audit Alert",
-    )
+            summary = asyncio.run(_run_online_audit())
+        if evidence is not None:
+            evidence.finish(summary)
+        if summary.catalog_warning:
+            click.echo(f"Warning: {summary.catalog_warning}", err=True)
+        render_output(ctx, summary)
+        _maybe_notify(
+            notify_webhook,
+            cast(WebhookFormat, webhook_format),
+            summary,
+            title="pwned Vault Audit Alert",
+        )
     failures.finish(
         findings=fail_if_pwned
         and (
