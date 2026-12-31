@@ -192,6 +192,8 @@ class MonitorReport(_HIBPBase):
 
     accounts_checked: NonNegativeInt
     domains_checked: NonNegativeInt
+    accounts_failed: NonNegativeInt = 0
+    domains_failed: NonNegativeInt = 0
     domains_skipped: NonNegativeInt = 0
     new_exposures: NonNegativeInt
     resolved_exposures: NonNegativeInt = 0
@@ -927,6 +929,8 @@ class _SnapshotArgs(TypedDict):
     reconcile_scopes: list[tuple[ExposureTargetType, str, ExposureCategory]]
     accounts_checked: int
     domains_checked: int
+    accounts_failed: int
+    domains_failed: int
     timestamp: datetime
     started_after_run_id: int
 
@@ -1021,9 +1025,13 @@ def run_monitor(
         domain_results.append(dom_result)
         total_exposures += count
 
+    accounts_failed = sum(result.status == "error" for result in account_results)
+    domains_failed = sum(result.status == "error" for result in domain_results)
     report = MonitorReport(
-        accounts_checked=len(config.accounts),
-        domains_checked=len(config.domains),
+        accounts_checked=len(account_results) - accounts_failed,
+        domains_checked=len(domain_results) - domains_failed,
+        accounts_failed=accounts_failed,
+        domains_failed=domains_failed,
         domains_skipped=domains_skipped,
         new_exposures=total_exposures,
         accounts=account_results,
@@ -1045,8 +1053,10 @@ def run_monitor(
                 checked_targets=checked_targets,
                 observed_exposures=observed_exposures,
                 reconcile_scopes=reconcile_scopes,
-                accounts_checked=len(config.accounts),
-                domains_checked=len(config.domains),
+                accounts_checked=report.accounts_checked,
+                domains_checked=report.domains_checked,
+                accounts_failed=accounts_failed,
+                domains_failed=domains_failed,
                 timestamp=datetime.now(UTC),
                 started_after_run_id=history_version,
             )

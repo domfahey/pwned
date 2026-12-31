@@ -317,6 +317,8 @@ class ExposureHistoryStore:
         reconcile_scopes: Sequence[tuple[ExposureTargetType, str, ExposureCategory]] | None = None,
         accounts_checked: int = 0,
         domains_checked: int = 0,
+        accounts_failed: int | None = None,
+        domains_failed: int | None = None,
         timestamp: datetime | None = None,
         started_after_run_id: int | None = None,
     ) -> HistorySyncResult:
@@ -336,6 +338,8 @@ class ExposureHistoryStore:
                 reconcile_scopes=reconcile_scopes,
                 accounts_checked=accounts_checked,
                 domains_checked=domains_checked,
+                accounts_failed=accounts_failed,
+                domains_failed=domains_failed,
                 timestamp=timestamp,
                 started_after_run_id=started_after_run_id,
             )
@@ -350,6 +354,8 @@ class ExposureHistoryStore:
         reconcile_scopes: Sequence[tuple[ExposureTargetType, str, ExposureCategory]] | None = None,
         accounts_checked: int = 0,
         domains_checked: int = 0,
+        accounts_failed: int | None = None,
+        domains_failed: int | None = None,
         timestamp: datetime | None = None,
         started_after_run_id: int | None = None,
     ) -> HistorySyncResult:
@@ -359,6 +365,7 @@ class ExposureHistoryStore:
         explicit ``(target_type, target, category)`` scopes are reconciled for resolution;
         categories outside the queried scope are preserved untouched.
         Pass the latest run ID from before lookup to reject stale results for the same targets.
+        Failed counts are stored as NULL (unknown) when omitted, as for runs by older versions.
         """
         ts = _format_timestamp(timestamp)
         normalized_targets: set[tuple[ExposureTargetType, str]] = {
@@ -397,6 +404,10 @@ class ExposureHistoryStore:
                 ) WITHOUT ROWID
                 """
             )
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(monitor_runs)")}
+            if "accounts_failed" not in columns:
+                self._conn.execute("ALTER TABLE monitor_runs ADD COLUMN accounts_failed INTEGER")
+                self._conn.execute("ALTER TABLE monitor_runs ADD COLUMN domains_failed INTEGER")
             if started_after_run_id is not None and self.latest_run_id() != started_after_run_id:
                 newer = self._conn.execute(
                     "SELECT target_hash FROM target_versions WHERE run_id > ?",
@@ -521,8 +532,10 @@ class ExposureHistoryStore:
                     domains_checked,
                     new_exposures,
                     resolved_exposures,
-                    active_exposures
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    active_exposures,
+                    accounts_failed,
+                    domains_failed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts,
@@ -531,6 +544,8 @@ class ExposureHistoryStore:
                     new_count,
                     resolved_count,
                     active_count,
+                    accounts_failed,
+                    domains_failed,
                 ),
             )
             run_id_row = self._conn.execute("SELECT last_insert_rowid()").fetchone()

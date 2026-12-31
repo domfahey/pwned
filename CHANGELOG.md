@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A damaged Bitwarden encrypted export is no longer always reported as "Invalid master password". If the password is right and only the vault data is damaged, the error now says so
+- `monitor` no longer counts failed lookups as checked. `accounts_checked` and `domains_checked` now leave them out, in reports and in the history database, and the new `accounts_failed` and `domains_failed` count them. Older history rows keep their original counts, with the failed counts unknown (`NULL`)
 
 ## [0.9.0] - 2026-12-30
 

@@ -105,6 +105,7 @@ How remediation tracking works:
   change remains ambiguous, scoped reports warn and omit it. The global totals stay intact.
   Reports can calculate these counts directly from read-only history. For a standalone read-only
   copy, checkpoint the database before copying so it includes all committed changes.
+- **Checked and failed counts:** Each run records how many accounts and domains were checked and how many lookups failed. Domains skipped by `--smart-precheck` count as checked. Runs recorded by v0.9.0 or earlier counted failed lookups as checked, and their failed counts are `NULL`.
 - **Lifecycle timestamps:** Each observed exposure (`breach`, `paste`, `stealer_log`, `alias_breach`, `alias_stealer_log`) records UTC `first_seen_at`, `last_seen_at`, `times_seen`, and `resolved_at`.
 - **Remediation rate:** When a previously active exposure is absent on a subsequent check of the same target, `resolved_at` is stamped and counted toward `resolved_exposures` and `remediation_rate` (`total_resolved / (active_exposures + total_resolved) * 100`). If the exposure reappears in a later run, `resolved_at` is cleared and it is tracked as active again.
 - **No false resolutions:** Targets that fail with an API/network error (`status == "error"`) and domains skipped by `--smart-precheck` are excluded from `checked_targets`, so transient failures or pre-check skips never falsely resolve active exposures.

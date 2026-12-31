@@ -404,8 +404,8 @@ def test_run_monitor_accounts_filtering_errors_and_rpm_pacing() -> None:
         "include_unverified": False,
         "include_stealer_logs": True,
     }
-    assert report.accounts_checked == 3
-    assert report.domains_checked == 0
+    assert (report.accounts_checked, report.accounts_failed) == (2, 1)
+    assert (report.domains_checked, report.domains_failed) == (0, 0)
     assert report.new_exposures == 3
     assert report.webhook_sent is False
 
@@ -461,8 +461,8 @@ def test_run_monitor_domains_and_error_handling() -> None:
     report = run_monitor(cfg, stub)  # type: ignore[arg-type]
 
     assert stub.domain_stealer_calls == ["pwned.example", "clean.example", "err2.example"]
-    assert report.accounts_checked == 0
-    assert report.domains_checked == 5
+    assert (report.accounts_checked, report.accounts_failed) == (0, 0)
+    assert (report.domains_checked, report.domains_failed) == (3, 2)
     assert report.new_exposures == 3
     assert report.domains[0] == MonitorDomainResult(
         domain="pwned.example",
@@ -3204,3 +3204,28 @@ def test_log_migration_skips_breach_only_snapshot_of_failed_sibling(tmp_path: Pa
     assert report.accounts[0].status == "error"
     assert report.accounts[1].new_stealer_logs == ["new"]
     assert path.read_text() == "{"
+
+
+def test_run_monitor_history_separates_failed_lookups_from_checked(tmp_path: Path) -> None:
+    db_path = tmp_path / "history.sqlite3"
+    cfg = MonitorConfig(
+        db_path=db_path,
+        accounts=[
+            MonitorAccountTarget(email="ok@example.com"),
+            MonitorAccountTarget(email="down@example.com"),
+        ],
+        domains=[MonitorDomainTarget(domain="down.example")],
+    )
+    stub = _StubHIBPClient(
+        accounts={"ok@example.com": SearchResult(), "down@example.com": HIBPError("API down")},
+        domain_breaches={"down.example": HIBPError("API down")},
+    )
+
+    run_monitor(cfg, stub)  # type: ignore[arg-type]
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT accounts_checked, accounts_failed, domains_checked, domains_failed "
+            "FROM monitor_runs"
+        ).fetchall()
+    assert rows == [(1, 1, 0, 1)]
