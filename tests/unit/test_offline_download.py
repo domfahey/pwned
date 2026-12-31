@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import json
@@ -1062,7 +1063,11 @@ class TestResumeAndETags:
 
     @pytest.mark.parametrize("existing", [False, True])
     def test_in_place_refresh_rejects_case_distinct_legacy_spelling(
-        self, tmp_path: Path, httpx_mock: HTTPXMock, existing: bool
+        self,
+        tmp_path: Path,
+        httpx_mock: HTTPXMock,
+        monkeypatch: pytest.MonkeyPatch,
+        existing: bool,
     ) -> None:
         target = tmp_path / "ranges"
         target.mkdir()
@@ -1073,6 +1078,17 @@ class TestResumeAndETags:
             pytest.skip("Case-sensitive filesystem required")
         if existing:
             canonical.write_text("B" * 35 + ":2\n")
+        scandir = os.scandir
+
+        # Linux lists files in an arbitrary order. List the canonical name first, so that
+        # the check always has to look past it.
+        def canonical_first(path: Any) -> Any:
+            if path != target.resolve():
+                return scandir(path)
+            with scandir(path) as entries:
+                return contextlib.nullcontext(sorted(entries, key=lambda entry: entry.name))
+
+        monkeypatch.setattr(os, "scandir", canonical_first)
         before = {p.name: p.read_bytes() for p in target.iterdir()}
 
         with pytest.raises(ValueError, match="single canonical filename, 0000A.txt"):
