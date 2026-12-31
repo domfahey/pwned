@@ -169,10 +169,13 @@ from pwned.strength import (
     evaluate_password_strength,
 )
 from pwned.validators import (
+    PasswordStatus,
     SafePassword,
     SafePasswordCheck,
+    async_password_status,
     async_validate_password_not_pwned,
     make_password_validator,
+    password_status,
     validate_password_not_pwned,
 )
 
@@ -255,6 +258,7 @@ __all__ = [
     "PagerDutySeverity",
     "PasswordBatchItem",
     "PasswordChecker",
+    "PasswordStatus",
     "Paste",
     "PwnedPasswordsClient",
     "PwnedRangeServer",
@@ -282,6 +286,7 @@ __all__ = [
     "async_audit_entries",
     "async_batch_check_accounts",
     "async_batch_check_passwords",
+    "async_password_status",
     "async_validate_password_not_pwned",
     "audit_entries",
     "batch_check_accounts",
@@ -325,6 +330,7 @@ __all__ = [
     "parse_pass_store",
     "parse_protonpass_csv",
     "parse_pwdump",
+    "password_status",
     "read_binary_index_header",
     "run_doctor",
     "run_monitor",

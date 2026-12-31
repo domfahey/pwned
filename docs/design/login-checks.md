@@ -1,6 +1,6 @@
 # Design: login checks for web apps
 
-- Status: Proposed. Nothing here is built yet.
+- Status: Accepted, with one change. See the [guide](../login-checks.md).
 - Date: 2026-12-31
 
 ## Summary
@@ -8,6 +8,8 @@
 The validators check a password when someone chooses it. A password that was fine then can appear in a breach later. Login is the only other time an app has the plain password, so it is the time to check again.
 
 **Recommendation:** add one small function that says whether a password is breached, not breached, or could not be checked. Then document tested recipes for Django, Flask and FastAPI. **Do not build the middleware the roadmap describes**, because middleware runs in the wrong place.
+
+**Changed while building:** the recipes refuse the login and email a link, instead of logging the person in and limiting the session with a flag. An attacker with the stolen password then gets no session at all, and there is no middleware that could miss a page. The sections below describe the original proposal.
 
 ## Why not middleware
 

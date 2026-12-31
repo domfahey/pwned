@@ -267,6 +267,10 @@ OfflinePassword = Annotated[SecretStr, SafePasswordCheck(client=offline)]
 
 For Django forms or `AUTH_PASSWORD_VALIDATORS`, wrap `validate_password_not_pwned(password)` and re-raise `ValueError` as `django.core.exceptions.ValidationError`. See [Have I Been Pwned's NIST SP 800-63B guidance](https://haveibeenpwned.com/NIST) for compromised-password screening compliance details.
 
+### Checking passwords at login
+
+`password_status(password, client=...)` and `async_password_status` return `PasswordStatus.NOT_FOUND`, `BREACHED` or `UNKNOWN`. Unlike the validators, they don't raise when a lookup fails, so an outage never stops a login. See [Checking Passwords at Login](login-checks.md) for tested Django, Flask and FastAPI recipes.
+
 ## Reporting, Notifications, Monitoring & Formatting
 
 ```python

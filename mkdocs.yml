@@ -66,6 +66,7 @@ nav:
   - CLI Reference: cli-reference.md
   - HIBP API v3 Coverage: hibp-api-coverage.md
   - Python Library: python-api.md
+  - Checking Passwords at Login: login-checks.md
   - Vault & AD Auditing: vault-auditing.md
   - Blocking Breached Passwords on Linux: linux-passwords.md
   - Monitoring & CI/CD: monitoring-and-ci.md

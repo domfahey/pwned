@@ -196,7 +196,7 @@ Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.co
 
 ### Blocking Breached Passwords at the Source
 - [x] **Linux password filter** — a [guide](linux-passwords.md) to rejecting breached passwords on `passwd` with a local filter and no network calls, using the existing passwdqc module. Extended CI runs its commands on seven Linux versions.
-- [ ] **Login-time checks for web apps** — recheck passwords after a successful login in Django, Flask and FastAPI. See the [proposed design](design/login-checks.md), which recommends one function and tested recipes over middleware.
+- [x] **Login-time checks for web apps** — `password_status` and a [guide](login-checks.md) with tested recipes for Django, Flask and FastAPI that recheck a password after a correct login.
 - [ ] **Deploying `pwned serve`** — Helm chart and scheduled index refreshes for air-gapped deployments of a self-hosted Pwned Passwords API (`/healthz` and Prometheus `/metrics` already ship in v0.6.0).
 
 ### Compliance & Analysis
