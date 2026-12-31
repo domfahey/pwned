@@ -87,10 +87,11 @@ docs = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration and not extras' --strict-markers"
+addopts = "-m 'not integration and not extras and not frameworks' --strict-markers"
 markers = [
     "integration: marks tests that hit the live API",
     "extras: marks tests that need the real optional packages (make test-extras)",
+    "frameworks: marks tests that need Django, Flask and FastAPI (make test-frameworks)",
 ]
 
 [tool.mypy]

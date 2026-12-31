@@ -8,6 +8,7 @@ make doctor           # Verify environment and dependencies
 make test             # Run unit tests (integration excluded by default)
 make test-integration # Run integration tests (hits live API)
 make test-extras      # Test the real optional packages in a temporary environment
+make test-frameworks  # Run the login recipes with the current Django, Flask and FastAPI
 make coverage         # Run unit tests with coverage report
 make lint             # Check code with ruff
 make format           # Auto-fix lint issues and format
@@ -83,6 +84,8 @@ Client families and features:
 - Test layout: `tests/unit/` and `tests/integration/`, shared fixtures in `tests/conftest.py`.
 - Tests of the real optional packages (`tests/unit/test_extras.py`) are marked `@pytest.mark.extras` and excluded
   by default. Run with `make test-extras`. Other tests replace those packages with fakes.
+- `tests/frameworks/` runs the code in `docs/login-checks.md` with the real Django, Flask and FastAPI. It is marked
+  `@pytest.mark.frameworks` and excluded by default. Run it with `make test-frameworks` after changing that guide.
 - `tests/containers/linux_passwords.py` runs the commands in `docs/linux-passwords.md` in a throwaway container.
   Extended CI runs it on every supported Linux version. Never run it on a real machine: it changes PAM settings.
 - Integration tests are marked `@pytest.mark.integration` and excluded by default.

@@ -6,7 +6,7 @@ UV ?= uv
 PYTEST_ARGS ?=
 
 .PHONY: help install install-all doctor test test-integration coverage \
-        test-extras lint format type check docs docs-serve build clean
+        test-extras test-frameworks lint format type check docs docs-serve build clean
 
 help: ## Show available make targets
 	@awk 'BEGIN {FS = ":.*## "; printf "Usage:\n  make <target>\n"} /^##@/ { printf "\n%s\n", substr($$0, 5) } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -42,6 +42,10 @@ test-integration: ## Run live HIBP API integration tests
 
 test-extras: ## Test the real optional packages in a temporary environment
 	$(UV) run --isolated --all-extras pytest -m extras $(PYTEST_ARGS)
+
+test-frameworks: ## Run the recipes in docs/login-checks.md with the current Django, Flask and FastAPI
+	$(UV) run --isolated --with django --with flask --with fastapi --with python-multipart \
+		pytest -m frameworks $(PYTEST_ARGS)
 
 coverage: ## Run unit tests with branch coverage report
 	$(UV) run pytest --cov=pwned --cov-branch --cov-report=term-missing $(PYTEST_ARGS)

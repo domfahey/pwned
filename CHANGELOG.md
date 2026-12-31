@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A [guide](docs/linux-passwords.md) to blocking breached passwords in `passwd` on Debian, Ubuntu, Rocky Linux and Fedora, with a filter built from `pwned offline download`. Extended CI runs the guide's commands on seven Linux versions
 - `PwnedPasswordsClient` and `AsyncPwnedPasswordsClient` accept `base_url`, to check passwords against your own `pwned serve`
 - `async_validate_password_not_pwned` accepts an `OfflinePasswordsClient`
+- `password_status` and `async_password_status` say whether a password is breached, not found or could not be checked, for use at login. A [guide](docs/login-checks.md) has recipes for Django, Flask and FastAPI, which Extended CI runs with the real frameworks
 
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.10.0 tarball.

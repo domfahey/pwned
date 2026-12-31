@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Annotated, Any
 
 from pydantic import GetCoreSchemaHandler, GetJsonSchemaHandler, SecretStr
@@ -68,6 +69,18 @@ def validate_password_not_pwned(
     return _check_breach_count(password, count, threshold, client)
 
 
+async def _async_check_password(
+    client: AsyncPwnedPasswordsClient | OfflinePasswordsClient,
+    password: str,
+    *,
+    ntlm: bool,
+    pad: bool = True,
+) -> int:
+    if isinstance(client, OfflinePasswordsClient):
+        return await asyncio.to_thread(client.check_password, password, ntlm=ntlm, pad=pad)
+    return await client.check_password(password, ntlm=ntlm, pad=pad)
+
+
 async def async_validate_password_not_pwned(
     password: str,
     *,
@@ -84,10 +97,8 @@ async def async_validate_password_not_pwned(
     """
     _validate_options(threshold, ntlm=ntlm, client=client)
     try:
-        if isinstance(client, OfflinePasswordsClient):
-            count = await asyncio.to_thread(client.check_password, password, ntlm=ntlm, pad=pad)
-        elif client is not None:
-            count = await client.check_password(password, ntlm=ntlm, pad=pad)
+        if client is not None:
+            count = await _async_check_password(client, password, ntlm=ntlm, pad=pad)
         else:
             async with AsyncPwnedPasswordsClient(user_agent=user_agent) as owned_client:
                 count = await owned_client.check_password(password, ntlm=ntlm, pad=pad)
@@ -96,6 +107,60 @@ async def async_validate_password_not_pwned(
             return password
         raise
     return _check_breach_count(password, count, threshold, client)
+
+
+class PasswordStatus(StrEnum):
+    """What a lookup says about a password."""
+
+    NOT_FOUND = "not_found"
+    BREACHED = "breached"
+    UNKNOWN = "unknown"
+    """The lookup failed, so the password may or may not be breached."""
+
+
+# Failures of one lookup. ValueError is a password that cannot be encoded: the options have
+# been checked by then.
+_LOOKUP_ERRORS = (HIBPError, OSError, ValueError)
+
+
+def _status(count: int, threshold: int) -> PasswordStatus:
+    return PasswordStatus.BREACHED if count >= threshold else PasswordStatus.NOT_FOUND
+
+
+def password_status(
+    password: str, *, client: PasswordChecker, threshold: int = 1, ntlm: bool = False
+) -> PasswordStatus:
+    """Return whether a password is breached, for checks at login.
+
+    Call it only after the password is confirmed to be correct. A failed lookup returns
+    ``UNKNOWN`` instead of raising, so that it never stops a login. Options that the client
+    does not support raise ``ValueError``. Create ``client`` once, with a short ``timeout``.
+    """
+    _validate_options(threshold, ntlm=ntlm, client=client)
+    try:
+        count = client.check_password(password, ntlm=ntlm)
+    except _LOOKUP_ERRORS:
+        return PasswordStatus.UNKNOWN
+    return _status(count, threshold)
+
+
+async def async_password_status(
+    password: str,
+    *,
+    client: AsyncPwnedPasswordsClient | OfflinePasswordsClient,
+    threshold: int = 1,
+    ntlm: bool = False,
+) -> PasswordStatus:
+    """Asynchronous version of ``password_status``.
+
+    An offline client is read in a worker thread, so a slow disk does not block the event loop.
+    """
+    _validate_options(threshold, ntlm=ntlm, client=client)
+    try:
+        count = await _async_check_password(client, password, ntlm=ntlm)
+    except _LOOKUP_ERRORS:
+        return PasswordStatus.UNKNOWN
+    return _status(count, threshold)
 
 
 def make_password_validator(

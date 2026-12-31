@@ -68,6 +68,7 @@ Read the hosted docs at **[domfahey.github.io/pwned](https://domfahey.github.io/
 | [CLI Reference](docs/cli-reference.md) | Commands, short aliases, global flags, output formats, credential precedence, exit codes |
 | [HIBP API v3 Coverage](docs/hibp-api-coverage.md) | 21 / 21 endpoint parity matrix, response models, rate limiting, error handling, test accounts |
 | [Python Library Guide](docs/python-api.md) | Sync/async clients, caching, retry jitter, batching, Pydantic/FastAPI validators, Django recipe |
+| [Checking Passwords at Login](docs/login-checks.md) | Tested recipes for Django, Flask and FastAPI |
 | [Vault & Active Directory Auditing](docs/vault-auditing.md) | 18 vault/browser/`pwdump`/`pass`/`gopass`/live CLI sources, Argon2id, AD hygiene, banned wordlists, breach correlation, reuse & strength scoring |
 | [Monitoring, Webhooks & CI/CD](docs/monitoring-and-ci.md) | `pwned.toml`, SQLite history, baselines, Slack/Discord/Teams/PagerDuty/SMTP/GitHub Issues, SARIF/Markdown/HTML, GitHub Action, pre-commit, Docker |
 | [Offline Lookups & Local MCP Server](docs/offline-and-mcp.md) | Resumable offline dumps, compact `PWNB`/Bloom `PWNL` indexes, `pwned serve`, `OfflinePasswordsClient`, and `pwned mcp` |
@@ -314,6 +315,7 @@ make doctor           # Verify uv, Python, deps, extras, and API key source
 make test             # Run unit tests (integration excluded by default)
 make test-integration # Run live HIBP API integration tests (uses HIBP test key)
 make test-extras      # Test the real optional packages in a temporary environment
+make test-frameworks  # Run the login recipes with the current Django, Flask and FastAPI
 make coverage         # Run unit tests with branch coverage report
 make lint             # Check code style and formatting with ruff
 make format           # Auto-fix lint issues and format code with ruff

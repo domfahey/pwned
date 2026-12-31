@@ -69,7 +69,22 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --all-extras ${{ matrix.sync-args }}
       - run: uv pip list
-      - run: uv run --no-sync pytest -m "not integration"
+      - run: uv run --no-sync pytest -m "not integration and not frameworks"
+
+  # Runs the recipes in docs/login-checks.md. The frameworks are not pinned, so that a change in
+  # a new release shows up here.
+  login-checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+      - run: make test-frameworks
 
   docker:
     runs-on: ubuntu-latest
