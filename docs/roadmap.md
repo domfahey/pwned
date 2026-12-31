@@ -159,7 +159,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **GitHub issue alerts and repo visibility** — alerts are not posted to a public repository unless `allow_public_repo = true`.
 
 ### Reliability & Performance
-- [x] **Shared retry policy for Pwned Passwords** — both clients retry a range request up to 2 more times after connection errors and HTTP 429, 500, 502, 503 or 504, but not after timeouts. The downloader keeps its own retry loop; the `base_url` option is still under Planned.
+- [x] **Shared retry policy for Pwned Passwords** — both clients retry a range request up to 2 more times after connection errors and HTTP 429, 500, 502, 503 or 504, but not after timeouts. The downloader keeps its own retry loop.
 - [x] **Rate-limit audit email lookups** — account and stealer-log lookups follow the subscription's requests-per-minute limit. A failed lookup is counted in `failed_accounts` and the audit continues, then exits 5 or 6.
 - [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
 - [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.
@@ -196,7 +196,7 @@ Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.co
 
 ### Blocking Breached Passwords at the Source
 - [x] **Linux password filter** — a [guide](linux-passwords.md) to rejecting breached passwords on `passwd` with a local filter and no network calls, using the existing passwdqc module. Extended CI runs its commands on seven Linux versions.
-- [ ] **Login-time checks for web apps** — FastAPI/Starlette middleware and Flask/Django hooks that recheck passwords on successful login (NIST 800-63B). Prerequisites: a `base_url` option on `PwnedPasswordsClient` / `AsyncPwnedPasswordsClient` so validators can target `pwned serve`, and an offline validator backed by the local Bloom filter.
+- [ ] **Login-time checks for web apps** — FastAPI/Starlette middleware and Flask/Django hooks that recheck passwords on successful login (NIST 800-63B). The validators can already use `pwned serve` (`base_url`) or an offline file.
 - [ ] **Deploying `pwned serve`** — Helm chart and scheduled index refreshes for air-gapped deployments of a self-hosted Pwned Passwords API (`/healthz` and Prometheus `/metrics` already ship in v0.6.0).
 
 ### Compliance & Analysis
