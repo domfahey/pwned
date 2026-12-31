@@ -42,11 +42,9 @@ Two existing numbers must not be used as evidence as they stand. See [What must 
 
 ## What must be fixed first
 
-1. **Failed lookups are counted as checked.** `monitor` stores the number of *configured* accounts and domains (`src/pwned/monitor.py`, `run_monitor`). In a test with three accounts where two lookups failed, the history database recorded three as checked, and nothing about the failures.
+1. **Failed lookups were counted as checked (fixed after v0.9.0).** `monitor` stored the number of *configured* accounts and domains. Failures are now counted separately. For runs recorded by v0.9.0 or earlier the failed counts are unknown (`NULL`), so the report must not present their checked counts as evidence.
 2. **"Remediation rate" does not measure remediation.** An exposure is marked resolved when HIBP stops returning it. In the same test, a breach that disappeared from the results gave a rate of 100%. Nobody had changed a password. The report must call this "no longer reported" and leave the rate out.
 3. **Reports carry no date, version or scope.** `AuditSummary` and `MonitorReport` do not say when they were made, by which version, or what they covered. `audit` stores nothing at all.
-
-The first is a bug in what the database records, and worth fixing even if this feature is not built.
 
 ## Proposed design
 
@@ -88,7 +86,7 @@ A damaged or unknown record stops the report with an error that names the file, 
 
 ## Order of work
 
-1. Fix the count of failed lookups in `monitor` history.
+1. Fix the count of failed lookups in `monitor` history. Done.
 2. Add evidence records to `audit`.
 3. Add `evidence-report`.
 4. Add records to `monitor`.

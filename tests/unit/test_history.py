@@ -1119,3 +1119,30 @@ def test_trend_summary_reads_one_snapshot_across_concurrent_commit(tmp_path: Pat
         assert reader.latest_run_id() == first.run_id + 1
         assert summary == first.summary
         assert reader.get_trend_summary(target="alice").resolved_in_latest_run == 1
+
+
+def test_failed_counts_are_added_to_an_older_database(tmp_path: Path) -> None:
+    db_path = tmp_path / "history.sqlite3"
+    # Opening the store creates the original columns only.
+    with ExposureHistoryStore(db_path):
+        pass
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO monitor_runs (recorded_at, accounts_checked, domains_checked, "
+            "new_exposures, resolved_exposures, active_exposures) "
+            "VALUES ('2026-01-01T00:00:00+00:00', 3, 0, 0, 0, 0)"
+        )
+
+    with ExposureHistoryStore(db_path) as store:
+        store.preview_snapshot(checked_targets=[], observed_exposures=[], accounts_failed=1)
+        store.record_snapshot(
+            checked_targets=[], observed_exposures=[], accounts_failed=2, domains_failed=0
+        )
+        # Callers that do not count failures leave them unknown.
+        store.record_snapshot(checked_targets=[], observed_exposures=[])
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT accounts_failed, domains_failed FROM monitor_runs ORDER BY id"
+        ).fetchall()
+    assert rows == [(None, None), (2, 0), (None, None)]
