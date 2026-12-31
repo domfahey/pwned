@@ -82,6 +82,32 @@ jobs:
       - run: docker build --tag pwned:ci .
       - run: docker run --rm --network none pwned:ci --version
 
+  # Runs the commands in docs/linux-passwords.md. The images are not pinned, so that a change in
+  # a distribution's packages shows up here.
+  linux-passwords:
+    name: linux-passwords (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - debian:12
+          - debian:13
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - rockylinux/rockylinux:9
+          - rockylinux/rockylinux:10
+          - fedora:43
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD:/repo:ro" "$IMAGE" sh /repo/tests/containers/linux_passwords.sh
+        env:
+          IMAGE: ${{ matrix.image }}
+
   # Runs action.yml as a workflow would.
   action:
     runs-on: ubuntu-latest

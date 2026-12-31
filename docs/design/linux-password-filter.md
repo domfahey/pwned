@@ -1,6 +1,6 @@
 # Design: Linux password filter
 
-- Status: Proposed. Nothing here is built yet.
+- Status: Accepted. See the [guide](../linux-passwords.md).
 - Date: 2026-12-31
 
 ## Summary
@@ -107,16 +107,15 @@ Results on all seven systems, with a small test filter:
 
 ## Order of work
 
-1. Write the guide in `docs/`, using each system's own tool for PAM settings (`pam-auth-update` or `authselect`).
-2. Add the container test.
+1. Write the guide in `docs/`, using each system's own tool for PAM settings (`pam-auth-update` or `authselect`). Done.
+2. Add the container test. Done.
 
 Neither step changes the `pwned` package.
 
 ## What was not tested
 
 - A filter built from the full download. Sizes are estimates.
-- `pam-auth-update` and `authselect`. The tests edited the PAM files directly.
-- The 15-character settings on Debian 12 and Ubuntu, where the password changes used an 8-character policy.
+- `sssd` and `winbind` profiles on Rocky Linux and Fedora, and systems with SELinux on. Containers have neither.
 - Graphical tools and remote password changes over SSH.
 
 ## Sources

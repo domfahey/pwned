@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A [guide](docs/linux-passwords.md) to blocking breached passwords in `passwd` on Debian, Ubuntu, Rocky Linux and Fedora, with a filter built from `pwned offline download`. Extended CI runs the guide's commands on seven Linux versions
+
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.10.0 tarball.
 

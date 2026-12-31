@@ -83,6 +83,8 @@ Client families and features:
 - Test layout: `tests/unit/` and `tests/integration/`, shared fixtures in `tests/conftest.py`.
 - Tests of the real optional packages (`tests/unit/test_extras.py`) are marked `@pytest.mark.extras` and excluded
   by default. Run with `make test-extras`. Other tests replace those packages with fakes.
+- `tests/containers/linux_passwords.py` runs the commands in `docs/linux-passwords.md` in a throwaway container.
+  Extended CI runs it on every supported Linux version. Never run it on a real machine: it changes PAM settings.
 - Integration tests are marked `@pytest.mark.integration` and excluded by default.
   Run with `make test-integration`. They use the HIBP test API key (`00000000000000000000000000000000`)
   and test accounts on `hibp-integration-tests.com`.
