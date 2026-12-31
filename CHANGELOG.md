@@ -9,9 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - A [guide](docs/linux-passwords.md) to blocking breached passwords in `passwd` on Debian, Ubuntu, Rocky Linux and Fedora, with a filter built from `pwned offline download`. Extended CI runs the guide's commands on seven Linux versions
+- `PwnedPasswordsClient` and `AsyncPwnedPasswordsClient` accept `base_url`, to check passwords against your own `pwned serve`
+- `async_validate_password_not_pwned` accepts an `OfflinePasswordsClient`
 
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.10.0 tarball.
+
+### Fixed
+- The password validators accepted every password when given a Bloom filter and a `threshold` above 1. They now raise `ValueError`, because a Bloom filter has no breach counts
+- With a Bloom filter, the validators no longer say that a password "has appeared 1 times"
 
 ## [0.10.0] - 2026-12-31
 

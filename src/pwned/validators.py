@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -9,6 +10,7 @@ from pydantic_core import CoreSchema, PydanticCustomError, core_schema
 from pwned.client import HIBPError
 from pwned.config import DEFAULT_USER_AGENT
 from pwned.models import PasswordChecker
+from pwned.offline import OfflinePasswordsClient
 from pwned.passwords import AsyncPwnedPasswordsClient, PwnedPasswordsClient
 
 
@@ -17,12 +19,26 @@ def _validate_threshold(threshold: int) -> None:
         raise ValueError("threshold must be at least 1")
 
 
+def _is_bloom_filter(client: object) -> bool:
+    return isinstance(client, OfflinePasswordsClient) and client.format == "bloom"
+
+
+def _validate_options(threshold: int, *, ntlm: bool, client: object) -> None:
+    _validate_threshold(threshold)
+    if isinstance(client, OfflinePasswordsClient):
+        client._resolve_ntlm(ntlm)
+    if threshold > 1 and _is_bloom_filter(client):
+        raise ValueError("A Bloom filter has no breach counts, so threshold must be 1")
+
+
 class _BreachedPasswordError(ValueError):
     """A lookup found the password, as opposed to some other ``ValueError``."""
 
 
-def _check_breach_count(password: str, count: int, threshold: int) -> str:
+def _check_breach_count(password: str, count: int, threshold: int, client: object) -> str:
     if count >= threshold:
+        if _is_bloom_filter(client):
+            raise _BreachedPasswordError("Password appears in a list of breached passwords.")
         raise _BreachedPasswordError(f"Password has appeared {count:,} times in data breaches.")
     return password
 
@@ -38,7 +54,7 @@ def validate_password_not_pwned(
     user_agent: str = DEFAULT_USER_AGENT,
 ) -> str:
     """Validate that a password has appeared fewer than `threshold` times in HIBP breaches."""
-    _validate_threshold(threshold)
+    _validate_options(threshold, ntlm=ntlm, client=client)
     try:
         if client is not None:
             count = client.check_password(password, ntlm=ntlm, pad=pad)
@@ -49,7 +65,7 @@ def validate_password_not_pwned(
         if fail_open:
             return password
         raise
-    return _check_breach_count(password, count, threshold)
+    return _check_breach_count(password, count, threshold, client)
 
 
 async def async_validate_password_not_pwned(
@@ -59,13 +75,18 @@ async def async_validate_password_not_pwned(
     ntlm: bool = False,
     pad: bool = True,
     fail_open: bool = False,
-    client: AsyncPwnedPasswordsClient | None = None,
+    client: AsyncPwnedPasswordsClient | OfflinePasswordsClient | None = None,
     user_agent: str = DEFAULT_USER_AGENT,
 ) -> str:
-    """Asynchronously validate that a password has appeared fewer than `threshold` times."""
-    _validate_threshold(threshold)
+    """Asynchronously validate that a password has appeared fewer than `threshold` times.
+
+    An offline client is read in a worker thread, so a slow disk does not block the event loop.
+    """
+    _validate_options(threshold, ntlm=ntlm, client=client)
     try:
-        if client is not None:
+        if isinstance(client, OfflinePasswordsClient):
+            count = await asyncio.to_thread(client.check_password, password, ntlm=ntlm, pad=pad)
+        elif client is not None:
             count = await client.check_password(password, ntlm=ntlm, pad=pad)
         else:
             async with AsyncPwnedPasswordsClient(user_agent=user_agent) as owned_client:
@@ -74,7 +95,7 @@ async def async_validate_password_not_pwned(
         if fail_open:
             return password
         raise
-    return _check_breach_count(password, count, threshold)
+    return _check_breach_count(password, count, threshold, client)
 
 
 def make_password_validator(
@@ -90,7 +111,7 @@ def make_password_validator(
 
     Pydantic includes the submitted password in its errors; use ``SafePassword`` to avoid that.
     """
-    _validate_threshold(threshold)
+    _validate_options(threshold, ntlm=ntlm, client=client)
 
     def _validator(password: str) -> str:
         return validate_password_not_pwned(
@@ -166,7 +187,7 @@ class SafePasswordCheck:
         min_length: int | None = None,
         max_length: int | None = None,
     ) -> None:
-        _validate_threshold(threshold)
+        _validate_options(threshold, ntlm=ntlm, client=client)
         if min_length is not None and min_length < 0:
             raise ValueError("min_length must not be negative")
         if max_length is not None and max_length < (min_length or 0):

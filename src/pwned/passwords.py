@@ -27,6 +27,23 @@ _sleep = time.sleep
 _async_sleep = asyncio.sleep
 
 
+def _checked_base_url(base_url: str, *, has_client: bool) -> str:
+    """Reject an unusable address now: under fail_open, failed lookups accept every password."""
+    if has_client:
+        if base_url != BASE_URL:
+            raise ValueError("Set base_url on the client you pass, not here")
+        return base_url
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL:
+        url = httpx.URL()
+    if url.scheme not in ("http", "https") or not url.host or url.query or url.fragment:
+        raise ValueError(
+            "base_url must be an http:// or https:// address without a query or fragment"
+        )
+    return base_url
+
+
 def _hash_password(password: str, *, ntlm: bool) -> str:
     """Return the uppercase SHA-1 or NTLM hex digest for a password."""
     try:
@@ -141,24 +158,29 @@ def _cached_range(
 
 
 class PwnedPasswordsClient:
-    """Synchronous client for the HIBP Pwned Passwords k-anonymity range API."""
+    """Synchronous client for the HIBP Pwned Passwords k-anonymity range API.
+
+    Set ``base_url`` to use another server with the same API, such as ``pwned serve``.
+    """
 
     def __init__(
         self,
         user_agent: str = DEFAULT_USER_AGENT,
         *,
+        base_url: str = BASE_URL,
         timeout: float = REQUEST_TIMEOUT,
         proxy: str | None = None,
         client: httpx.Client | None = None,
         cache: ResponseCache | None = None,
     ) -> None:
+        base_url = _checked_base_url(base_url, has_client=client is not None)
         self._cache = cache
         self._owns_client = client is None
         if client is not None:
             self._client = client
         else:
             self._client = httpx.Client(
-                base_url=BASE_URL,
+                base_url=base_url,
                 headers={"User-Agent": _clean_user_agent(user_agent)},
                 timeout=timeout,
                 proxy=proxy,
@@ -270,24 +292,29 @@ class PwnedPasswordsClient:
 
 
 class AsyncPwnedPasswordsClient:
-    """Asynchronous client for the HIBP Pwned Passwords k-anonymity range API."""
+    """Asynchronous client for the HIBP Pwned Passwords k-anonymity range API.
+
+    Set ``base_url`` to use another server with the same API, such as ``pwned serve``.
+    """
 
     def __init__(
         self,
         user_agent: str = DEFAULT_USER_AGENT,
         *,
+        base_url: str = BASE_URL,
         timeout: float = REQUEST_TIMEOUT,
         proxy: str | None = None,
         client: httpx.AsyncClient | None = None,
         cache: ResponseCache | None = None,
     ) -> None:
+        base_url = _checked_base_url(base_url, has_client=client is not None)
         self._cache = cache
         self._owns_client = client is None
         if client is not None:
             self._client = client
         else:
             self._client = httpx.AsyncClient(
-                base_url=BASE_URL,
+                base_url=base_url,
                 headers={"User-Agent": _clean_user_agent(user_agent)},
                 timeout=timeout,
                 proxy=proxy,
