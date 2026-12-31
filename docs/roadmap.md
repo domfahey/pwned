@@ -200,7 +200,7 @@ Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.co
 - [ ] **Deploying `pwned serve`** — Helm chart and scheduled index refreshes for air-gapped deployments of a self-hosted Pwned Passwords API (`/healthz` and Prometheus `/metrics` already ship in v0.6.0).
 
 ### Compliance & Analysis
-- [ ] **Compliance evidence (priority)** — a report showing breached-password screening is in place, mapped to NIST 800-63B, PCI DSS 4.0, and SOC 2 controls, built from `audit` reports and `monitor --db` exposure history.
+- [ ] **Compliance evidence (priority)** — a report showing breached-password screening is in place, with the NIST 800-63B, PCI DSS 4.0.1 and SOC 2 requirements it supports and the limits of that support. See the [proposed design](design/compliance-evidence.md).
 - [ ] **Password-policy simulator** — run a proposed policy (length, complexity rules) against breached passwords to measure how many would still be allowed.
 - [ ] **Breach-trend analysis** — load the breach catalogue into pandas (as an optional extra) to analyze trends by data class, industry, or year.
 
