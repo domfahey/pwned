@@ -283,6 +283,19 @@ def test_unexpected_error_is_recorded(
     assert (record["outcome"], record["error"]) == ("failed", "error")
 
 
+def test_unreadable_password_data_is_recorded(
+    vault: Path, dump: Path, evidence: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_: object, **__: object) -> None:
+        raise OSError(f"Input/output error: {dump}")
+
+    monkeypatch.setattr("pwned.cli_commands.audit_entries", unreadable)
+
+    assert _audit(vault, "--offline-db", dump, "--evidence", evidence).exit_code == 7
+    record = _record(evidence)
+    assert (record["outcome"], record["error"]) == ("failed", "file_or_store_error")
+
+
 def test_audit_that_finished_stays_completed_when_the_report_fails(
     vault: Path, dump: Path, evidence: Path, tmp_path: Path
 ) -> None:
