@@ -175,6 +175,7 @@ How to read the totals:
 - `hashed_entries` are entries that hold only a hash. `--check-strength` skips them.
 - `checks` lists `account_breaches` only when an API key was set. Without one, `--check-breaches` looks up websites but not accounts.
 - For `--offline-db`, `modified_at` is the modification time of the file or directory. Copying a dump can change it, so it does not prove how old the data is.
+- `allow_partial` is true when `--allow-partial` was on, so passwords in ranges missing from the offline data counted as not breached. Records from v0.12.0 and earlier don't have this field, and those versions never reported missing ranges.
 - `cache_enabled` is true when `--cache` was on, so some online answers may have come from the local cache.
 
 Other behavior:

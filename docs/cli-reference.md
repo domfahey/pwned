@@ -88,6 +88,7 @@ Check one or more passwords or pre-computed hashes against Pwned Passwords (*k*-
 | `--pad / --no-pad` | `True` | Send `Add-Padding: true` header for traffic-analysis resistance (`--no-pad` to disable) |
 | `--hashed` | `False` | Treat input(s) as pre-computed 40-char SHA-1 or 32-char NTLM hashes |
 | `--offline-db PATH` | `None` | Query a local sorted HIBP dump file, per-prefix range directory (`00000.txt`–`FFFFF.txt`), compact binary index (`PWNB`), or Bloom filter (`PWNL`) instead of the network API |
+| `--allow-partial` | `False` | Report passwords in ranges missing from `--offline-db` as not found, instead of [stopping with an error](offline-and-mcp.md#incomplete-data) |
 | `--concurrency`, `--parallelism`, `-p INT` | `10` | Max concurrent requests in online batch mode |
 | `--stats` | `False` | Print batch summary stats (`checked / pwned / clean / errors / elapsed`) to stderr |
 | `--threshold INT` | `1` | Minimum breach count to treat as pwned |
@@ -105,7 +106,7 @@ Query the raw Pwned Passwords *k*-anonymity range for a 5-character hexadecimal 
 | `--cache / --no-cache` | `False` | Global option: cache `/range/{prefix}` responses locally |
 
 #### `pwned audit [PATH]`
-Audit a password-manager export, browser CSV, Active Directory `pwdump` file, local `pass`/`gopass` store, or unlocked `bitwarden-cli` (`bw`/`rbw`) / `1password-cli` (`op`) vault. Supports `--mode [sha1|ntlm]`, `-n`/`--ntlm`, `--check-reuse`, `--check-strength`, `--check-ad-hygiene`, `--exclude-machines`, `--custom-wordlist FILE`, `--check-breaches`, `--include-stealer-logs`, `--concurrency`/`--parallelism`/`-p`, `--offline-db` (accepting a single sorted dump file, per-prefix range directory `00000.txt`–`FFFFF.txt`, compact binary index `PWNB`, or Bloom filter `PWNL`), `--notify-webhook`, `--webhook-format [auto|slack|discord|teams|pagerduty|generic]`, `--evidence DIR` and `--evidence-scope TEXT` ([dated audit records](vault-auditing.md#evidence-records-evidence-dir)), and `--fail-if-pwned` (exit `8` on compromised, AD hygiene, banned-wordlist, breach-correlation findings, or rejected account lookups). See [Vault & Active Directory Auditing](vault-auditing.md).
+Audit a password-manager export, browser CSV, Active Directory `pwdump` file, local `pass`/`gopass` store, or unlocked `bitwarden-cli` (`bw`/`rbw`) / `1password-cli` (`op`) vault. Supports `--mode [sha1|ntlm]`, `-n`/`--ntlm`, `--check-reuse`, `--check-strength`, `--check-ad-hygiene`, `--exclude-machines`, `--custom-wordlist FILE`, `--check-breaches`, `--include-stealer-logs`, `--concurrency`/`--parallelism`/`-p`, `--offline-db` (accepting a single sorted dump file, per-prefix range directory `00000.txt`–`FFFFF.txt`, compact binary index `PWNB`, or Bloom filter `PWNL`), `--allow-partial` (for [data that is partial on purpose](offline-and-mcp.md#incomplete-data)), `--notify-webhook`, `--webhook-format [auto|slack|discord|teams|pagerduty|generic]`, `--evidence DIR` and `--evidence-scope TEXT` ([dated audit records](vault-auditing.md#evidence-records-evidence-dir)), and `--fail-if-pwned` (exit `8` on compromised, AD hygiene, banned-wordlist, breach-correlation findings, or rejected account lookups). See [Vault & Active Directory Auditing](vault-auditing.md).
 
 #### `pwned offline download|compact|build-bloom`
 Manage local offline Pwned Passwords dumps and binary indexes. See [Offline Lookups & Local MCP Server](offline-and-mcp.md):
@@ -130,7 +131,7 @@ Run a self-hosted HIBP-compatible *k*-anonymity HTTP range server (`GET /range/<
 | `--allow-partial` | `False` | Answer ranges missing from `--offline-db` as "not breached" instead of with an error |
 
 #### `pwned mcp`
-Start the local zero-dependency stdio MCP server (`--offline-db` accepting a single sorted dump file, per-prefix range directory `00000.txt`–`FFFFF.txt`, compact binary index `PWNB`, or Bloom filter `PWNL`, `--mode [sha1|ntlm]`, `-n`/`--ntlm`, global `--cache`). See [Offline Lookups & Local MCP Server](offline-and-mcp.md).
+Start the local zero-dependency stdio MCP server (`--offline-db` accepting a single sorted dump file, per-prefix range directory `00000.txt`–`FFFFF.txt`, compact binary index `PWNB`, or Bloom filter `PWNL`, `--allow-partial`, `--mode [sha1|ntlm]`, `-n`/`--ntlm`, global `--cache`). See [Offline Lookups & Local MCP Server](offline-and-mcp.md).
 
 #### `pwned breach NAME`
 Fetch full metadata for a single breach by its stable `Name` (e.g., `pwned breach Adobe`).

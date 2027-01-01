@@ -29,6 +29,20 @@ _DIRECTORY_UNAVAILABLE = "Offline directory unavailable; reopen it to verify its
 _CONVERSION_PREFIX = ".pwned-convert-"
 
 
+class _MissingDataError(OSError):
+    """The data has no hashes for a password's range, so a lookup can't give an answer.
+
+    The message leaves out the range, which is part of the password's hash.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The offline data is incomplete: it has no hashes for the range this password is in. "
+            "Run 'pwned offline download' again to complete it. If you use partial data on "
+            "purpose, pass --allow-partial (allow_partial=True in Python)."
+        )
+
+
 def _sample_mode(handle: BinaryIO, *, suffixes: bool) -> str | None:
     """Infer the mode from the first usable record."""
     for line in handle:
@@ -182,11 +196,23 @@ class OfflinePasswordsClient:
     - Compact fixed-width binary prefix-indexed dumps (``PWNB``) via ``mmap``.
     - Probabilistic mmap-able Bloom filters (``PWNL``) returning ``1``/``0``.
     - Single sorted text dump files (``HASH:COUNT`` lines) using ``O(log N)`` binary search.
+
+    Every range of the full data has hashes. If a password's range has none, the data is
+    incomplete and a lookup raises ``OSError``, because "not found" could be wrong. Set
+    ``allow_partial`` to use partial data on purpose, such as your own list of passwords.
+    Bloom filters keep no ranges, so lookups in them cannot detect missing data.
     """
 
-    def __init__(self, path: str | os.PathLike[str], *, ntlm: bool = False) -> None:
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        ntlm: bool = False,
+        allow_partial: bool = False,
+    ) -> None:
         self._path = Path(path)
         self._ntlm = ntlm
+        self._allow_partial = allow_partial
         self._file: BinaryIO | None = None
         self._compact: CompactIndexReader | None = None
         self._bloom: BloomFilterReader | None = None
@@ -245,6 +271,11 @@ class OfflinePasswordsClient:
         return self._ntlm
 
     @property
+    def allow_partial(self) -> bool:
+        """Whether passwords in ranges without data are reported as not found."""
+        return self._allow_partial
+
+    @property
     def format(self) -> OfflineFormat:
         """Detected storage format ('directory', 'compact', 'bloom', or 'text')."""
         return self._format
@@ -278,22 +309,35 @@ class OfflinePasswordsClient:
         return self._ntlm
 
     def _lookup_hash(self, normalized_hash: str) -> int:
+        count = self._find_count(normalized_hash)
+        if count is None:
+            if not self._allow_partial:
+                raise _MissingDataError
+            return 0
+        return count
+
+    def _find_count(self, normalized_hash: str) -> int | None:
+        """Return the breach count, or None if the data has no hashes for the range."""
         if self._compact is not None:
-            return self._compact.lookup_hash(normalized_hash)
+            count = self._compact.lookup_hash(normalized_hash)
+            return count if count or self._compact._has_range(normalized_hash[:5]) else None
         if self._bloom is not None:
             return self._bloom.lookup_hash(normalized_hash)
         if self._file is None:
             counts = _read_directory_range(
                 self._directory_path, self._directory_stat, normalized_hash[:5], ntlm=self._ntlm
             )
-            return counts.get(normalized_hash[5:], 0)
+            return counts.get(normalized_hash[5:], 0) if counts else None
 
         with self._file_lock:
             return self._lookup_text(self._file, normalized_hash)
 
     @staticmethod
-    def _lookup_text(file_handle: BinaryIO, normalized_hash: str) -> int:
+    def _lookup_text(file_handle: BinaryIO, normalized_hash: str) -> int | None:
         target = normalized_hash.encode("ascii")
+        # The search ends between two neighboring entries, and reads both on the way. If the
+        # range has any entries, at least one of them belongs to it.
+        has_range = False
         file_size = os.fstat(file_handle.fileno()).st_size
         low = 0
         high = file_size
@@ -319,12 +363,13 @@ class OfflinePasswordsClient:
                 continue
             if normalized_entry == target:
                 return _parse_count(raw_count)
+            has_range = has_range or normalized_entry[:5] == target[:5]
             if normalized_entry < target:
                 low = file_handle.tell()
             else:
                 high = line_start
 
-        return 0
+        return 0 if has_range else None
 
     def check_password(
         self,

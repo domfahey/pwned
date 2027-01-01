@@ -34,6 +34,7 @@ from pwned.cli_helpers import (
     CommandPath,
     ExitCode,
     FileOrStoreError,
+    allow_partial_option,
     check_output_path,
     emit_text,
     get_cache,
@@ -865,9 +866,11 @@ def stealer_domain(ctx: click.Context, domain: str, fail_if_pwned: bool) -> None
 # --- Password command ---
 
 
-def _open_offline_client(offline_db: Path, *, ntlm: bool) -> OfflinePasswordsClient:
+def _open_offline_client(
+    offline_db: Path, *, ntlm: bool, allow_partial: bool
+) -> OfflinePasswordsClient:
     try:
-        return OfflinePasswordsClient(offline_db, ntlm=ntlm)
+        return OfflinePasswordsClient(offline_db, ntlm=ntlm, allow_partial=allow_partial)
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
 
@@ -882,10 +885,11 @@ def _check_single_password(
     fail_if_pwned: bool,
     hashed: bool,
     offline_db: Path | None,
+    allow_partial: bool,
 ) -> None:
     s = ctx.obj["settings"]
     client_cm: OfflinePasswordsClient | PwnedPasswordsClient = (
-        _open_offline_client(offline_db, ntlm=ntlm)
+        _open_offline_client(offline_db, ntlm=ntlm, allow_partial=allow_partial)
         if offline_db is not None
         else PwnedPasswordsClient(user_agent=s.user_agent, cache=get_cache(ctx))
     )
@@ -960,6 +964,7 @@ def _check_batch_passwords(
     fail_if_pwned: bool,
     hashed: bool,
     offline_db: Path | None,
+    allow_partial: bool,
     concurrency: int,
     stats: bool,
     cache: ResponseCache | None = None,
@@ -969,7 +974,7 @@ def _check_batch_passwords(
     failures = CheckFailures()
     start = time.monotonic()
     if offline_db is not None:
-        with _open_offline_client(offline_db, ntlm=ntlm) as client:
+        with _open_offline_client(offline_db, ntlm=ntlm, allow_partial=allow_partial) as client:
             results = batch_check_passwords(
                 passwords,
                 client,
@@ -1048,6 +1053,7 @@ def _check_batch_passwords(
         "instead of the network API."
     ),
 )
+@allow_partial_option
 @click.option(
     "--concurrency",
     "--parallelism",
@@ -1087,6 +1093,7 @@ def password(
     pad: bool,
     hashed: bool,
     offline_db: Path | None,
+    allow_partial: bool,
     concurrency: int,
     stats: bool,
     threshold: int,
@@ -1128,6 +1135,7 @@ def password(
             fail_if_pwned=fail_if_pwned,
             hashed=hashed,
             offline_db=offline_db,
+            allow_partial=allow_partial,
             concurrency=concurrency,
             stats=stats,
             cache=get_cache(ctx),
@@ -1155,6 +1163,7 @@ def password(
                 fail_if_pwned=fail_if_pwned,
                 hashed=hashed,
                 offline_db=offline_db,
+                allow_partial=allow_partial,
                 concurrency=concurrency,
                 stats=stats,
                 cache=get_cache(ctx),
@@ -1179,6 +1188,7 @@ def password(
         fail_if_pwned=fail_if_pwned,
         hashed=hashed,
         offline_db=offline_db,
+        allow_partial=allow_partial,
     )
 
 

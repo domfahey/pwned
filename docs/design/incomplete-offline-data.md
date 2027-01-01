@@ -1,6 +1,6 @@
 # Design: incomplete offline data
 
-- Status: Proposed
+- Status: Accepted. Lookups, `--allow-partial` and the evidence record are done. `compact`, `build-bloom` and `doctor` are not.
 - Date: 2027-01-01
 
 ## Summary
@@ -43,11 +43,11 @@ An empty range is therefore a fault in the data, not an answer. The online clien
 
 If the data has no hashes for a password's range, `OfflinePasswordsClient` raises an error. `allow_partial=True` keeps today's behavior. A password that is found is still reported as breached, whatever else is missing.
 
-| Format | How it is checked | Cost of each lookup in a trial version |
+| Format | How it is checked | Time for each lookup |
 |---|---|---|
-| Folder | The range file is missing or has no hashes | About 590 µs, unchanged |
+| Folder | The range file is missing or has no hashes | About 500 µs, unchanged |
 | Compact index | The index already knows the size of each range. **Existing files work without rebuilding** | 5 µs instead of 4 µs |
-| Text file | Look at the entries next to where the hash would be | 1,580 µs instead of 50 µs, because the trial read the whole range. Checking only the neighbors should cost far less |
+| Text file | Look at the entries next to where the hash would be, which the search has already read | About 46 µs, unchanged |
 | Bloom filter | Lookups can't tell. See below | None |
 
 The error is a kind of `OSError`, so existing code handles it:

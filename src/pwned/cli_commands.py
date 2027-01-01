@@ -31,6 +31,7 @@ from pwned.cli_helpers import (
     CommandPath,
     ExitCode,
     FileOrStoreError,
+    allow_partial_option,
     check_output_directory,
     check_output_path,
     emit_text,
@@ -597,6 +598,7 @@ def _saving_evidence(evidence: AuditEvidence | None) -> Iterator[None]:
     default=None,
     help="Path to a local HIBP password dump file or per-prefix directory for offline checking.",
 )
+@allow_partial_option
 @webhook_url_option("HTTPS webhook URL to notify on exposures (or set PWNED_NOTIFY_WEBHOOK).")
 @click.option(
     "--webhook-format",
@@ -642,6 +644,7 @@ def audit(
     include_stealer_logs: bool,
     concurrency: int,
     offline_db: Path | None,
+    allow_partial: bool,
     notify_webhook: str | None,
     webhook_format: str,
     fail_if_pwned: bool,
@@ -720,7 +723,9 @@ def audit(
             evidence.loaded(entries)
         if offline_db is not None:
             try:
-                offline_cm = OfflinePasswordsClient(offline_db, ntlm=effective_ntlm)
+                offline_cm = OfflinePasswordsClient(
+                    offline_db, ntlm=effective_ntlm, allow_partial=allow_partial
+                )
             except ValueError as exc:
                 raise click.UsageError(str(exc)) from exc
             with offline_cm as offline_client:
@@ -1275,6 +1280,7 @@ def monitor(
     default=None,
     help="Local HIBP password dump file or per-prefix directory for offline MCP lookups.",
 )
+@allow_partial_option
 @click.option(
     "--mode",
     type=click.Choice(_HASH_MODES),
@@ -1290,7 +1296,9 @@ def monitor(
 )
 @click.pass_context
 @handle_errors
-def mcp(ctx: click.Context, offline_db: Path | None, mode: str, ntlm: bool) -> None:
+def mcp(
+    ctx: click.Context, offline_db: Path | None, allow_partial: bool, mode: str, ntlm: bool
+) -> None:
     """Run the local stdio MCP server for AI assistants."""
     settings = ctx.obj["settings"]
     effective_ntlm = ntlm or mode == "ntlm"
@@ -1300,6 +1308,7 @@ def mcp(ctx: click.Context, offline_db: Path | None, mode: str, ntlm: bool) -> N
         offline_db=offline_db,
         ntlm=effective_ntlm,
         cache=get_cache(ctx),
+        allow_partial=allow_partial,
     )
     serve_stdio(server)
 
@@ -1436,11 +1445,7 @@ def doctor(
     is_flag=True,
     help="Write HTTP access logs to stderr.",
 )
-@click.option(
-    "--allow-partial",
-    is_flag=True,
-    help="Answer ranges missing from --offline-db as not breached, instead of with an error.",
-)
+@allow_partial_option
 @click.pass_context
 @handle_errors
 def serve(

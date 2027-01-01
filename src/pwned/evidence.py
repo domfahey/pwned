@@ -44,6 +44,7 @@ class EvidencePasswordData(_HIBPBase):
     format: str | None = None
     modified_at: AwareDatetime | None = None
     cache_enabled: bool = False
+    allow_partial: bool = False
 
 
 class EvidenceCounts(_HIBPBase):
@@ -131,7 +132,10 @@ class AuditEvidence:
         modified = datetime.fromtimestamp(client.path.stat().st_mtime, UTC)
         self._update(
             password_data=EvidencePasswordData(
-                kind="offline", format=client.format, modified_at=modified
+                kind="offline",
+                format=client.format,
+                modified_at=modified,
+                allow_partial=client.allow_partial,
             )
         )
 

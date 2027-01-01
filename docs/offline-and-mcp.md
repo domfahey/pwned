@@ -163,6 +163,19 @@ with OfflinePasswordsClient(Path("/data/pwned-sha1.bloom")) as bloom_client:
 - **Bloom filter (`PWNL`)** (`format == "bloom"`): mmap presence filter (~1.2 bytes per hash at 1% FPR) returning `1`/`0` (supported by lookup commands and `doctor`; rejected by `pwned serve`).
 - **Single sorted text dump** (`format == "text"`): `O(log N)` binary search over `HASH:COUNT` lines. Blank lines, rows missing `:`, non-hex keys, and non-digit counts on other hashes are skipped so they cannot hide a later matching record. A matching hash with an unreadable count raises `OSError`. CRLF line endings are accepted.
 
+### Incomplete data
+
+Every range of the full data has hashes. If a password's range has none, part of the data is missing, and "not found" could be wrong. Lookups then fail instead:
+
+- **Commands** (`password`, `audit`) stop with exit code `7`, without results. The MCP tools return an error.
+- **`OfflinePasswordsClient`** raises `OSError`, so `password_status` returns `UNKNOWN`. The validators raise it too, even with `fail_open=True`.
+
+To fix it, run the same `pwned offline download` command again. It downloads only what is missing or has changed. If the error remains, a range file may be damaged: add `--force-refresh` to download everything again. Then rebuild any index you made from the data.
+
+**If your data is partial on purpose**, such as your own list of banned passwords, pass `--allow-partial`, or `allow_partial=True` in Python. Passwords in ranges without data are then reported as not found.
+
+This check can't detect old data, or a range that is missing only some of its hashes. **Bloom filters can't detect missing data at all**, so build them only from a complete download.
+
 ### CLI Usage
 
 ```bash
@@ -283,7 +296,7 @@ Have I Been Pwned offers an [official remote MCP server](https://haveibeenpwned.
 
 ### Client Configuration
 
-Add `pwned mcp` to any MCP-compatible AI client (Claude Desktop, Cursor, Antigravity, etc.). `--offline-db` accepts a per-prefix range directory (`00000.txt`–`FFFFF.txt`), compact binary index (`PWNB`), Bloom filter (`PWNL`), or single sorted dump file:
+Add `pwned mcp` to any MCP-compatible AI client (Claude Desktop, Cursor, Antigravity, etc.). `--offline-db` accepts a per-prefix range directory (`00000.txt`–`FFFFF.txt`), compact binary index (`PWNB`), Bloom filter (`PWNL`), or single sorted dump file. Add `--allow-partial` if that data is [partial on purpose](#incomplete-data):
 
 ```json
 {

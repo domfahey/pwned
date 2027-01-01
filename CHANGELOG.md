@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+- **Incomplete offline data now causes an error.** If `--offline-db` or `OfflinePasswordsClient` has no hashes for a password's range, `pwned password` and `pwned audit` stop with exit code 7, MCP tools return an error, and Python lookups raise `OSError`. Earlier versions reported those passwords as not found. If your data is partial on purpose, such as your own list of passwords, add `--allow-partial`, or `allow_partial=True` in Python. Nothing changes for a full download.
+
+### Added
+- `--allow-partial` for `pwned password`, `pwned audit` and `pwned mcp`, and `allow_partial` on `OfflinePasswordsClient` and `MCPServer`
+- Audit records (`--evidence`) show whether `--allow-partial` was on
+
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.12.0 tarball.
+
+### Fixed
+- Offline lookups no longer report a breached password as not found when its range is missing from the data. This covers folders, text files and compact indexes. Bloom filters can't detect missing data
 
 ## [0.12.0] - 2027-01-01
 
