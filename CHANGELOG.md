@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-01
+
 ### Upgrade notes
 - **`pwned serve` with partial data:** ranges missing from `--offline-db` now return an error (503) instead of an empty answer. If you serve a partial dump on purpose, add `--allow-partial`, or `allow_partial=True` in Python.
 
@@ -369,7 +371,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/domfahey/pwned/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/domfahey/pwned/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/domfahey/pwned/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/domfahey/pwned/compare/v0.8.0...v0.9.0
