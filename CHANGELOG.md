@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+- **`pwned serve` with partial data:** ranges missing from `--offline-db` now return an error (503) instead of an empty answer. If you serve a partial dump on purpose, add `--allow-partial`, or `allow_partial=True` in Python.
+
+### Added
+- `pwned serve --allow-partial`, and `allow_partial` on `PwnedRangeServer` and `create_range_server`
+
 ### Changed
 - Updated the Homebrew formula template (`packaging/homebrew/pwned.rb`) to the v0.11.0 tarball.
+
+### Fixed
+- `pwned serve` no longer answers "not breached" for ranges missing from incomplete offline data. It returns 503, so clients know that the lookup failed
+- `pwned serve` stops when a container is stopped. It ignored `SIGTERM` as a container's first process, and was killed after the time limit
+- `pwned serve` lets 128 new connections wait instead of 5. Short bursts were delayed by a second or more, or dropped
 
 ## [0.11.0] - 2026-12-31
 

@@ -4304,6 +4304,7 @@ class TestServeCommand:
                 "upstream_pad": True,
                 "enable_metrics": True,
                 "access_log": False,
+                "allow_partial": False,
             }
         ]
         assert created[0].entered is True

@@ -185,7 +185,7 @@ class TestOfflineSingleFileMode:
             trailing_newline=False,
         )
 
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump)
+        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump, allow_partial=True)
         with _running_server(server), httpx.Client(base_url=server.url) as client:
             # Hit with lowercase prefix and default mode (sha1)
             resp = client.get(f"/range/{prefix.lower()}")
@@ -231,7 +231,9 @@ class TestOfflineSingleFileMode:
         empty_dump = tmp_path / "empty.txt"
         empty_dump.write_bytes(b"")
 
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=empty_dump)
+        server = create_range_server(
+            host="127.0.0.1", port=0, offline_db=empty_dump, allow_partial=True
+        )
         with _running_server(server), httpx.Client(base_url=server.url) as client:
             resp = client.get("/range/5BAA6")
             assert resp.status_code == 200
@@ -250,7 +252,9 @@ class TestOfflineSingleFileMode:
             + "\n",
             encoding="utf-8",
         )
-        server2 = create_range_server(host="127.0.0.1", port=0, offline_db=mixed_dump)
+        server2 = create_range_server(
+            host="127.0.0.1", port=0, offline_db=mixed_dump, allow_partial=True
+        )
         with _running_server(server2), httpx.Client(base_url=server2.url) as client:
             resp = client.get("/range/5BAA6")
             assert resp.status_code == 200
@@ -374,7 +378,9 @@ class TestOfflineDirectoryMode:
             encoding="utf-8",
         )
 
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump_dir)
+        server = create_range_server(
+            host="127.0.0.1", port=0, offline_db=dump_dir, allow_partial=True
+        )
         with _running_server(server), httpx.Client(base_url=server.url) as client:
             hit = client.get(f"/range/{prefix}")
             assert hit.status_code == 200
@@ -428,7 +434,9 @@ class TestOfflineCompactAndBloomMode:
         compact_path = tmp_path / "sha1.pwnb"
         build_compact_index(src, compact_path)
 
-        with create_range_server(host="127.0.0.1", port=0, offline_db=compact_path) as server:
+        with create_range_server(
+            host="127.0.0.1", port=0, offline_db=compact_path, allow_partial=True
+        ) as server:
             assert server.backend == "offline"
             assert server.mode == "sha1"
             assert server.lookup_range(prefix) == {
@@ -464,7 +472,7 @@ class TestOfflineCompactAndBloomMode:
                 create_range_server(host="127.0.0.1", port=0, offline_db=compact_ntlm, ntlm=False)
 
         with create_range_server(
-            host="127.0.0.1", port=0, offline_db=compact_ntlm, ntlm=True
+            host="127.0.0.1", port=0, offline_db=compact_ntlm, allow_partial=True, ntlm=True
         ) as server:
             assert server.backend == "offline"
             assert server.mode == "ntlm"
@@ -511,7 +519,9 @@ class TestOfflineCompactAndBloomMode:
         compact_path = tmp_path / "sha1.pwnb"
         build_compact_index(src, compact_path)
 
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=compact_path)
+        server = create_range_server(
+            host="127.0.0.1", port=0, offline_db=compact_path, allow_partial=True
+        )
         with _running_server(server), httpx.Client(base_url=server.url) as client:
             health = client.get("/healthz")
             assert health.status_code == 200
@@ -550,7 +560,9 @@ class TestOfflineCompactAndBloomMode:
         compact_ntlm = tmp_path / "ntlm.pwnb"
         build_compact_index(src, compact_ntlm, ntlm=True)
 
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=compact_ntlm, ntlm=True)
+        server = create_range_server(
+            host="127.0.0.1", port=0, offline_db=compact_ntlm, allow_partial=True, ntlm=True
+        )
         with _running_server(server), httpx.Client(base_url=server.url) as client:
             health = client.get("/healthz")
             assert health.status_code == 200
@@ -700,7 +712,7 @@ class TestUpstreamProxyMode:
     def test_end_to_end_with_pwned_passwords_client(self, tmp_path: Path) -> None:
         sha1_hash = _sha1_hex("password")
         dump = _write_dump(tmp_path / "sha1.txt", [(sha1_hash, 4242)])
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump)
+        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump, allow_partial=True)
 
         with (
             _running_server(server),
@@ -720,7 +732,7 @@ class TestPadding:
         expected_lines = 800 + (int(prefix, 16) % 201)
         dump = _write_dump(tmp_path / "sha1.txt", [(pw_hash, 9001)])
 
-        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump)
+        server = create_range_server(host="127.0.0.1", port=0, offline_db=dump, allow_partial=True)
         with _running_server(server), httpx.Client(base_url=server.url) as client:
             r1 = client.get(f"/range/{prefix}", headers={"add-padding": "TRUE"})
             r2 = client.get(f"/range/{prefix.lower()}", headers={"Add-Padding": "true"})

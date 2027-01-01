@@ -96,6 +96,12 @@ jobs:
           persist-credentials: false
       - run: docker build --tag pwned:ci .
       - run: docker run --rm --network none pwned:ci --version
+      - name: A stopped server exits cleanly
+        run: |
+          docker run --detach --name serve --network none pwned:ci serve
+          timeout 30 sh -c 'until docker logs serve 2>&1 | grep -q Serving; do sleep 0.2; done'
+          docker stop serve
+          test "$(docker inspect --format '{{.State.ExitCode}}' serve)" = 0
 
   # Runs the commands in docs/linux-passwords.md. The images are not pinned, so that a change in
   # a distribution's packages shows up here.

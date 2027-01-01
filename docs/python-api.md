@@ -259,7 +259,7 @@ OfflinePassword = Annotated[SecretStr, SafePasswordCheck(client=offline)]
 
 `validate_password_not_pwned` and `make_password_validator` accept the same clients. `async_validate_password_not_pwned` accepts an `AsyncPwnedPasswordsClient`, which also has `base_url`, or an `OfflinePasswordsClient`, which it reads in a worker thread.
 
-- **`base_url`** must be an `http://` or `https://` address. Use `https://` unless the server is on the same machine or a network you trust. A server that returns an empty range counts as "not breached", so test the address with a password you know is breached, such as `password`.
+- **`base_url`** must be an `http://` or `https://` address. Use `https://` unless the server is on the same machine or a network you trust. Test the address with a password you know is breached, such as `password`. `pwned serve` returns an error for ranges missing from its data, but another server might return an empty range, which counts as "not breached".
 - **An offline file** can be any format that [`pwned offline`](offline-and-mcp.md) creates. A Bloom filter is the smallest, but has two limits:
     - It sometimes rejects a password that was never breached: about 1 in 100 at the default setting. For signup or login checks, build it with `--fpr 0.0001` (about 1 in 10,000), which takes about 2.4 bytes per hash instead of 1.2. It never misses a password that is in the file.
     - It has no breach counts, so `threshold` must be 1. Use a compact index (`PWNB`) for exact results or a higher threshold.

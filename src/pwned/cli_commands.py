@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import signal
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -1435,6 +1436,11 @@ def doctor(
     is_flag=True,
     help="Write HTTP access logs to stderr.",
 )
+@click.option(
+    "--allow-partial",
+    is_flag=True,
+    help="Answer ranges missing from --offline-db as not breached, instead of with an error.",
+)
 @click.pass_context
 @handle_errors
 def serve(
@@ -1447,10 +1453,13 @@ def serve(
     pad: bool,
     metrics: bool,
     access_log: bool,
+    allow_partial: bool,
 ) -> None:
     """Run a self-hosted HIBP k-anonymity password range HTTP server or caching proxy."""
     settings = ctx.obj["settings"]
     effective_ntlm = ntlm or mode == "ntlm"
+    # As a container's first process, Python ignores SIGTERM unless it has a handler.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server = create_range_server(
             host=host,
@@ -1462,19 +1471,19 @@ def serve(
             upstream_pad=pad,
             enable_metrics=metrics,
             access_log=access_log,
+            allow_partial=allow_partial,
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
     except OSError as exc:
         raise FileOrStoreError(str(exc)) from exc
 
-    with server:
+    with server, contextlib.suppress(KeyboardInterrupt):
         click.echo(
             f"Serving pwned range API ({server.backend}, mode={server.mode}) on {server.url}",
             err=True,
         )
-        with contextlib.suppress(KeyboardInterrupt):
-            server.serve_forever()
+        server.serve_forever()
 
 
 def register_extra_commands(cli_group: click.Group) -> None:

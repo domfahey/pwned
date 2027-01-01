@@ -221,6 +221,13 @@ def _parse_mode_query(query: str) -> bool:
     raise ValueError("Invalid mode parameter; expected 'sha1' or 'ntlm'")
 
 
+class _MissingRangeError(OSError):
+    """The offline data has no hashes for a range."""
+
+    def __init__(self, prefix: str) -> None:
+        super().__init__(f"No data for range {prefix}. The offline data is probably incomplete.")
+
+
 class _RangeBackend(Protocol):
     backend_name: ServerBackendKind
     mode_name: ServerModeKind
@@ -385,9 +392,11 @@ class _RangeRequestHandler(BaseHTTPRequestHandler):
             range_server.metrics.record_error()
             self._send_response(HTTPStatus.BAD_REQUEST, f"{exc}\n".encode())
             return
-        except OSError:
+        except OSError as exc:
             range_server.metrics.record_error()
-            self._send_response(HTTPStatus.SERVICE_UNAVAILABLE, b"Service Unavailable\n")
+            # Other errors can name local files.
+            message = str(exc) if isinstance(exc, _MissingRangeError) else "Service Unavailable"
+            self._send_response(HTTPStatus.SERVICE_UNAVAILABLE, f"{message}\n".encode())
             return
         except HIBPError:
             range_server.metrics.record_error(upstream=True)
@@ -441,6 +450,7 @@ class _RangeRequestHandler(BaseHTTPRequestHandler):
 
 class _RangeThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = _MAX_CONNECTIONS  # The default of 5 delays or drops short bursts.
 
     def __init__(
         self,
@@ -476,6 +486,10 @@ class PwnedRangeServer:
     - An offline HIBP dump (single sorted file, per-prefix range directory, or compact binary
       index), or
     - An upstream caching proxy backed by ``PwnedPasswordsClient``.
+
+    Every range of the full dump has hashes, so an offline range without any is an error: the
+    data is incomplete, and an empty answer would mean "not breached". Set ``allow_partial`` to
+    serve a partial dump on purpose.
     """
 
     def __init__(
@@ -493,9 +507,11 @@ class PwnedRangeServer:
         http_client: httpx.Client | None = None,
         enable_metrics: bool = True,
         access_log: bool = False,
+        allow_partial: bool = False,
     ) -> None:
         self._enable_metrics = enable_metrics
         self._access_log = access_log
+        self._require_data = offline_db is not None and not allow_partial
         self._metrics = ServerMetrics()
 
         self._backend: _RangeBackend
@@ -576,9 +592,15 @@ class PwnedRangeServer:
         )
 
     def lookup_range(self, prefix: str, *, ntlm: bool = False) -> dict[str, int]:
-        """Return compromised hash suffixes and counts for a 5-char hex prefix."""
+        """Return compromised hash suffixes and counts for a 5-char hex prefix.
+
+        Raises ``OSError`` if offline data has no hashes for it, unless ``allow_partial`` is set.
+        """
         normalized_prefix = _validate_prefix(prefix)
-        return self._backend.get_range(normalized_prefix, ntlm=ntlm)
+        entries = self._backend.get_range(normalized_prefix, ntlm=ntlm)
+        if self._require_data and not any(entries.values()):
+            raise _MissingRangeError(normalized_prefix)
+        return entries
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         """Start serving HTTP requests until ``shutdown()`` is called."""
@@ -614,6 +636,7 @@ def create_range_server(
     http_client: httpx.Client | None = None,
     enable_metrics: bool = True,
     access_log: bool = False,
+    allow_partial: bool = False,
 ) -> PwnedRangeServer:
     """Create and return a configured ``PwnedRangeServer`` instance."""
     return PwnedRangeServer(
@@ -629,4 +652,5 @@ def create_range_server(
         http_client=http_client,
         enable_metrics=enable_metrics,
         access_log=access_log,
+        allow_partial=allow_partial,
     )
