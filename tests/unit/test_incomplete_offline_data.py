@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -21,17 +20,15 @@ from pwned import (
     password_status,
     validate_password_not_pwned,
 )
-from pwned._parsers import _md4
 from pwned.cli import cli
 from pwned.mcp_server import MCPServer
+from pwned.passwords import _hash_password
 
 MISSING = "incomplete"
 
 
 def _digest(password: str, *, ntlm: bool = False) -> str:
-    if ntlm:
-        return _md4(password.encode("utf-16-le")).upper()
-    return hashlib.sha1(password.encode()).hexdigest().upper()
+    return _hash_password(password, ntlm=ntlm)
 
 
 def _write_data(root: Path, kind: str, digests: dict[str, int]) -> Path:
