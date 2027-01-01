@@ -126,7 +126,7 @@ class TestDirectoryMode:
             newline="\r\n",
         )
 
-        with OfflinePasswordsClient(dump_dir) as client:
+        with OfflinePasswordsClient(dump_dir, allow_partial=True) as client:
             checker: PasswordChecker = client
             assert client.is_directory is True
             assert checker.check_password(pw_hit) == 3861493
@@ -170,7 +170,7 @@ class TestDirectoryMode:
             ],
         )
 
-        with OfflinePasswordsClient(dump_dir, ntlm=True) as client:
+        with OfflinePasswordsClient(dump_dir, ntlm=True, allow_partial=True) as client:
             assert client.is_directory is True
             assert client.ntlm is True
             assert client.check_password(pw_hit) == 150
@@ -198,7 +198,7 @@ class TestDirectoryMode:
         empty_dir = tmp_path / "empty_ranges"
         empty_dir.mkdir()
 
-        with OfflinePasswordsClient(empty_dir) as client:
+        with OfflinePasswordsClient(empty_dir, allow_partial=True) as client:
             assert client.is_directory is True
             assert client.check_password("password") == 0
             assert client.check_hash(_sha1_hex("password")) == 0
@@ -210,7 +210,7 @@ class TestDirectoryMode:
         dump_dir = tmp_path / "subdir_prefix"
         (dump_dir / f"{h[:5]}.txt").mkdir(parents=True)
 
-        with OfflinePasswordsClient(dump_dir) as client:
+        with OfflinePasswordsClient(dump_dir, allow_partial=True) as client:
             assert client.check_hash(h) == 0
 
     @pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove the active cwd")
@@ -483,7 +483,7 @@ class TestEmptyAndSingleLineFiles:
         dump = tmp_path / "empty.txt"
         dump.write_bytes(b"")
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             assert client.check_password("password") == 0
             assert client.check_hash(_sha1_hex("password")) == 0
             assert client.is_pwned("password") is False
@@ -493,7 +493,7 @@ class TestEmptyAndSingleLineFiles:
         mid_hash = "5" * 40
         dump = _write_dump(tmp_path / "single.txt", [(mid_hash, 123)], trailing_newline=False)
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             assert client.check_hash(mid_hash) == 123
             assert client.check_hash("4" * 40) == 0
             assert client.check_hash("6" * 40) == 0
@@ -529,7 +529,7 @@ class TestBoundaryAndLineEndings:
             trailing_newline=trailing_newline,
         )
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             # First, middle, last line hits
             assert client.check_hash("1" * 40) == 10
             assert client.check_hash("5" * 40) == 3000
@@ -561,7 +561,7 @@ class TestSha1Mode:
             ],
         )
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             assert client.check_password(pw_hit) == 3861493
             assert client.check_password(pw_miss) == 0
             assert client.check_hash(h_hit.lower()) == 3861493
@@ -594,7 +594,7 @@ class TestNtlmMode:
             ],
         )
 
-        with OfflinePasswordsClient(dump, ntlm=True) as client:
+        with OfflinePasswordsClient(dump, ntlm=True, allow_partial=True) as client:
             assert client.ntlm is True
             assert client.check_password(pw_hit) == 150
             assert client.check_password(pw_miss) == 0
@@ -718,7 +718,7 @@ class TestMalformedLines:
         a, b = "A" * width, "B" * width
         path = tmp_path / "data.txt"
         path.write_text(f"{a}:7\n{bad}\n{b}:8\n")
-        with OfflinePasswordsClient(path, ntlm=ntlm) as client:
+        with OfflinePasswordsClient(path, ntlm=ntlm, allow_partial=True) as client:
             assert client.check_hash(a) == 7
             assert client.check_hash(b) == 8
             assert client.check_hash("C" * width) == 0
@@ -739,7 +739,7 @@ class TestMalformedLines:
         dump = tmp_path / "malformed.txt"
         dump.write_bytes(f"{h}\n".encode("ascii"))
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             assert client.check_hash(h) == 0
 
     @pytest.mark.parametrize("count_str", ["notanumber", "12x", ""])
@@ -849,7 +849,7 @@ class TestRandomizedMalformedLookups:
         misses = [digest for digest in misses if digest not in reference]
 
         for source in (text, directory):
-            with OfflinePasswordsClient(source, ntlm=ntlm) as client:
+            with OfflinePasswordsClient(source, ntlm=ntlm, allow_partial=True) as client:
                 for digest, count in reference.items():
                     assert client.check_hash(digest) == count
                 for digest in misses:
@@ -874,7 +874,7 @@ class TestRandomizedMalformedLookups:
         misses = [digest for digest in misses if digest not in reference]
 
         for source in (text, directory, compact):
-            with OfflinePasswordsClient(source, ntlm=ntlm) as client:
+            with OfflinePasswordsClient(source, ntlm=ntlm, allow_partial=True) as client:
                 for digest, count in reference.items():
                     assert client.check_hash(digest) == count
                 for digest in misses:
@@ -913,7 +913,7 @@ class TestLargeSortedFixture:
         entries = [(_sha1_hex(f"pw-{i:04d}"), (i + 1) * (10 ** (i % 6))) for i in range(500)]
         dump = _write_dump(tmp_path / "large_sha1.txt", entries, newline="\r\n")
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             for digest, expected in entries:
                 assert client.check_hash(digest) == expected
             for i in range(0, 500, 25):
@@ -926,7 +926,7 @@ class TestLargeSortedFixture:
         entries = [(_ntlm_hex(f"ntlm-{i:04d}"), i + 1) for i in range(500)]
         dump = _write_dump(tmp_path / "large_ntlm.txt", entries, newline="\n")
 
-        with OfflinePasswordsClient(dump, ntlm=True) as client:
+        with OfflinePasswordsClient(dump, ntlm=True, allow_partial=True) as client:
             for digest, expected in entries:
                 assert client.check_hash(digest) == expected
             for i in range(0, 500, 50):
@@ -961,7 +961,7 @@ class TestCompactAndBloomFormats:
         compact_path = tmp_path / "sha1.pwned-bin"
         build_compact_index(text_dump, compact_path)
 
-        with OfflinePasswordsClient(compact_path) as client:
+        with OfflinePasswordsClient(compact_path, allow_partial=True) as client:
             checker: PasswordChecker = client
             assert client.format == "compact"
             assert client.is_directory is False
@@ -1002,7 +1002,7 @@ class TestCompactAndBloomFormats:
         compact_path = tmp_path / "ntlm.pwned-bin"
         build_compact_index(text_dump, compact_path)
 
-        with OfflinePasswordsClient(compact_path, ntlm=True) as client:
+        with OfflinePasswordsClient(compact_path, ntlm=True, allow_partial=True) as client:
             assert client.format == "compact"
             assert client.is_directory is False
             assert client.ntlm is True

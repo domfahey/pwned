@@ -348,12 +348,14 @@ class MCPServer:
         offline_db: Path | None = None,
         ntlm: bool = False,
         cache: ResponseCache | None = None,
+        allow_partial: bool = False,
     ) -> None:
         self._api_key = api_key
         self._user_agent = user_agent
         self._offline_db = offline_db
         self._ntlm = ntlm
         self._cache = cache
+        self._allow_partial = allow_partial
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "check_password_hash": self._tool_check_password_hash,
             "audit_vault": self._tool_audit_vault,
@@ -377,7 +379,9 @@ class MCPServer:
         ntlm: bool,
     ) -> OfflinePasswordsClient | PwnedPasswordsClient:
         if self._offline_db is not None:
-            return OfflinePasswordsClient(self._offline_db, ntlm=ntlm)
+            return OfflinePasswordsClient(
+                self._offline_db, ntlm=ntlm, allow_partial=self._allow_partial
+            )
         return PwnedPasswordsClient(user_agent=self._user_agent, cache=self._cache)
 
     def _tool_check_password_hash(self, arguments: dict[str, Any]) -> dict[str, Any]:

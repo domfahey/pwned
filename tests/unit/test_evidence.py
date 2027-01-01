@@ -68,7 +68,15 @@ def test_completed_offline_audit(vault: Path, dump: Path, evidence: Path) -> Non
     before = datetime.now(UTC)
     result = _audit(
         vault,
-        *("--offline-db", dump, "--threshold", "2", "--check-reuse", "--check-strength"),
+        *(
+            "--allow-partial",
+            "--offline-db",
+            dump,
+            "--threshold",
+            "2",
+            "--check-reuse",
+            "--check-strength",
+        ),
         *("--evidence", evidence, "--evidence-scope", " Production AD "),
     )
 
@@ -92,6 +100,7 @@ def test_completed_offline_audit(vault: Path, dump: Path, evidence: Path) -> Non
             "format": "text",
             "modified_at": "2023-11-14T22:13:20Z",
             "cache_enabled": False,
+            "allow_partial": True,
         },
         "hash_mode": "sha1",
         "threshold": 2,
@@ -137,7 +146,7 @@ def test_no_source_puts_vault_data_in_the_record(
 
     result = _audit(
         vault,
-        *("--offline-db", ntlm_dump if source == "pwdump" else dump),
+        *("--allow-partial", "--offline-db", ntlm_dump if source == "pwdump" else dump),
         *("--check-reuse", "--check-strength", "--check-ad-hygiene"),
         *("--custom-wordlist", wordlist, "--evidence", evidence),
         source=source,
@@ -165,7 +174,15 @@ def test_hashes_that_cannot_be_strength_checked_are_counted(tmp_path: Path, evid
 
     result = _audit(
         export,
-        *("--offline-db", dump, "--check-strength", "--exclude-machines", "--evidence", evidence),
+        *(
+            "--allow-partial",
+            "--offline-db",
+            dump,
+            "--check-strength",
+            "--exclude-machines",
+            "--evidence",
+            evidence,
+        ),
         source="pwdump",
     )
 
@@ -190,6 +207,7 @@ def test_failed_password_lookup_leaves_results_unknown(
         "format": None,
         "modified_at": None,
         "cache_enabled": True,
+        "allow_partial": False,
     }
     assert record["counts"]["entries"] == 2
     assert record["counts"]["compromised_entries"] is None

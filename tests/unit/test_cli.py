@@ -2244,13 +2244,15 @@ class TestPasswordHashedOfflineConcurrencyStats:
         (range_dir / f"{prefix}.txt").write_text(f"{suffix}:3861493\n", encoding="utf-8")
 
         res_found = cli_runner.invoke(
-            cli, ["--json", "password", "--offline-db", str(range_dir), "password"]
+            cli,
+            ["--json", "password", "--allow-partial", "--offline-db", str(range_dir), "password"],
         )
         assert res_found.exit_code == 0
         assert json.loads(res_found.output) == {"count": 3861493}
 
         res_clean = cli_runner.invoke(
-            cli, ["--json", "password", "--offline-db", str(range_dir), "cleanpw"]
+            cli,
+            ["--json", "password", "--allow-partial", "--offline-db", str(range_dir), "cleanpw"],
         )
         assert res_clean.exit_code == 0
         assert json.loads(res_clean.output) == {"count": 0}
@@ -2259,7 +2261,15 @@ class TestPasswordHashedOfflineConcurrencyStats:
         pw_file.write_text("password\ncleanpw\n", encoding="utf-8")
         res_batch = cli_runner.invoke(
             cli,
-            ["--json", "password", "--offline-db", str(range_dir), "--file", str(pw_file)],
+            [
+                "--json",
+                "password",
+                "--allow-partial",
+                "--offline-db",
+                str(range_dir),
+                "--file",
+                str(pw_file),
+            ],
         )
         assert res_batch.exit_code == 0
         assert json.loads(res_batch.output) == [

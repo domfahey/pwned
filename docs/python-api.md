@@ -263,7 +263,7 @@ OfflinePassword = Annotated[SecretStr, SafePasswordCheck(client=offline)]
 - **An offline file** can be any format that [`pwned offline`](offline-and-mcp.md) creates. A Bloom filter is the smallest, but has two limits:
     - It sometimes rejects a password that was never breached: about 1 in 100 at the default setting. For signup or login checks, build it with `--fpr 0.0001` (about 1 in 10,000), which takes about 2.4 bytes per hash instead of 1.2. It never misses a password that is in the file.
     - It has no breach counts, so `threshold` must be 1. Use a compact index (`PWNB`) for exact results or a higher threshold.
-- **`fail_open=True`** covers a server that cannot be reached. It does not cover problems with an offline file.
+- **`fail_open=True`** covers a server that cannot be reached. It does not cover problems with an offline file, such as [missing data](offline-and-mcp.md#incomplete-data).
 
 For Django forms or `AUTH_PASSWORD_VALIDATORS`, wrap `validate_password_not_pwned(password)` and re-raise `ValueError` as `django.core.exceptions.ValidationError`. See [Have I Been Pwned's NIST SP 800-63B guidance](https://haveibeenpwned.com/NIST) for compromised-password screening compliance details.
 

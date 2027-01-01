@@ -113,7 +113,7 @@ VALID_SNAPSHOTS: dict[str, Any] = {
 def _server(tmp_path: Path, *, hex_length: int = 40) -> MCPServer:
     dump = tmp_path / "dump.txt"
     dump.write_text("0" * hex_length + ":1\n", encoding="ascii")
-    return MCPServer(offline_db=dump)
+    return MCPServer(offline_db=dump, allow_partial=True)
 
 
 def _call(server: MCPServer, tool: str, arguments: dict[str, Any]) -> tuple[bool, str]:

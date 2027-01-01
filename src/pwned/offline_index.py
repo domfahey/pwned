@@ -533,6 +533,11 @@ class CompactIndexReader:
             raise OSError(f"Corrupt compact index jump table entry for prefix {prefix_int:05X}")
         return lo, hi
 
+    def _has_range(self, prefix: str) -> bool:
+        """Return whether the index has any hashes for a 5-char hex prefix."""
+        lo, hi = self._prefix_span(int(prefix, 16))
+        return lo < hi
+
     def lookup_hash(self, normalized_hash: str) -> int:
         """Return the breach prevalence count for a full SHA-1 or NTLM hex hash (0 if absent)."""
         normalized = normalized_hash.strip()

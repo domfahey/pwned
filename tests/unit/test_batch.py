@@ -192,7 +192,7 @@ class TestLoadInputFile:
             encoding="utf-8",
         )
         sync_progress: list[tuple[int, int, int]] = []
-        with OfflinePasswordsClient(dump) as offline_client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as offline_client:
             sync_plain = batch_check_passwords(
                 plain_lines,
                 offline_client,
@@ -601,7 +601,7 @@ class TestBatchCheckPasswords:
             encoding="utf-8",
         )
 
-        with OfflinePasswordsClient(dump) as client:
+        with OfflinePasswordsClient(dump, allow_partial=True) as client:
             plain_results = batch_check_passwords(
                 ["letmein", "rarepass", "notfound", "letmein"],
                 client,
@@ -631,7 +631,7 @@ class TestBatchCheckPasswords:
         dump = tmp_path / "ntlm_dump.txt"
         dump.write_text(f"{ntlm_hash}:15\n", encoding="utf-8")
 
-        with OfflinePasswordsClient(dump, ntlm=True) as client:
+        with OfflinePasswordsClient(dump, ntlm=True, allow_partial=True) as client:
             results = batch_check_passwords(["hunter2", "cleanpw"], client, ntlm=True)
             hash_results = batch_check_passwords([ntlm_hash], client, ntlm=True, hashed=True)
             mismatch_results = batch_check_passwords(["hunter2"], client, ntlm=False)

@@ -264,7 +264,7 @@ def test_offline_audit_stays_on_the_sync_path(
     dump.write_text("0" * 40 + ":1\n", encoding="ascii")
 
     is_error, text = _call(
-        MCPServer(offline_db=dump),
+        MCPServer(offline_db=dump, allow_partial=True),
         {"path": str(_many(tmp_path)), "source": "csv", "check_breaches": check_breaches},
     )
 

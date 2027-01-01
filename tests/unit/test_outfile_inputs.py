@@ -96,7 +96,9 @@ def test_report_with_another_name_may_be_kept_in_the_dump_directory(tmp_path: Pa
     report = tmp_path / "report.json"
 
     for _ in range(2):
-        result = _run(report, "--json", "password", "x", "--offline-db", str(tmp_path))
+        result = _run(
+            report, "--json", "password", "x", "--allow-partial", "--offline-db", str(tmp_path)
+        )
         assert result.exit_code == 0, result.output
 
     assert json.loads(report.read_text(encoding="utf-8")) == {"count": 0}

@@ -251,7 +251,7 @@ def test_check_password_hash_offline_and_errors(httpx_mock: HTTPXMock, tmp_path:
     dump_file = tmp_path / "pwned-sha1.txt"
     dump_file.write_text("".join(lines), encoding="utf-8")
 
-    server = MCPServer(offline_db=dump_file)
+    server = MCPServer(offline_db=dump_file, allow_partial=True)
     is_err, payload = _parse_tool_result(
         _call_tool(server, "check_password_hash", {"hash_hex": digest_hit})
     )
@@ -357,7 +357,7 @@ def test_audit_vault_bitwarden_json_online_and_offline(
     # Offline DB audit
     dump_file = tmp_path / "offline.txt"
     dump_file.write_text(f"{h1}:10\n", encoding="utf-8")
-    offline_server = MCPServer(offline_db=dump_file)
+    offline_server = MCPServer(offline_db=dump_file, allow_partial=True)
     is_err2, payload2 = _parse_tool_result(
         _call_tool(
             offline_server,
@@ -444,7 +444,7 @@ def test_audit_vault_ad_hygiene_exclude_machines_and_custom_wordlist(tmp_path: P
     ntlm_db = tmp_path / "ntlm.txt"
     ntlm_db.write_text(f"{'0' * 32}:1\n", encoding="utf-8")
 
-    server = MCPServer(offline_db=ntlm_db, ntlm=True)
+    server = MCPServer(offline_db=ntlm_db, ntlm=True, allow_partial=True)
     is_err, payload = _parse_tool_result(
         _call_tool(
             server,
@@ -553,7 +553,7 @@ def test_audit_vault_check_breaches(
     offline_db.write_text(f"{'0' * 40}:1\n", encoding="utf-8")
 
     # 1. check_breaches=False does not call HIBPClient at all
-    server_no_key = MCPServer(offline_db=offline_db)
+    server_no_key = MCPServer(offline_db=offline_db, allow_partial=True)
     is_err_off, payload_off = _parse_tool_result(
         _call_tool(
             server_no_key,
@@ -571,7 +571,9 @@ def test_audit_vault_check_breaches(
         json=[SAMPLE_BREACH],
     )
     cache = ResponseCache(tmp_path / "cache", ttl_seconds=300)
-    cached_server = MCPServer(offline_db=offline_db, user_agent="mcp-breach", cache=cache)
+    cached_server = MCPServer(
+        offline_db=offline_db, user_agent="mcp-breach", cache=cache, allow_partial=True
+    )
     is_err_pub, payload_pub = _parse_tool_result(
         _call_tool(
             cached_server,
@@ -609,6 +611,7 @@ def test_audit_vault_check_breaches(
         user_agent="mcp-breach",
         offline_db=offline_db,
         cache=cache,
+        allow_partial=True,
     )
     is_err_auth, payload_auth = _parse_tool_result(
         _call_tool(

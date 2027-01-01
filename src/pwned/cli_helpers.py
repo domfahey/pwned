@@ -72,6 +72,13 @@ def webhook_url_option[F: Callable[..., Any]](help_text: str) -> Callable[[F], F
     )
 
 
+allow_partial_option = click.option(
+    "--allow-partial",
+    is_flag=True,
+    help="Treat ranges missing from --offline-db as not breached, instead of as an error.",
+)
+
+
 class FileOrStoreError(click.ClickException):
     """Click exception for local file, config, vault, or credential-store failures."""
 

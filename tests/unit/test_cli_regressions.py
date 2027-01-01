@@ -331,7 +331,16 @@ def test_catalog_failure_warns_without_losing_results(
     if command == "audit":
         Path("data.csv").write_text("name,password,url\nDemo,fixture,https://example.test\n")
         Path("dump").write_text("A" * 40 + ":7\n")
-        args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
+        args = [
+            "audit",
+            "data.csv",
+            "--source",
+            "csv",
+            "--allow-partial",
+            "--offline-db",
+            "dump",
+            "--check-breaches",
+        ]
     else:
         args = ["domain-report", "example.test"]
         httpx_mock.add_response(json={"ops": ["Demo"]})
@@ -350,7 +359,16 @@ def test_rejected_only_audit_notifies_and_honors_fail_flag(
     Path("dump").write_text("A" * 40 + ":7\n")
     httpx_mock.add_response(method="GET", status_code=400)
     httpx_mock.add_response(method="POST", is_optional=True)
-    args = ["audit", "data.csv", "--source", "csv", "--offline-db", "dump", "--check-breaches"]
+    args = [
+        "audit",
+        "data.csv",
+        "--source",
+        "csv",
+        "--allow-partial",
+        "--offline-db",
+        "dump",
+        "--check-breaches",
+    ]
     if fail:
         args.append("--fail-if-pwned")
     result = cli_runner.invoke(

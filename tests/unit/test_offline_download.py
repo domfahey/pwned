@@ -305,7 +305,7 @@ class TestBasicDownloadAndOfflineIntegration:
         assert all(req.headers["User-Agent"] == "custom-agent/1.0" for req in requests)
 
         # End-to-end verification with OfflinePasswordsClient.
-        with OfflinePasswordsClient(output) as client:
+        with OfflinePasswordsClient(output, allow_partial=True) as client:
             assert client.check_password("password") == 3861493
             assert client.is_pwned("password") is True
             assert client.check_hash(f"{next_prefix}{'A' * 35}") == 12
@@ -337,7 +337,7 @@ class TestBasicDownloadAndOfflineIntegration:
         assert stats.hashes_written == 1
         assert stats.prefixes_downloaded == 1
 
-        with OfflinePasswordsClient(output, ntlm=True) as client:
+        with OfflinePasswordsClient(output, ntlm=True, allow_partial=True) as client:
             assert client.check_password("letmein") == 9001
             assert client.check_password("other") == 0
 
@@ -355,7 +355,7 @@ class TestBasicDownloadAndOfflineIntegration:
         stats = asyncio.run(run())
         assert stats.hashes_written == 0
         assert output.read_bytes() == b""
-        with OfflinePasswordsClient(output) as client:
+        with OfflinePasswordsClient(output, allow_partial=True) as client:
             assert client.check_password("password") == 0
 
     def test_ranges_per_second_computed_from_elapsed(
