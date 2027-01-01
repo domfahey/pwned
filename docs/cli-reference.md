@@ -127,6 +127,7 @@ Run a self-hosted HIBP-compatible *k*-anonymity HTTP range server (`GET /range/<
 | `--pad / --no-pad` | `True` | Request padded upstream responses in proxy mode |
 | `--metrics / --no-metrics` | `True` | Expose Prometheus metrics on `GET /metrics` |
 | `--access-log` | `False` | Emit HTTP request access logs to stderr |
+| `--allow-partial` | `False` | Answer ranges missing from `--offline-db` as "not breached" instead of with an error |
 
 #### `pwned mcp`
 Start the local zero-dependency stdio MCP server (`--offline-db` accepting a single sorted dump file, per-prefix range directory `00000.txt`–`FFFFF.txt`, compact binary index `PWNB`, or Bloom filter `PWNL`, `--mode [sha1|ntlm]`, `-n`/`--ntlm`, global `--cache`). See [Offline Lookups & Local MCP Server](offline-and-mcp.md).

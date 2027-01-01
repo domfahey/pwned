@@ -232,15 +232,22 @@ In proxy mode with `--cache`, expired entries are deleted about once an hour whi
 | `--pad / --no-pad` | `True` | Request `Add-Padding: true` on upstream HIBP proxy fetches |
 | `--metrics / --no-metrics` | `True` | Expose Prometheus metrics on `GET /metrics` (returns `404` when disabled) |
 | `--access-log` | `False` | Emit HTTP request access logs to `stderr` |
+| `--allow-partial` | `False` | Answer ranges missing from `--offline-db` as "not breached" instead of `503`. Only for a partial dump you serve on purpose |
 
 ### HTTP Endpoints
 
 - **`GET /range/<5-hex>`** — Returns sorted `SUFFIX:COUNT\r\n` lines with `Cache-Control: public, max-age=3600`:
   - Supports optional `?mode=sha1|ntlm` (defaults to `sha1`; offline mode enforces the configured DB mode and returns `400` on mismatch).
   - Supports the `Add-Padding: true` request header by deterministically padding responses to 800–1,000 lines with `0`-count suffixes and echoing `Add-Padding: true`.
+  - Returns `503 Service Unavailable` if the offline data has no hashes for the range. Every range of the full dump has some, so the data is incomplete, and an empty answer would tell clients that the password is safe. Pass `--allow-partial` to serve a partial dump on purpose.
   - Returns `400 Bad Request` on invalid prefixes/modes, `502 Bad Gateway` on upstream proxy errors, and `405 Method Not Allowed` (`Allow: GET`) on non-`GET` methods.
-- **`GET /healthz`** — Returns `200 OK` JSON (`ServerHealth`): `{"status": "ok", "backend": "offline" | "proxy", "mode": "sha1" | "ntlm" | "auto", "uptime_seconds": ...}`.
+- **`GET /healthz`** — Returns `200 OK` JSON (`ServerHealth`): `{"status": "ok", "backend": "offline" | "proxy", "mode": "sha1" | "ntlm" | "auto", "uptime_seconds": ...}`. It shows only that the server is running. To check the data too, request `/range/00000`, which fails if that range is missing.
 - **`GET /metrics`** — Returns `200 OK` (`text/plain; version=0.0.4; charset=utf-8`) in Prometheus text exposition format (`pwned_range_requests_total`, `pwned_range_padded_responses_total`, `pwned_range_errors_total`, `pwned_range_upstream_errors_total`, and `pwned_server_uptime_seconds`), or `404 Not Found` when `--no-metrics` is set.
+
+### Stopping and Updating
+
+- `SIGTERM` (`docker stop`) or Ctrl-C stops the server. Requests still being answered may be cut off.
+- A per-prefix directory can be refreshed while it is served, and each updated range is used at once. After replacing a compact index or text dump, restart the server: it keeps reading the old file until then.
 
 ### Connection Limits
 
