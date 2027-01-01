@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pwned serve` with partial data:** ranges missing from `--offline-db` now return an error (503) instead of an empty answer. If you serve a partial dump on purpose, add `--allow-partial`, or `allow_partial=True` in Python.
 
 ### Added
+- A [guide](https://domfahey.github.io/pwned/deploy-serve/) to running `pwned serve` permanently with Docker Compose or Kubernetes, with scheduled data updates and steps for networks with no internet access. Extended CI runs its files
 - `pwned serve --allow-partial`, and `allow_partial` on `PwnedRangeServer` and `create_range_server`
 
 ### Changed

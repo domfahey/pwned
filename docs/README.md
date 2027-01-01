@@ -13,6 +13,7 @@ Complete user and developer documentation for `pwned` — the command-line inter
 | [Vault & Active Directory Auditing](vault-auditing.md) | Auditing 18 password manager, browser, live CLI (`bw`/`rbw`/`op`), Active Directory `pwdump`/`secretsdump`, and Unix `pass`/`gopass` sources locally with AD hygiene checks, banned wordlists, breach correlation, `--check-reuse`, and `--check-strength` |
 | [Monitoring, Webhooks & CI/CD](monitoring-and-ci.md) | Declarative `pwned.toml` monitoring, SQLite exposure history, baseline diffing, Slack/Discord/Teams/PagerDuty/SMTP/GitHub Issues alerts, SARIF/Markdown/HTML reports, GitHub Action, pre-commit hook, and Docker images |
 | [Offline Lookups & Local MCP Server](offline-and-mcp.md) | Resumable Pwned Passwords dump downloads, compact `PWNB` binary & `PWNL` Bloom indexes, self-hosted `pwned serve` range server, `OfflinePasswordsClient`, and local privacy-first stdio MCP server (`pwned mcp`) vs. HIBP's remote MCP server |
+| [Deploying `pwned serve`](deploy-serve.md) | Running your own breached-password server with Docker Compose or Kubernetes, with scheduled data updates, and on networks with no internet access |
 
 ## Project References
 
