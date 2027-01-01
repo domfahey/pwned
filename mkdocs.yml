@@ -76,6 +76,7 @@ nav:
     - Compliance evidence report: design/compliance-evidence.md
     - Linux password filter: design/linux-password-filter.md
     - Login checks for web apps: design/login-checks.md
+    - Deploying pwned serve: design/deploy-serve.md
   - Architecture Decisions:
     - adr/README.md
     - "0001 Fail closed on damaged baselines": adr/0001-fail-closed-on-damaged-baselines.md
