@@ -1674,10 +1674,10 @@ class TestResumeAndETags:
         bucket = tmp_path / ".dump.part" / "00"
         bucket.mkdir(parents=True)
         (bucket / "00000.txt").write_text("")
-        httpx_mock.add_response(text="B" * 27 + ":1\n")
+        httpx_mock.add_response(text="B" * 27 + ":1\n", is_reusable=True)
         target = tmp_path / "dump"
         asyncio.run(download_offline_db(target, ntlm=True, end_prefix=2))
-        assert target.read_text().strip() == "00001" + "B" * 27 + ":1"
+        assert target.read_text().split() == [f"0000{i}{'B' * 27}:1" for i in range(2)]
 
     def test_single_file_resume_rejects_mismatched_mode(
         self, tmp_path: Path, httpx_mock: HTTPXMock

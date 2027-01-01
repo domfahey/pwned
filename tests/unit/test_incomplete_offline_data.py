@@ -15,7 +15,6 @@ from pwned import (
     OfflinePasswordsClient,
     PasswordStatus,
     async_password_status,
-    build_bloom_filter,
     build_compact_index,
     password_status,
     validate_password_not_pwned,
@@ -44,7 +43,7 @@ def _write_data(root: Path, kind: str, digests: dict[str, int]) -> Path:
             handle.write(f"{key[5:]}:{digests[key]}\n")
     if kind == "directory":
         return directory
-    build_compact_index(directory, root / "data.pwnb")
+    build_compact_index(directory, root / "data.pwnb", allow_partial=True)
     return root / "data.pwnb"
 
 
@@ -135,13 +134,6 @@ def test_an_empty_file_has_no_data(tmp_path: Path) -> None:
         pytest.raises(OSError, match=MISSING),
     ):
         client.check_password("unlisted")
-
-
-def test_bloom_filters_cannot_tell(tmp_path: Path) -> None:
-    source = _write_data(tmp_path, "directory", {_digest("password"): 7})
-    build_bloom_filter(source, tmp_path / "data.bloom")
-    with OfflinePasswordsClient(tmp_path / "data.bloom") as client:
-        assert client.check_password("unlisted") == 0
 
 
 def test_login_checks_and_validators(incomplete_db: Path) -> None:

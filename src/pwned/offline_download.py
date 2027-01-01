@@ -803,9 +803,10 @@ async def _download_offline_db(
                     raise OSError(f"Offline range changed during refresh: {shard_path}")
                 if not stat.S_ISREG(original.st_mode):
                     raise OSError(f"Offline destination must be a regular file: {shard_path}")
-            shard_exists = original is not None
+            # Every range has hashes, so an empty file must be downloaded again.
+            shard_exists = original is not None and original.st_size > 0
         else:
-            shard_exists = use_cache and shard_path.exists()
+            shard_exists = use_cache and shard_path.exists() and shard_path.stat().st_size > 0
 
         if use_cache and shard_exists and index_path is None:
             prefixes_cached += 1

@@ -109,8 +109,8 @@ def dump(tmp_path: Path) -> Path:
 @pytest.fixture
 def bloom(dump: Path, tmp_path: Path) -> Iterator[OfflinePasswordsClient]:
     path = tmp_path / "dump.pwnl"
-    build_bloom_filter(dump, path, false_positive_rate=1e-6)
-    with OfflinePasswordsClient(path) as client:
+    build_bloom_filter(dump, path, false_positive_rate=1e-6, allow_partial=True)
+    with OfflinePasswordsClient(path, allow_partial=True) as client:
         yield client
 
 

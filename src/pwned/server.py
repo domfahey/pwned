@@ -518,7 +518,10 @@ class PwnedRangeServer:
         with ExitStack() as cleanup:
             validated = None
             if offline_db is not None:
-                validated = cleanup.enter_context(OfflinePasswordsClient(offline_db, ntlm=ntlm))
+                # lookup_range() checks each range, so partial data must not fail here.
+                validated = cleanup.enter_context(
+                    OfflinePasswordsClient(offline_db, ntlm=ntlm, allow_partial=True)
+                )
                 if validated.format == "bloom":
                     raise ValueError(
                         "Bloom filters cannot serve /range/<prefix> suffix lists; "

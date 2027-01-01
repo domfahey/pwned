@@ -100,6 +100,7 @@ with OfflinePasswordsClient(Path("/data/pwned-passwords-sha1.txt")) as offline:
     count = offline.check_password("hunter2")
 
 # Build and query compact binary indexes (PWNB) and mmap-able Bloom filters (PWNL)
+# Both builders raise OSError if ranges are missing, unless allow_partial=True.
 from pwned import (
     BloomFilterReader,
     CompactIndexReader,

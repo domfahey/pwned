@@ -868,8 +868,8 @@ class TestRandomizedMalformedLookups:
         clean = _write_dump(tmp_path / "clean.txt", entries, newline="\r\n")
         compact = tmp_path / "index.pwnb"
         bloom = tmp_path / "filter.pwnl"
-        build_compact_index(clean, compact, ntlm=ntlm)
-        build_bloom_filter(compact, bloom, ntlm=ntlm, false_positive_rate=0.01)
+        build_compact_index(clean, compact, ntlm=ntlm, allow_partial=True)
+        build_bloom_filter(compact, bloom, ntlm=ntlm, false_positive_rate=0.01, allow_partial=True)
         misses = [_random_digest(rng, width) for _ in range(16)]
         misses = [digest for digest in misses if digest not in reference]
 
@@ -880,7 +880,7 @@ class TestRandomizedMalformedLookups:
                 for digest in misses:
                     assert client.check_hash(digest) == 0
 
-        with OfflinePasswordsClient(bloom, ntlm=ntlm) as client:
+        with OfflinePasswordsClient(bloom, ntlm=ntlm, allow_partial=True) as client:
             for digest in reference:
                 assert client.check_hash(digest) == 1
             for digest in misses:
@@ -900,10 +900,10 @@ class TestLargeSortedFixture:
         directory = _write_range_dir(tmp_path / "ranges", entries)
         compact = tmp_path / "index.pwnb"
         bloom = tmp_path / "filter.pwnl"
-        build_compact_index(directory, compact)
-        build_bloom_filter(compact, bloom)
+        build_compact_index(directory, compact, allow_partial=True)
+        build_bloom_filter(compact, bloom, allow_partial=True)
         for source in (text, directory, compact, bloom):
-            with OfflinePasswordsClient(source, ntlm=ntlm) as reader:
+            with OfflinePasswordsClient(source, ntlm=ntlm, allow_partial=True) as reader:
                 for digest, count in entries:
                     assert reader.check_hash(digest) == (1 if source == bloom else count)
                     if source != bloom:
@@ -959,7 +959,7 @@ class TestCompactAndBloomFormats:
             [(h_hit, 3_861_493), (_sha1_hex("second"), 42)],
         )
         compact_path = tmp_path / "sha1.pwned-bin"
-        build_compact_index(text_dump, compact_path)
+        build_compact_index(text_dump, compact_path, allow_partial=True)
 
         with OfflinePasswordsClient(compact_path, allow_partial=True) as client:
             checker: PasswordChecker = client
@@ -1000,7 +1000,7 @@ class TestCompactAndBloomFormats:
         h_hit = _ntlm_hex(pw_hit)
         text_dump = _write_dump(tmp_path / "ntlm.txt", [(h_hit, 150)])
         compact_path = tmp_path / "ntlm.pwned-bin"
-        build_compact_index(text_dump, compact_path)
+        build_compact_index(text_dump, compact_path, allow_partial=True)
 
         with OfflinePasswordsClient(compact_path, ntlm=True, allow_partial=True) as client:
             assert client.format == "compact"
@@ -1023,9 +1023,9 @@ class TestCompactAndBloomFormats:
         h_miss = _sha1_hex(pw_miss)
         text_dump = _write_dump(tmp_path / "sha1.txt", [(h_hit, 999)])
         bloom_path = tmp_path / "sha1.pwned-bloom"
-        build_bloom_filter(text_dump, bloom_path, false_positive_rate=0.0001)
+        build_bloom_filter(text_dump, bloom_path, false_positive_rate=0.0001, allow_partial=True)
 
-        with OfflinePasswordsClient(bloom_path) as client:
+        with OfflinePasswordsClient(bloom_path, allow_partial=True) as client:
             checker: PasswordChecker = client
             assert client.format == "bloom"
             assert client.is_directory is False
@@ -1056,9 +1056,9 @@ class TestCompactAndBloomFormats:
         h_hit = _ntlm_hex(pw_hit)
         text_dump = _write_dump(tmp_path / "ntlm.txt", [(h_hit, 77)])
         bloom_path = tmp_path / "ntlm.pwned-bloom"
-        build_bloom_filter(text_dump, bloom_path, false_positive_rate=0.0001)
+        build_bloom_filter(text_dump, bloom_path, false_positive_rate=0.0001, allow_partial=True)
 
-        with OfflinePasswordsClient(bloom_path, ntlm=True) as client:
+        with OfflinePasswordsClient(bloom_path, ntlm=True, allow_partial=True) as client:
             assert client.format == "bloom"
             assert client.is_directory is False
             assert client.ntlm is True
@@ -1119,7 +1119,7 @@ def test_binary_replacement_after_text_detection_fails_closed(
 
     dump = _write_dump(tmp_path / "dump", [("A" * 40, 7)])
     replacement = tmp_path / "replacement"
-    build_bloom_filter(dump, replacement)
+    build_bloom_filter(dump, replacement, allow_partial=True)
 
     def replace_after_detection(path: Path) -> str:
         result = detect_offline_format(path)

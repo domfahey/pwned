@@ -66,8 +66,8 @@ def dump(tmp_path: Path) -> Path:
 @pytest.fixture
 def bloom(dump: Path, tmp_path: Path) -> Iterator[OfflinePasswordsClient]:
     path = tmp_path / "dump.pwnl"
-    build_bloom_filter(dump, path, false_positive_rate=1e-6)
-    with OfflinePasswordsClient(path) as client:
+    build_bloom_filter(dump, path, false_positive_rate=1e-6, allow_partial=True)
+    with OfflinePasswordsClient(path, allow_partial=True) as client:
         yield client
 
 
@@ -155,7 +155,7 @@ def test_wrong_settings_raise(
 
 def test_threshold_with_a_compact_index(is_async: bool, dump: Path, tmp_path: Path) -> None:
     path = tmp_path / "dump.pwnb"
-    build_compact_index(dump, path)
+    build_compact_index(dump, path, allow_partial=True)
     with OfflinePasswordsClient(path) as client:
         assert _offline(is_async, client, threshold=500) is PasswordStatus.BREACHED
         assert _offline(is_async, client, threshold=501) is PasswordStatus.NOT_FOUND

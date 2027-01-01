@@ -45,7 +45,7 @@ def incomplete_db(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
     if request.param == "directory":
         return directory
     if request.param == "compact":
-        build_compact_index(directory, tmp_path / "ranges.pwnb")
+        build_compact_index(directory, tmp_path / "ranges.pwnb", allow_partial=True)
         return tmp_path / "ranges.pwnb"
     text = tmp_path / "ranges.txt"
     text.write_text(f"{DIGEST}:7\n", encoding="ascii")

@@ -98,23 +98,24 @@ pwned offline compact /data/pwned-passwords-ntlm.txt /data/pwned-ntlm.pwnb --mod
 | `--mode [sha1\|ntlm]` | Auto-detected | Hash algorithm mode (`sha1` or `ntlm`); auto-detected from `SOURCE` if omitted |
 | `-n`, `--ntlm` | `False` | Compile as NTLM hashes (overrides `--mode`) |
 | `-o`, `--overwrite` | `False` | Replace an existing `OUTPUT` file atomically |
+| `--allow-partial` | `False` | Build from a source with [ranges missing](#incomplete-data) instead of stopping with an error |
 
 ### Mmap-able Bloom Filter (`pwned offline build-bloom`)
 
-`pwned offline build-bloom SOURCE OUTPUT` compiles a compact binary index (fastest single-pass build), per-prefix range directory, or text dump into a memory-mapped `PWNL` probabilistic Bloom filter. At the default `--fpr 0.01` (1% false-positive rate) the filter needs about 1.2 bytes per hash (~1.08 GB for 900 million hashes); `--fpr 0.02` needs about 1 byte per hash (~0.92 GB for 900 million) for a sub-1 GB RAM/mmap-resident file suitable for containers and CI runners. Either way the filter has **zero false negatives** (`lookup_hash` returns `1` for a possible match or `0` for guaranteed absence).
+`pwned offline build-bloom SOURCE OUTPUT` compiles a compact binary index (fastest single-pass build), per-prefix range directory, or text dump into a memory-mapped `PWNL` probabilistic Bloom filter. At the default `--fpr 0.01` (1% false-positive rate) the filter needs about 1.2 bytes per hash (about 2.5 GB for the full 2.07 billion hashes); `--fpr 0.02` needs about 1 byte per hash (about 2.1 GB). Either way the filter has **zero false negatives** (`lookup_hash` returns `1` for a possible match or `0` for guaranteed absence).
 
 !!! note "Bloom filter limitations"
     Bloom filters are probabilistic presence-only filters: they do **not** store exact breach counts (`lookup_hash` returns `1` or `0`, so `--threshold > 1` will never match) and they **cannot** enumerate suffix lists for `/range/<prefix>`. Bloom filters work with `OfflinePasswordsClient`, `pwned password --offline-db`, `pwned audit --offline-db`, `pwned mcp --offline-db`, and `pwned doctor --offline-db`, and are rejected by `pwned serve --offline-db`.
 
 ```bash
-# Build a sub-1 GB Bloom filter (2% FPR) from a compact index (or directory/text dump)
+# Build a smaller Bloom filter (2% FPR) from a compact index (or directory/text dump)
 pwned offline build-bloom /data/pwned-sha1.pwnb /data/pwned-sha1.bloom --fpr 0.02 --overwrite
 
 # Build an NTLM Bloom filter with an explicit item-count hint (avoids counting pass on text/dir)
 pwned offline build-bloom /data/pwned-ntlm /data/pwned-ntlm.bloom \
   --ntlm \
   --fpr 0.001 \
-  --expected-items 900000000 \
+  --expected-items 2100000000 \
   --overwrite
 ```
 
@@ -125,6 +126,7 @@ pwned offline build-bloom /data/pwned-ntlm /data/pwned-ntlm.bloom \
 | `--fpr FLOAT` | `0.01` | Target false-positive rate (strictly between `0` and `1`) |
 | `--expected-items INT` | Auto-counted | Optional expected item count to size the bitset in a single pass |
 | `-o`, `--overwrite` | `False` | Replace an existing `OUTPUT` file atomically |
+| `--allow-partial` | `False` | Build from a source with [ranges missing](#incomplete-data) instead of stopping with an error |
 
 ### Python Usage (`build_compact_index`, `build_bloom_filter` & `OfflinePasswordsClient.format`)
 
@@ -170,11 +172,19 @@ Every range of the full data has hashes. If a password's range has none, part of
 - **Commands** (`password`, `audit`) stop with exit code `7`, without results. The MCP tools return an error.
 - **`OfflinePasswordsClient`** raises `OSError`, so `password_status` returns `UNKNOWN`. The validators raise it too, even with `fail_open=True`.
 
-To fix it, run the same `pwned offline download` command again. It downloads only what is missing or has changed. If the error remains, a range file may be damaged: add `--force-refresh` to download everything again. Then rebuild any index you made from the data.
+To fix it, run the same `pwned offline download` command again. It downloads only what is missing, empty or has changed. To replace files that are damaged in other ways, add `--force-refresh`, which downloads everything again. Then rebuild any index you made from the data.
 
 **If your data is partial on purpose**, such as your own list of banned passwords, pass `--allow-partial`, or `allow_partial=True` in Python. Passwords in ranges without data are then reported as not found.
 
-This check can't detect old data, or a range that is missing only some of its hashes. **Bloom filters can't detect missing data at all**, so build them only from a complete download.
+**Indexes and Bloom filters** are also checked when they are built:
+
+- `pwned offline compact` and `build-bloom` stop with an error if the source has ranges missing. `--allow-partial` builds from it anyway.
+- A Bloom filter can't check single ranges, so it records how many it covers. If any are missing, opening it fails unless you pass `--allow-partial`.
+- Filters built by v0.12.0 or earlier don't have that record. They still open, and `pwned doctor` suggests rebuilding them.
+
+To check your data, run `pwned doctor --offline-db PATH`. It warns if a folder, compact index or Bloom filter has ranges missing, and says how many. It doesn't count them in a text file.
+
+These checks can't detect old data, or a range that is missing only some of its hashes.
 
 ### CLI Usage
 

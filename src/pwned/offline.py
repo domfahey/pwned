@@ -17,6 +17,7 @@ from pwned.offline_index import (
     CompactIndexReader,
     OfflineFormat,
     _read_directory_mode,
+    _require_ranges,
     detect_offline_format,
 )
 
@@ -200,7 +201,8 @@ class OfflinePasswordsClient:
     Every range of the full data has hashes. If a password's range has none, the data is
     incomplete and a lookup raises ``OSError``, because "not found" could be wrong. Set
     ``allow_partial`` to use partial data on purpose, such as your own list of passwords.
-    Bloom filters keep no ranges, so lookups in them cannot detect missing data.
+    A Bloom filter is checked when it is opened instead, using the number of ranges recorded
+    when it was built. Filters built by v0.12.0 or earlier do not record it, and are accepted.
     """
 
     def __init__(
@@ -222,6 +224,13 @@ class OfflinePasswordsClient:
             self._compact = CompactIndexReader(self._path, ntlm=ntlm)
         elif self._format == "bloom":
             self._bloom = BloomFilterReader(self._path, ntlm=ntlm)
+            range_count = self._bloom.range_count
+            if range_count is not None:
+                try:
+                    _require_ranges(self._path, range_count, allow_partial=allow_partial)
+                except OSError:
+                    self._bloom.close()
+                    raise
         else:
             if self.is_directory:
                 # Keep the public spelling, but bind reads to the directory's name.

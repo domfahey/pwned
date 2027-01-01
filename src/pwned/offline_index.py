@@ -58,6 +58,7 @@ class CompactIndexStats(_HIBPBase):
     output_path: str
     ntlm: bool
     record_count: NonNegativeInt
+    range_count: NonNegativeInt | None = None
     bytes_written: NonNegativeInt
     elapsed_seconds: float
 
@@ -68,11 +69,33 @@ class BloomIndexStats(_HIBPBase):
     output_path: str
     ntlm: bool
     item_count: NonNegativeInt
+    range_count: NonNegativeInt | None = None
     bit_count: NonNegativeInt
     num_hashes: int
     false_positive_rate: float
     bytes_written: NonNegativeInt
     elapsed_seconds: float
+
+
+def _describe_missing_ranges(range_count: int) -> str:
+    missing = PREFIX_COUNT - range_count
+    return f"{missing:,} of {PREFIX_COUNT:,} ranges have no hashes"
+
+
+class _IncompleteDataError(OSError):
+    """Offline data has ranges without hashes, which every range of the full data has."""
+
+    def __init__(self, path: Path, range_count: int) -> None:
+        super().__init__(
+            f"Offline data is incomplete: {path} ({_describe_missing_ranges(range_count)}). "
+            "Use a complete download. If the data is partial on purpose, pass --allow-partial "
+            "(allow_partial=True in Python)."
+        )
+
+
+def _require_ranges(path: Path, range_count: int, *, allow_partial: bool) -> None:
+    if range_count < PREFIX_COUNT and not allow_partial:
+        raise _IncompleteDataError(path, range_count)
 
 
 def _read_directory_mode(directory: Path) -> str | None:
@@ -134,7 +157,7 @@ def _parse_compact_header(raw: bytes, file_size: int) -> tuple[bool, int]:
     return ntlm, record_count
 
 
-def _parse_bloom_header(raw: bytes, file_size: int) -> tuple[bool, int, int, int]:
+def _parse_bloom_header(raw: bytes, file_size: int) -> tuple[bool, int, int, int, int | None]:
     if len(raw) < _BLOOM_HEADER_STRUCT.size:
         raise ValueError("Truncated Bloom filter header")
     (
@@ -144,7 +167,7 @@ def _parse_bloom_header(raw: bytes, file_size: int) -> tuple[bool, int, int, int
         num_hashes,
         bit_count,
         item_count,
-        _reserved,
+        stored_ranges,
     ) = _BLOOM_HEADER_STRUCT.unpack_from(raw, 0)
     if magic != BLOOM_MAGIC:
         raise ValueError("Invalid Bloom filter magic bytes")
@@ -161,7 +184,11 @@ def _parse_bloom_header(raw: bytes, file_size: int) -> tuple[bool, int, int, int
         raise ValueError(
             f"Corrupt Bloom filter file size: expected {expected_size} bytes, got {file_size}"
         )
-    return mode == 1, item_count, bit_count, num_hashes
+    if stored_ranges > min(item_count, PREFIX_COUNT):
+        raise ValueError(f"Invalid Bloom filter range count: {stored_ranges}")
+    # v0.12.0 and earlier always stored zero, so there it means unknown.
+    range_count = None if item_count and not stored_ranges else stored_ranges
+    return mode == 1, item_count, bit_count, num_hashes, range_count
 
 
 def read_binary_index_header(
@@ -176,7 +203,7 @@ def read_binary_index_header(
         ntlm, record_count = _parse_compact_header(raw, file_size)
         return "compact", ntlm, {"record_count": record_count}
     if magic == BLOOM_MAGIC:
-        ntlm, item_count, bit_count, num_hashes = _parse_bloom_header(raw, file_size)
+        ntlm, item_count, bit_count, num_hashes, _ = _parse_bloom_header(raw, file_size)
         return (
             "bloom",
             ntlm,
@@ -380,8 +407,12 @@ def build_compact_index(
     *,
     ntlm: bool | None = None,
     overwrite: bool = False,
+    allow_partial: bool = False,
 ) -> CompactIndexStats:
-    """Compile a per-prefix directory or sorted text dump into a compact binary index."""
+    """Compile a per-prefix directory or sorted text dump into a compact binary index.
+
+    Raises ``OSError`` if the source has ranges without hashes, unless ``allow_partial`` is set.
+    """
     if not source.exists():
         raise FileNotFoundError(f"Source offline dump not found: {source}")
     if output.is_dir():
@@ -403,6 +434,8 @@ def build_compact_index(
         prefix_files = _list_prefix_files(source)
         _reject_duplicate_prefixes(prefix_files)
         resolved_ntlm = _resolve_directory_ntlm(source, prefix_files, ntlm=ntlm)
+        # Missing files are known now. Files without hashes are found only by reading them.
+        _require_ranges(source, len(prefix_files), allow_partial=allow_partial)
         records = _iter_directory_records(prefix_files, ntlm=resolved_ntlm)
     else:
         resolved_ntlm = _resolve_text_ntlm(source, ntlm=ntlm)
@@ -421,6 +454,8 @@ def build_compact_index(
             clamped = min(count, _MAX_UINT32)
             handle.write(digest + pack_count(clamped))
             record_count += 1
+        range_count = sum(map(bool, prefix_counts))
+        _require_ranges(source, range_count, allow_partial=allow_partial)
         handle.seek(0)
         mode_byte = 1 if resolved_ntlm else 0
         handle.write(
@@ -439,6 +474,7 @@ def build_compact_index(
         output_path=str(output),
         ntlm=resolved_ntlm,
         record_count=record_count,
+        range_count=range_count,
         bytes_written=bytes_written,
         elapsed_seconds=max(0.0, time.monotonic() - started),
     )
@@ -493,6 +529,12 @@ class CompactIndexReader:
     def record_count(self) -> int:
         """Total number of hash records in the compact index."""
         return self._record_count
+
+    @property
+    def range_count(self) -> int:
+        """Number of ranges that have hashes, out of 1,048,576. Counted on each use."""
+        offsets = _JUMP_TABLE_STRUCT.unpack_from(self._mm, _JUMP_TABLE_OFFSET)
+        return sum(map(operator.lt, offsets, itertools.islice(offsets, 1, None)))
 
     def close(self) -> None:
         """Close the memory map before closing the underlying file handle."""
@@ -609,13 +651,16 @@ def _set_bloom_bits(
     *,
     bit_count: int,
     num_hashes: int,
-) -> int:
+) -> tuple[int, int]:
+    """Add digests to the filter and return how many there were, and how many ranges they cover."""
     item_count = 0
+    ranges = bytearray(PREFIX_COUNT)
     for digest in digests:
+        ranges[(digest[0] << 12) | (digest[1] << 4) | (digest[2] >> 4)] = 1
         for pos in _bloom_positions(digest, bit_count=bit_count, num_hashes=num_hashes):
             bits[pos >> 3] |= 1 << (pos & 7)
         item_count += 1
-    return item_count
+    return item_count, sum(ranges)
 
 
 def build_bloom_filter(
@@ -626,8 +671,12 @@ def build_bloom_filter(
     false_positive_rate: float = 0.01,
     expected_items: int | None = None,
     overwrite: bool = False,
+    allow_partial: bool = False,
 ) -> BloomIndexStats:
-    """Build an mmap-able Bloom filter from a compact index, range directory, or text dump."""
+    """Build an mmap-able Bloom filter from a compact index, range directory, or text dump.
+
+    Raises ``OSError`` if the source has ranges without hashes, unless ``allow_partial`` is set.
+    """
     if not (0.0 < false_positive_rate < 1.0):
         raise ValueError("false_positive_rate must be strictly between 0 and 1")
     if expected_items is not None and expected_items < 1:
@@ -649,10 +698,11 @@ def build_bloom_filter(
     if source_fmt == "compact":
         with CompactIndexReader(source, ntlm=ntlm) as reader:
             resolved_ntlm = reader.ntlm
+            _require_ranges(source, reader.range_count, allow_partial=allow_partial)
             target_items = expected_items if expected_items is not None else reader.record_count
             bit_count, num_hashes = _compute_bloom_params(target_items, false_positive_rate)
             bits = bytearray(bit_count // 8)
-            item_count = _set_bloom_bits(
+            item_count, range_count = _set_bloom_bits(
                 bits,
                 reader._iter_digests(),
                 bit_count=bit_count,
@@ -661,6 +711,7 @@ def build_bloom_filter(
     elif source_fmt == "directory":
         prefix_files = _list_prefix_files(source)
         resolved_ntlm = _resolve_directory_ntlm(source, prefix_files, ntlm=ntlm)
+        _require_ranges(source, len(prefix_files), allow_partial=allow_partial)
         target_items = (
             expected_items
             if expected_items is not None
@@ -668,7 +719,7 @@ def build_bloom_filter(
         )
         bit_count, num_hashes = _compute_bloom_params(target_items, false_positive_rate)
         bits = bytearray(bit_count // 8)
-        item_count = _set_bloom_bits(
+        item_count, range_count = _set_bloom_bits(
             bits,
             (
                 digest
@@ -688,7 +739,7 @@ def build_bloom_filter(
         )
         bit_count, num_hashes = _compute_bloom_params(target_items, false_positive_rate)
         bits = bytearray(bit_count // 8)
-        item_count = _set_bloom_bits(
+        item_count, range_count = _set_bloom_bits(
             bits,
             (
                 digest
@@ -700,6 +751,7 @@ def build_bloom_filter(
             num_hashes=num_hashes,
         )
 
+    _require_ranges(source, range_count, allow_partial=allow_partial)
     header = _BLOOM_HEADER_STRUCT.pack(
         BLOOM_MAGIC,
         BLOOM_VERSION,
@@ -707,7 +759,7 @@ def build_bloom_filter(
         num_hashes,
         bit_count,
         item_count,
-        0,
+        range_count,
     )
     with _atomic_open_binary(output, overwrite=overwrite) as handle:
         handle.write(header)
@@ -718,6 +770,7 @@ def build_bloom_filter(
         output_path=str(output),
         ntlm=resolved_ntlm,
         item_count=item_count,
+        range_count=range_count,
         bit_count=bit_count,
         num_hashes=num_hashes,
         false_positive_rate=false_positive_rate,
@@ -735,7 +788,9 @@ class BloomFilterReader:
         try:
             file_size = os.fstat(handle.fileno()).st_size
             header = handle.read(_BLOOM_HEADER_STRUCT.size)
-            file_ntlm, item_count, bit_count, num_hashes = _parse_bloom_header(header, file_size)
+            file_ntlm, item_count, bit_count, num_hashes, range_count = _parse_bloom_header(
+                header, file_size
+            )
             _check_reader_mode(file_ntlm, ntlm, kind="Bloom filter", path=self._path)
             mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
         except BaseException:
@@ -745,6 +800,7 @@ class BloomFilterReader:
         self._mm = mm
         self._ntlm = file_ntlm
         self._item_count = item_count
+        self._range_count = range_count
         self._bit_count = bit_count
         self._num_hashes = num_hashes
         self._hex_len = _NTLM_HEX_LEN if file_ntlm else _SHA1_HEX_LEN
@@ -763,6 +819,11 @@ class BloomFilterReader:
     def item_count(self) -> int:
         """Number of hash items recorded in the Bloom filter header."""
         return self._item_count
+
+    @property
+    def range_count(self) -> int | None:
+        """Ranges that had hashes when the filter was built, or None if it was not recorded."""
+        return self._range_count
 
     @property
     def bit_count(self) -> int:

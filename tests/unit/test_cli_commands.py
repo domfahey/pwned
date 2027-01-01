@@ -2973,7 +2973,7 @@ class TestOfflineCommand:
 
         app = _make_cli()
         res_sha1 = cli_runner.invoke(
-            app, ["--json", "offline", "compact", str(sha1_src), str(out_sha1)]
+            app, ["--json", "offline", "compact", "--allow-partial", str(sha1_src), str(out_sha1)]
         )
         assert res_sha1.exit_code == 0
         sha1_stats = json.loads(res_sha1.output)
@@ -2987,7 +2987,9 @@ class TestOfflineCommand:
             assert client.check_password("hunter2") == 5
 
         # 2) Existing output without --overwrite -> exit 7 (FileOrStoreError)
-        res_exists = cli_runner.invoke(app, ["offline", "compact", str(sha1_src), str(out_sha1)])
+        res_exists = cli_runner.invoke(
+            app, ["offline", "compact", "--allow-partial", str(sha1_src), str(out_sha1)]
+        )
         assert res_exists.exit_code == 7
         assert "already exists" in res_exists.output
 
@@ -2998,6 +3000,7 @@ class TestOfflineCommand:
                 "--json",
                 "offline",
                 "compact",
+                "--allow-partial",
                 str(sha1_src),
                 str(out_sha1),
                 "--mode",
@@ -3021,6 +3024,7 @@ class TestOfflineCommand:
                 "--json",
                 "offline",
                 "compact",
+                "--allow-partial",
                 str(ntlm_dir),
                 str(out_ntlm),
                 "--mode",
@@ -3039,6 +3043,7 @@ class TestOfflineCommand:
                 "--json",
                 "offline",
                 "compact",
+                "--allow-partial",
                 str(ntlm_dir),
                 str(out_ntlm),
                 "--mode",
@@ -3053,7 +3058,13 @@ class TestOfflineCommand:
         # 5) ValueError (passing existing compact index as source) -> UsageError (exit 2)
         res_val_err = cli_runner.invoke(
             app,
-            ["offline", "compact", str(out_sha1), str(isolated_env / "bad.pwnb")],
+            [
+                "offline",
+                "compact",
+                "--allow-partial",
+                str(out_sha1),
+                str(isolated_env / "bad.pwnb"),
+            ],
         )
         assert res_val_err.exit_code == 2
         assert "compact" in res_val_err.output
@@ -3065,7 +3076,13 @@ class TestOfflineCommand:
         monkeypatch.setattr("pwned.cli_commands.build_compact_index", fail_compact)
         res_os_err = cli_runner.invoke(
             app,
-            ["offline", "compact", str(sha1_src), str(isolated_env / "err.pwnb")],
+            [
+                "offline",
+                "compact",
+                "--allow-partial",
+                str(sha1_src),
+                str(isolated_env / "err.pwnb"),
+            ],
         )
         assert res_os_err.exit_code == 7
         assert "disk full" in res_os_err.output
@@ -3086,7 +3103,8 @@ class TestOfflineCommand:
 
         app = _make_cli()
         res_sha1 = cli_runner.invoke(
-            app, ["--json", "offline", "build-bloom", str(sha1_src), str(bloom_sha1)]
+            app,
+            ["--json", "offline", "build-bloom", "--allow-partial", str(sha1_src), str(bloom_sha1)],
         )
         assert res_sha1.exit_code == 0
         stats = json.loads(res_sha1.output)
@@ -3095,26 +3113,27 @@ class TestOfflineCommand:
         assert stats["false_positive_rate"] == 0.01
         assert stats["bit_count"] >= 64
         assert stats["num_hashes"] >= 1
-        with OfflinePasswordsClient(bloom_sha1) as client:
+        with OfflinePasswordsClient(bloom_sha1, allow_partial=True) as client:
             assert client.format == "bloom"
             assert client.check_password("password") == 1
 
         # 2) Existing output without --overwrite -> exit 7
         res_exists = cli_runner.invoke(
-            app, ["offline", "build-bloom", str(sha1_src), str(bloom_sha1)]
+            app, ["offline", "build-bloom", "--allow-partial", str(sha1_src), str(bloom_sha1)]
         )
         assert res_exists.exit_code == 7
         assert "already exists" in res_exists.output
 
         # 3) Build from compact index with --fpr, --expected-items, --mode sha1, --overwrite
         compact_sha1 = isolated_env / "sha1.pwnb"
-        build_compact_index(sha1_src, compact_sha1)
+        build_compact_index(sha1_src, compact_sha1, allow_partial=True)
         res_from_compact = cli_runner.invoke(
             app,
             [
                 "--json",
                 "offline",
                 "build-bloom",
+                "--allow-partial",
                 str(compact_sha1),
                 str(bloom_sha1),
                 "--mode",
@@ -3141,6 +3160,7 @@ class TestOfflineCommand:
                 "--json",
                 "offline",
                 "build-bloom",
+                "--allow-partial",
                 str(ntlm_src),
                 str(bloom_ntlm),
                 "--mode",
@@ -3149,7 +3169,7 @@ class TestOfflineCommand:
         )
         assert res_ntlm.exit_code == 0
         assert json.loads(res_ntlm.output)["ntlm"] is True
-        with OfflinePasswordsClient(bloom_ntlm, ntlm=True) as client:
+        with OfflinePasswordsClient(bloom_ntlm, ntlm=True, allow_partial=True) as client:
             assert client.check_password("secret123") == 1
 
         res_short = cli_runner.invoke(
@@ -3158,6 +3178,7 @@ class TestOfflineCommand:
                 "--json",
                 "offline",
                 "build-bloom",
+                "--allow-partial",
                 str(ntlm_src),
                 str(bloom_ntlm),
                 "--mode",
@@ -3175,6 +3196,7 @@ class TestOfflineCommand:
             [
                 "offline",
                 "build-bloom",
+                "--allow-partial",
                 str(sha1_src),
                 str(isolated_env / "bad_fpr.pwnl"),
                 "--fpr",
@@ -3190,6 +3212,7 @@ class TestOfflineCommand:
             [
                 "offline",
                 "build-bloom",
+                "--allow-partial",
                 str(sha1_src),
                 str(isolated_env / "bad_items.pwnl"),
                 "--expected-items",
@@ -3205,7 +3228,13 @@ class TestOfflineCommand:
         monkeypatch.setattr("pwned.cli_commands.build_bloom_filter", fail_bloom)
         res_os_err = cli_runner.invoke(
             app,
-            ["offline", "build-bloom", str(sha1_src), str(isolated_env / "err.pwnl")],
+            [
+                "offline",
+                "build-bloom",
+                "--allow-partial",
+                str(sha1_src),
+                str(isolated_env / "err.pwnl"),
+            ],
         )
         assert res_os_err.exit_code == 7
         assert "permission denied" in res_os_err.output
@@ -4152,8 +4181,8 @@ class TestDoctorCommand:
         sha1_src.write_text(f"{_sha1_hex('password')}:12\n", encoding="utf-8")
         compact_path = isolated_env / "sha1.pwnb"
         bloom_path = isolated_env / "sha1.pwnl"
-        build_compact_index(sha1_src, compact_path)
-        build_bloom_filter(sha1_src, bloom_path)
+        build_compact_index(sha1_src, compact_path, allow_partial=True)
+        build_bloom_filter(sha1_src, bloom_path, allow_partial=True)
 
         app = _make_cli()
         res_compact = cli_runner.invoke(
