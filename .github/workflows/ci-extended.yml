@@ -129,6 +129,25 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
 
+  # Runs the files in docs/deploy-serve.md, downloading a few real ranges.
+  deploy-serve:
+    name: deploy-serve (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [compose, kubernetes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag pwned:ci .
+      - run: python3 tests/containers/deploy_serve.py "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+
   # Runs action.yml as a workflow would.
   action:
     runs-on: ubuntu-latest

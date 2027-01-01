@@ -205,6 +205,8 @@ with OfflinePasswordsClient(Path("/data/pwned-passwords-ntlm.txt"), ntlm=True) a
 
 ## Self-Hosted *k*-Anonymity HTTP Server & Caching Proxy (`pwned serve`)
 
+To run it permanently with Docker Compose or Kubernetes, see [Deploying `pwned serve`](deploy-serve.md).
+
 `pwned serve` runs a zero-dependency, drop-in HTTP server compatible with `https://api.pwnedpasswords.com/range/{prefix}` for air-gapped networks, internal authentication services, and high-QPS validation backends.
 
 ### CLI Usage
@@ -241,7 +243,7 @@ In proxy mode with `--cache`, expired entries are deleted about once an hour whi
   - Supports the `Add-Padding: true` request header by deterministically padding responses to 800–1,000 lines with `0`-count suffixes and echoing `Add-Padding: true`.
   - Returns `503 Service Unavailable` if the offline data has no hashes for the range. Every range of the full dump has some, so the data is incomplete, and an empty answer would tell clients that the password is safe. Pass `--allow-partial` to serve a partial dump on purpose.
   - Returns `400 Bad Request` on invalid prefixes/modes, `502 Bad Gateway` on upstream proxy errors, and `405 Method Not Allowed` (`Allow: GET`) on non-`GET` methods.
-- **`GET /healthz`** — Returns `200 OK` JSON (`ServerHealth`): `{"status": "ok", "backend": "offline" | "proxy", "mode": "sha1" | "ntlm" | "auto", "uptime_seconds": ...}`. It shows only that the server is running. To check the data too, request `/range/00000`, which fails if that range is missing.
+- **`GET /healthz`** — Returns `200 OK` JSON (`ServerHealth`): `{"status": "ok", "backend": "offline" | "proxy", "mode": "sha1" | "ntlm" | "auto", "uptime_seconds": ...}`. It shows only that the server is running. To check the data too, request `/range/FFFFF`, the last range, which fails until the data has been downloaded.
 - **`GET /metrics`** — Returns `200 OK` (`text/plain; version=0.0.4; charset=utf-8`) in Prometheus text exposition format (`pwned_range_requests_total`, `pwned_range_padded_responses_total`, `pwned_range_errors_total`, `pwned_range_upstream_errors_total`, and `pwned_server_uptime_seconds`), or `404 Not Found` when `--no-metrics` is set.
 
 ### Stopping and Updating

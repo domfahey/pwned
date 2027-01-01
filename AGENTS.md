@@ -88,6 +88,8 @@ Client families and features:
   `@pytest.mark.frameworks` and excluded by default. Run it with `make test-frameworks` after changing that guide.
 - `tests/containers/linux_passwords.py` runs the commands in `docs/linux-passwords.md` in a throwaway container.
   Extended CI runs it on every supported Linux version. Never run it on a real machine: it changes PAM settings.
+- `tests/containers/deploy_serve.py` runs the files in `docs/deploy-serve.md` with Docker Compose and Kubernetes,
+  inside throwaway containers. It needs Docker. Extended CI runs it too.
 - Integration tests are marked `@pytest.mark.integration` and excluded by default.
   Run with `make test-integration`. They use the HIBP test API key (`00000000000000000000000000000000`)
   and test accounts on `hibp-integration-tests.com`.

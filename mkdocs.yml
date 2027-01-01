@@ -71,6 +71,7 @@ nav:
   - Blocking Breached Passwords on Linux: linux-passwords.md
   - Monitoring & CI/CD: monitoring-and-ci.md
   - Offline & Local MCP: offline-and-mcp.md
+  - Deploying pwned serve: deploy-serve.md
   - Roadmap: roadmap.md
   - Design Proposals:
     - Compliance evidence report: design/compliance-evidence.md

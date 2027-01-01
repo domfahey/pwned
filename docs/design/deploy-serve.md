@@ -1,6 +1,6 @@
 # Design: deploying `pwned serve`
 
-- Status: Accepted. The three server fixes are built. The guide is not written yet.
+- Status: Accepted. See the [guide](../deploy-serve.md).
 - Date: 2026-12-31
 
 ## Summary

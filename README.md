@@ -72,6 +72,7 @@ Read the hosted docs at **[domfahey.github.io/pwned](https://domfahey.github.io/
 | [Vault & Active Directory Auditing](docs/vault-auditing.md) | 18 vault/browser/`pwdump`/`pass`/`gopass`/live CLI sources, Argon2id, AD hygiene, banned wordlists, breach correlation, reuse & strength scoring |
 | [Monitoring, Webhooks & CI/CD](docs/monitoring-and-ci.md) | `pwned.toml`, SQLite history, baselines, Slack/Discord/Teams/PagerDuty/SMTP/GitHub Issues, SARIF/Markdown/HTML, GitHub Action, pre-commit, Docker |
 | [Offline Lookups & Local MCP Server](docs/offline-and-mcp.md) | Resumable offline dumps, compact `PWNB`/Bloom `PWNL` indexes, `pwned serve`, `OfflinePasswordsClient`, and `pwned mcp` |
+| [Deploying `pwned serve`](docs/deploy-serve.md) | Docker Compose and Kubernetes files, data updates, networks with no internet access |
 | [Roadmap](docs/roadmap.md) | Completed milestones through `v0.6.0` and future backlog |
 
 ## Installation
