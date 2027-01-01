@@ -198,6 +198,7 @@ Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.co
 - [x] **Linux password filter** — a [guide](linux-passwords.md) to rejecting breached passwords on `passwd` with a local filter and no network calls, using the existing passwdqc module. Extended CI runs its commands on seven Linux versions.
 - [x] **Login-time checks for web apps** — `password_status` and a [guide](login-checks.md) with tested recipes for Django, Flask and FastAPI that recheck a password after a correct login.
 - [x] **Deploying `pwned serve`** — a [guide](deploy-serve.md) with Docker Compose and Kubernetes files, scheduled data updates and steps for isolated networks. Extended CI runs its files.
+- [ ] **Incomplete offline data** — make lookups fail when part of the offline data is missing, instead of reporting passwords as not found. See the [proposed design](design/incomplete-offline-data.md).
 
 ### Compliance & Analysis
 - [ ] **Compliance evidence (priority)** — a report showing breached-password screening is in place, with the NIST 800-63B, PCI DSS 4.0.1 and SOC 2 requirements it supports and the limits of that support. See the [proposed design](design/compliance-evidence.md).
