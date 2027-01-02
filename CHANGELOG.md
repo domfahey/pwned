@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-01
+
 ### Upgrade notes
 - **Incomplete offline data now causes an error.** If `--offline-db` or `OfflinePasswordsClient` has no hashes for a password's range, `pwned password` and `pwned audit` stop with exit code 7, MCP tools return an error, and Python lookups raise `OSError`. Earlier versions reported those passwords as not found. If your data is partial on purpose, such as your own list of passwords, add `--allow-partial`, or `allow_partial=True` in Python. Nothing changes for a full download.
 - **Building from partial data is refused.** `pwned offline compact` and `build-bloom`, and their Python functions, now stop if the source has ranges missing. `--allow-partial` or `allow_partial=True` builds from it anyway. Bloom filters you already have keep working, but can't show whether they are complete. Rebuild them to find out.
@@ -390,7 +392,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured error hierarchy (`HIBPError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `RateLimitError`) and automatic 429 retry with capped `Retry-After`
 - Strict `mypy`, `ruff` (including Bandit `S` rules), GitHub Actions CI, and unit + integration test suites
 
-[Unreleased]: https://github.com/domfahey/pwned/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/domfahey/pwned/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/domfahey/pwned/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/domfahey/pwned/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/domfahey/pwned/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/domfahey/pwned/compare/v0.9.0...v0.10.0
