@@ -1,6 +1,6 @@
 # Design: incomplete offline data
 
-- Status: Accepted. Lookups, `--allow-partial` and the evidence record are done. `compact`, `build-bloom` and `doctor` are not.
+- Status: Accepted. See [Incomplete data](../offline-and-mcp.md#incomplete-data).
 - Date: 2027-01-01
 
 ## Summary

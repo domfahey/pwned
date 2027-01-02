@@ -123,7 +123,7 @@ Prioritized from cross-ecosystem research (official `HaveIBeenPwned.Cli` / `have
 
 ### Offline Scale & Self-Hosted Infrastructure
 - [x] **Self-hosted k-anonymity HTTP server / caching proxy (`pwned serve`)** — expose a drop-in `/range/{prefix}` endpoint, `/healthz`, and optional Prometheus `/metrics` backed by `--offline-db` or an upstream TTL cache for air-gapped services and high-QPS auth backends.
-- [x] **Compact offline hash indexes (`pwned offline build-bloom` / `compact`)** — build mmap-able Bloom filters (~1.2 bytes per hash at 1% FPR; under 1 GB at `--fpr 0.02`) for RAM-resident checks in containers/CI runners, plus a fixed-width binary prefix-indexed format (~40–45% smaller than ASCII dumps with `O(1)` prefix jump).
+- [x] **Compact offline hash indexes (`pwned offline build-bloom` / `compact`)** — build mmap-able Bloom filters (~1.2 bytes per hash at 1% FPR) for RAM-resident checks in containers/CI runners, plus a fixed-width binary prefix-indexed format (~40–45% smaller than ASCII dumps with `O(1)` prefix jump).
 
 ### Continuous Monitoring, History & Alerting
 - [x] **SQLite exposure history & remediation tracking (`monitor --db`)** — persist first-seen and resolved exposure timestamps in a stdlib `sqlite3` store to track breach trends and rotated credentials across runs, feeding trend summaries into `domain-report`, `--format markdown`, and `--format html`.
@@ -198,7 +198,7 @@ Focused on workflows outside the official [`hibp` CLI](https://haveibeenpwned.co
 - [x] **Linux password filter** — a [guide](linux-passwords.md) to rejecting breached passwords on `passwd` with a local filter and no network calls, using the existing passwdqc module. Extended CI runs its commands on seven Linux versions.
 - [x] **Login-time checks for web apps** — `password_status` and a [guide](login-checks.md) with tested recipes for Django, Flask and FastAPI that recheck a password after a correct login.
 - [x] **Deploying `pwned serve`** — a [guide](deploy-serve.md) with Docker Compose and Kubernetes files, scheduled data updates and steps for isolated networks. Extended CI runs its files.
-- [ ] **Incomplete offline data** — make lookups fail when part of the offline data is missing, instead of reporting passwords as not found. See the [proposed design](design/incomplete-offline-data.md).
+- [x] **Incomplete offline data** — lookups, index builds and `pwned doctor` [report missing ranges](offline-and-mcp.md#incomplete-data) instead of treating passwords in them as not found.
 
 ### Compliance & Analysis
 - [ ] **Compliance evidence (priority)** — a report showing breached-password screening is in place, with the NIST 800-63B, PCI DSS 4.0.1 and SOC 2 requirements it supports and the limits of that support. See the [proposed design](design/compliance-evidence.md).

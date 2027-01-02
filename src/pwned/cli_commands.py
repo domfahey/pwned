@@ -962,6 +962,13 @@ def offline_download(
     render_output(ctx, stats)
 
 
+_partial_source_option = click.option(
+    "--allow-partial",
+    is_flag=True,
+    help="Build from a source with ranges missing, instead of stopping with an error.",
+)
+
+
 @offline.command("compact")
 @click.argument("source", type=CommandPath(exists=True, dir_okay=True, path_type=Path))
 @click.argument("output", type=CommandPath(dir_okay=False, path_type=Path))
@@ -984,6 +991,7 @@ def offline_download(
     default=False,
     help="Replace an existing output file.",
 )
+@_partial_source_option
 @click.pass_context
 @handle_errors
 def offline_compact(
@@ -993,6 +1001,7 @@ def offline_compact(
     mode: str | None,
     ntlm: bool,
     overwrite: bool,
+    allow_partial: bool,
 ) -> None:
     """Compile a sorted text dump or per-prefix directory into a compact binary index."""
     resolved_ntlm: bool | None = True if ntlm else (None if mode is None else mode == "ntlm")
@@ -1003,6 +1012,7 @@ def offline_compact(
             output,
             ntlm=resolved_ntlm,
             overwrite=overwrite,
+            allow_partial=allow_partial,
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
@@ -1047,6 +1057,7 @@ def offline_compact(
     default=False,
     help="Replace an existing output file.",
 )
+@_partial_source_option
 @click.pass_context
 @handle_errors
 def offline_build_bloom(
@@ -1058,6 +1069,7 @@ def offline_build_bloom(
     fpr: float,
     expected_items: int | None,
     overwrite: bool,
+    allow_partial: bool,
 ) -> None:
     """Build a compact probabilistic Bloom filter from an offline hash dump or index."""
     resolved_ntlm: bool | None = True if ntlm else (None if mode is None else mode == "ntlm")
@@ -1070,6 +1082,7 @@ def offline_build_bloom(
             false_positive_rate=fpr,
             expected_items=expected_items,
             overwrite=overwrite,
+            allow_partial=allow_partial,
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc

@@ -196,7 +196,11 @@ def test_compose(server: Machine) -> None:
         "/usr/local/bin/pwned",
         f'#!/bin/sh\nexec docker run --rm --user 0 -v "$PWD:/w" -w /w {image} "$@"\n',
     )
-    server.run(f"mkdir /carried\ncd /carried\n{prepare.replace(pull, '')}")
+    # This test downloads only a few ranges, so it must allow partial data.
+    build = "pwned offline compact "
+    expect("The guide builds an index file", prepare.count(build) == 1)
+    prepare = prepare.replace(pull, "").replace(build, f"{build}--allow-partial ")
+    server.run(f"mkdir /carried\ncd /carried\n{prepare}")
     # The two changes that the guide asks for.
     compose = block("compose.yaml")
     compose = compose[: compose.index("  update:\n")].replace(

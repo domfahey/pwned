@@ -173,8 +173,8 @@ class TestFormatDetectionAndHeaders:
         compact_path = tmp_path / "index.pwned-bin"
         bloom_path = tmp_path / "index.pwned-bloom"
 
-        build_compact_index(text_dump, compact_path)
-        build_bloom_filter(compact_path, bloom_path)
+        build_compact_index(text_dump, compact_path, allow_partial=True)
+        build_bloom_filter(compact_path, bloom_path, allow_partial=True)
 
         assert detect_offline_format(dump_dir) == "directory"
         assert detect_offline_format(text_dump) == "text"
@@ -197,10 +197,10 @@ class TestFormatDetectionAndHeaders:
         bloom_sha1 = tmp_path / "sha1.pwned-bloom"
         bloom_ntlm = tmp_path / "ntlm.pwned-bloom"
 
-        build_compact_index(sha1_txt, compact_sha1)
-        build_compact_index(ntlm_txt, compact_ntlm)
-        b_sha1_stats = build_bloom_filter(compact_sha1, bloom_sha1)
-        b_ntlm_stats = build_bloom_filter(compact_ntlm, bloom_ntlm)
+        build_compact_index(sha1_txt, compact_sha1, allow_partial=True)
+        build_compact_index(ntlm_txt, compact_ntlm, allow_partial=True)
+        b_sha1_stats = build_bloom_filter(compact_sha1, bloom_sha1, allow_partial=True)
+        b_ntlm_stats = build_bloom_filter(compact_ntlm, bloom_ntlm, allow_partial=True)
 
         assert read_binary_index_header(compact_sha1) == ("compact", False, {"record_count": 2})
         assert read_binary_index_header(compact_ntlm) == ("compact", True, {"record_count": 1})
@@ -277,7 +277,7 @@ class TestCompactIndex:
         dump.write_text("\r\n".join(raw_lines), encoding="utf-8")
 
         out = tmp_path / "nested" / "sha1.pwned-bin"
-        stats = build_compact_index(dump, out)
+        stats = build_compact_index(dump, out, allow_partial=True)
 
         expected_records = 6  # zero & negative ignored
         assert stats.output_path == str(out)
@@ -342,13 +342,13 @@ class TestCompactIndex:
         dump = _write_text_dump(tmp_path / "ntlm.txt", [(h1, 250), (h2, 13)])
 
         out_auto = tmp_path / "ntlm_auto.pwned-bin"
-        stats_auto = build_compact_index(dump, out_auto)
+        stats_auto = build_compact_index(dump, out_auto, allow_partial=True)
         assert stats_auto.ntlm is True
         assert stats_auto.record_count == 2
         assert stats_auto.bytes_written == 16 + (PREFIX_COUNT + 1) * 8 + 2 * 20
 
         out_explicit = tmp_path / "ntlm_explicit.pwned-bin"
-        stats_explicit = build_compact_index(dump, out_explicit, ntlm=True)
+        stats_explicit = build_compact_index(dump, out_explicit, ntlm=True, allow_partial=True)
         assert stats_explicit.ntlm is True
         assert stats_explicit.record_count == 2
 
@@ -377,7 +377,7 @@ class TestCompactIndex:
         (sha1_dir / "00000.txt").mkdir()  # subdirectory with prefix-like name -> ignored
 
         out_sha1 = tmp_path / "from_dir_sha1.pwned-bin"
-        stats_sha1 = build_compact_index(sha1_dir, out_sha1)
+        stats_sha1 = build_compact_index(sha1_dir, out_sha1, allow_partial=True)
         assert stats_sha1.ntlm is False
         assert stats_sha1.record_count == 2
         with CompactIndexReader(out_sha1) as reader:
@@ -391,7 +391,7 @@ class TestCompactIndex:
         ntlm_dir.mkdir()
         (ntlm_dir / f"{ntlm_h[:5]}.txt").write_text(f"\n  \n{ntlm_h[5:]}:88\n", encoding="utf-8")
         out_ntlm = tmp_path / "from_dir_ntlm.pwned-bin"
-        stats_ntlm = build_compact_index(ntlm_dir, out_ntlm)
+        stats_ntlm = build_compact_index(ntlm_dir, out_ntlm, allow_partial=True)
         assert stats_ntlm.ntlm is True
         assert stats_ntlm.record_count == 1
         with CompactIndexReader(out_ntlm, ntlm=True) as reader:
@@ -402,14 +402,19 @@ class TestCompactIndex:
             tmp_path / "ntlm_dir_meta", [(ntlm_h, 44)], index_mode="ntlm"
         )
         out_meta = tmp_path / "from_dir_meta.pwned-bin"
-        assert build_compact_index(ntlm_meta_dir, out_meta).ntlm is True
-        assert build_compact_index(ntlm_meta_dir, out_meta, ntlm=True, overwrite=True).ntlm is True
+        assert build_compact_index(ntlm_meta_dir, out_meta, allow_partial=True).ntlm is True
+        assert (
+            build_compact_index(
+                ntlm_meta_dir, out_meta, ntlm=True, overwrite=True, allow_partial=True
+            ).ntlm
+            is True
+        )
 
     def test_build_from_empty_sources(self, tmp_path: Path) -> None:
         empty_txt = tmp_path / "empty.txt"
         empty_txt.write_text("\n  \n", encoding="utf-8")
         out_txt = tmp_path / "empty_txt.pwned-bin"
-        stats_txt = build_compact_index(empty_txt, out_txt)
+        stats_txt = build_compact_index(empty_txt, out_txt, allow_partial=True)
         assert stats_txt.ntlm is False
         assert stats_txt.record_count == 0
         with CompactIndexReader(out_txt) as reader:
@@ -421,7 +426,7 @@ class TestCompactIndex:
         empty_dir.mkdir()
         (empty_dir / "00000.txt").write_text("\n", encoding="utf-8")
         out_dir = tmp_path / "empty_dir.pwned-bin"
-        stats_dir = build_compact_index(empty_dir, out_dir)
+        stats_dir = build_compact_index(empty_dir, out_dir, allow_partial=True)
         assert stats_dir.ntlm is False
         assert stats_dir.record_count == 0
 
@@ -433,7 +438,7 @@ class TestCompactIndex:
         dump = _write_text_dump(tmp_path / "many.txt", entries)
         out = tmp_path / "many.pwned-bin"
 
-        stats = build_compact_index(dump, out)
+        stats = build_compact_index(dump, out, allow_partial=True)
         assert stats.record_count == 200
 
         with CompactIndexReader(out) as reader:
@@ -445,13 +450,13 @@ class TestCompactIndex:
     def test_overwrite_and_error_handling(self, tmp_path: Path) -> None:
         dump = _write_text_dump(tmp_path / "sha1.txt", [(_sha1("one"), 1)])
         out = tmp_path / "out.pwned-bin"
-        build_compact_index(dump, out)
+        build_compact_index(dump, out, allow_partial=True)
 
         with pytest.raises(FileExistsError, match="overwrite=True"):
             build_compact_index(dump, out)
 
         dump2 = _write_text_dump(tmp_path / "sha1_v2.txt", [(_sha1("one"), 1), (_sha1("two"), 2)])
-        stats2 = build_compact_index(dump2, out, overwrite=True)
+        stats2 = build_compact_index(dump2, out, overwrite=True, allow_partial=True)
         assert stats2.record_count == 2
 
         with pytest.raises(FileNotFoundError):
@@ -467,7 +472,7 @@ class TestCompactIndex:
             build_compact_index(out, tmp_path / "from_compact.pwned-bin")
 
         bloom_path = tmp_path / "filter.pwned-bloom"
-        build_bloom_filter(out, bloom_path)
+        build_bloom_filter(out, bloom_path, allow_partial=True)
         with pytest.raises(ValueError, match="bloom"):
             build_compact_index(bloom_path, tmp_path / "from_bloom.pwned-bin")
 
@@ -526,7 +531,9 @@ class TestCompactIndex:
         with pytest.raises(ValueError, match="Malformed"):
             build_compact_index(dir_nocolon, out_dir / "x7.pwned-bin")
         with pytest.raises(ValueError, match="Malformed"):
-            build_compact_index(dir_nocolon, out_dir / "x8.pwned-bin", ntlm=False)
+            build_compact_index(
+                dir_nocolon, out_dir / "x8.pwned-bin", ntlm=False, allow_partial=True
+            )
 
         dir_badlen = tmp_path / "dir_badlen"
         dir_badlen.mkdir()
@@ -538,12 +545,14 @@ class TestCompactIndex:
         dir_badcount.mkdir()
         (dir_badcount / "00000.txt").write_text(f"{'A' * 35}:oops\n", encoding="utf-8")
         with pytest.raises(ValueError, match="Invalid breach count"):
-            build_compact_index(dir_badcount, out_dir / "x10.pwned-bin")
+            build_compact_index(dir_badcount, out_dir / "x10.pwned-bin", allow_partial=True)
 
         # Explicit ntlm mismatch on directory without metadata
         dir_ntlm_nometa = _write_range_dir(tmp_path / "dir_ntlm_nometa", [(_ntlm("pw"), 2)])
         with pytest.raises(ValueError, match="Expected 40-character"):
-            build_compact_index(dir_ntlm_nometa, out_dir / "x11.pwned-bin", ntlm=False)
+            build_compact_index(
+                dir_ntlm_nometa, out_dir / "x11.pwned-bin", ntlm=False, allow_partial=True
+            )
 
         assert list(out_dir.iterdir()) == []
 
@@ -553,13 +562,13 @@ class TestCompactIndex:
             CompactIndexReader(text_dump)
 
         compact_sha1 = tmp_path / "sha1.pwned-bin"
-        build_compact_index(text_dump, compact_sha1)
+        build_compact_index(text_dump, compact_sha1, allow_partial=True)
         with pytest.raises(ValueError, match="SHA1 hashes.*NTLM mode"):
             CompactIndexReader(compact_sha1, ntlm=True)
 
         ntlm_dump = _write_text_dump(tmp_path / "ntlm.txt", [(_ntlm("pw"), 1)])
         compact_ntlm = tmp_path / "ntlm.pwned-bin"
-        build_compact_index(ntlm_dump, compact_ntlm)
+        build_compact_index(ntlm_dump, compact_ntlm, allow_partial=True)
         with pytest.raises(ValueError, match="NTLM hashes.*SHA1 mode"):
             CompactIndexReader(compact_ntlm, ntlm=False)
 
@@ -580,7 +589,7 @@ class TestCompactIndex:
 
         def fresh(name: str) -> Path:
             out = tmp_path / f"{name}.pwned-bin"
-            build_compact_index(dump, out)
+            build_compact_index(dump, out, allow_partial=True)
             return out
 
         # Endpoints must cover exactly the stored records.
@@ -654,7 +663,7 @@ class TestCompactIndex:
 
         # A Bloom filter does not need globally sorted records, so both files are usable.
         bloom = tmp_path / "out.pwned-bloom"
-        assert build_bloom_filter(source, bloom).item_count == 2
+        assert build_bloom_filter(source, bloom, allow_partial=True).item_count == 2
         with BloomFilterReader(bloom) as reader:
             assert reader.lookup_hash("0000A" + "1" * 35) == 1
             assert reader.lookup_hash("0000A" + "0" * 35) == 1
@@ -694,18 +703,22 @@ class TestBloomFilter:
         text_dump = _write_text_dump(tmp_path / "sha1.txt", entries)
         range_dir = _write_range_dir(tmp_path / "sha1_dir", entries, index_mode="sha1")
         compact_path = tmp_path / "sha1.pwned-bin"
-        build_compact_index(text_dump, compact_path)
+        build_compact_index(text_dump, compact_path, allow_partial=True)
 
         out_compact = tmp_path / "from_compact.pwned-bloom"
         out_dir = tmp_path / "from_dir.pwned-bloom"
         out_text = tmp_path / "from_text.pwned-bloom"
         out_hint = tmp_path / "from_text_hint.pwned-bloom"
 
-        s_compact = build_bloom_filter(compact_path, out_compact, false_positive_rate=0.01)
-        s_dir = build_bloom_filter(range_dir, out_dir, false_positive_rate=0.01)
-        s_text = build_bloom_filter(text_dump, out_text, false_positive_rate=0.01)
+        s_compact = build_bloom_filter(
+            compact_path, out_compact, false_positive_rate=0.01, allow_partial=True
+        )
+        s_dir = build_bloom_filter(range_dir, out_dir, false_positive_rate=0.01, allow_partial=True)
+        s_text = build_bloom_filter(
+            text_dump, out_text, false_positive_rate=0.01, allow_partial=True
+        )
         s_hint = build_bloom_filter(
-            text_dump, out_hint, false_positive_rate=0.01, expected_items=800
+            text_dump, out_hint, false_positive_rate=0.01, expected_items=800, allow_partial=True
         )
 
         # Identical inputs -> identical bit arrays across all 3 source types
@@ -759,7 +772,9 @@ class TestBloomFilter:
             sort=False,
         )
         out_ntlm = tmp_path / "ntlm.pwned-bloom"
-        stats = build_bloom_filter(unsorted_ntlm, out_ntlm, false_positive_rate=0.001)
+        stats = build_bloom_filter(
+            unsorted_ntlm, out_ntlm, false_positive_rate=0.001, allow_partial=True
+        )
         assert stats.ntlm is True
         assert stats.item_count == 2
 
@@ -771,16 +786,20 @@ class TestBloomFilter:
         # From compact NTLM with explicit expected_items
         compact_ntlm = tmp_path / "ntlm.pwned-bin"
         sorted_ntlm = _write_text_dump(tmp_path / "sorted_ntlm.txt", [(h1, 5), (h2, 10)])
-        build_compact_index(sorted_ntlm, compact_ntlm)
+        build_compact_index(sorted_ntlm, compact_ntlm, allow_partial=True)
         out_ntlm_hint = tmp_path / "ntlm_hint.pwned-bloom"
-        stats_hint = build_bloom_filter(compact_ntlm, out_ntlm_hint, expected_items=50, ntlm=True)
+        stats_hint = build_bloom_filter(
+            compact_ntlm, out_ntlm_hint, expected_items=50, ntlm=True, allow_partial=True
+        )
         assert stats_hint.ntlm is True
         assert stats_hint.item_count == 2
 
         # From directory with explicit expected_items
         dir_ntlm = _write_range_dir(tmp_path / "dir_ntlm", [(h1, 5), (h2, 10)], index_mode="ntlm")
         out_dir_hint = tmp_path / "dir_ntlm_hint.pwned-bloom"
-        stats_dir_hint = build_bloom_filter(dir_ntlm, out_dir_hint, expected_items=50)
+        stats_dir_hint = build_bloom_filter(
+            dir_ntlm, out_dir_hint, expected_items=50, allow_partial=True
+        )
         assert stats_dir_hint.ntlm is True
         assert stats_dir_hint.item_count == 2
 
@@ -788,7 +807,7 @@ class TestBloomFilter:
         empty_txt = tmp_path / "empty.txt"
         empty_txt.write_text("", encoding="utf-8")
         empty_bloom = tmp_path / "empty.pwned-bloom"
-        empty_stats = build_bloom_filter(empty_txt, empty_bloom)
+        empty_stats = build_bloom_filter(empty_txt, empty_bloom, allow_partial=True)
         assert empty_stats.item_count == 0
         assert empty_stats.bit_count == 64
         assert empty_stats.bytes_written == 40
@@ -802,11 +821,11 @@ class TestBloomFilter:
     ) -> None:
         dump = _write_text_dump(tmp_path / "sha1.txt", [(_sha1("pw"), 1)])
         out = tmp_path / "out.pwned-bloom"
-        build_bloom_filter(dump, out)
+        build_bloom_filter(dump, out, allow_partial=True)
 
         with pytest.raises(FileExistsError, match="overwrite=True"):
             build_bloom_filter(dump, out)
-        assert build_bloom_filter(dump, out, overwrite=True).item_count == 1
+        assert build_bloom_filter(dump, out, overwrite=True, allow_partial=True).item_count == 1
 
         with pytest.raises(FileNotFoundError):
             build_bloom_filter(tmp_path / "missing.txt", tmp_path / "x.pwned-bloom")
@@ -838,7 +857,9 @@ class TestBloomFilter:
 
         monkeypatch.setattr("pwned.offline_index.os.replace", boom_replace)
         with pytest.raises(OSError, match="disk full"):
-            build_bloom_filter(dump, clean_dir / "fail.pwned-bloom", overwrite=True)
+            build_bloom_filter(
+                dump, clean_dir / "fail.pwned-bloom", overwrite=True, allow_partial=True
+            )
         assert list(clean_dir.iterdir()) == []
 
 
@@ -859,7 +880,7 @@ def test_index_publication_preserves_concurrent_output(
     monkeypatch.setattr(tempfile, "mkstemp", race)
     build = build_compact_index if compact else build_bloom_filter
     with pytest.raises(FileExistsError):
-        build(source, output)
+        build(source, output, allow_partial=True)
     assert output.read_bytes() == b"other writer"
     assert not list(tmp_path.glob("*.tmp"))
 
@@ -868,8 +889,8 @@ def test_binary_readers_reject_expanding_unicode(tmp_path: Path) -> None:
     source = _write_text_dump(tmp_path / "source.txt", [("F" * 40, 3)])
     compact = tmp_path / "compact"
     bloom = tmp_path / "bloom"
-    build_compact_index(source, compact)
-    build_bloom_filter(source, bloom)
+    build_compact_index(source, compact, allow_partial=True)
+    build_bloom_filter(source, bloom, allow_partial=True)
     with CompactIndexReader(compact) as index, BloomFilterReader(bloom) as presence:
         assert index.get_range("fffff") == {"F" * 35: 3}
         for reader in (index, presence):

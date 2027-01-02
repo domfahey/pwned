@@ -432,7 +432,7 @@ class TestOfflineCompactAndBloomMode:
             ],
         )
         compact_path = tmp_path / "sha1.pwnb"
-        build_compact_index(src, compact_path)
+        build_compact_index(src, compact_path, allow_partial=True)
 
         with create_range_server(
             host="127.0.0.1", port=0, offline_db=compact_path, allow_partial=True
@@ -459,7 +459,7 @@ class TestOfflineCompactAndBloomMode:
         suffix = ntlm_hash[5:]
         src = _write_dump(tmp_path / "ntlm.txt", [(ntlm_hash, 88)])
         compact_ntlm = tmp_path / "ntlm.pwnb"
-        build_compact_index(src, compact_ntlm, ntlm=True)
+        build_compact_index(src, compact_ntlm, ntlm=True, allow_partial=True)
 
         # Opening NTLM compact index in SHA-1 mode fails before binding a socket
         with monkeypatch.context() as mp:
@@ -486,11 +486,11 @@ class TestOfflineCompactAndBloomMode:
     ) -> None:
         sha1_src = _write_dump(tmp_path / "sha1.txt", [(_sha1_hex("password"), 10)])
         bloom_sha1 = tmp_path / "sha1.pwnl"
-        build_bloom_filter(sha1_src, bloom_sha1)
+        build_bloom_filter(sha1_src, bloom_sha1, allow_partial=True)
 
         ntlm_src = _write_dump(tmp_path / "ntlm.txt", [(_ntlm_hex("password"), 10)])
         bloom_ntlm = tmp_path / "ntlm.pwnl"
-        build_bloom_filter(ntlm_src, bloom_ntlm, ntlm=True)
+        build_bloom_filter(ntlm_src, bloom_ntlm, ntlm=True, allow_partial=True)
 
         def fail_http_server(*args: Any, **kwargs: Any) -> Any:
             raise AssertionError("HTTP server socket must not be bound for Bloom filters")
@@ -517,7 +517,7 @@ class TestOfflineCompactAndBloomMode:
             ],
         )
         compact_path = tmp_path / "sha1.pwnb"
-        build_compact_index(src, compact_path)
+        build_compact_index(src, compact_path, allow_partial=True)
 
         server = create_range_server(
             host="127.0.0.1", port=0, offline_db=compact_path, allow_partial=True
@@ -558,7 +558,7 @@ class TestOfflineCompactAndBloomMode:
         expected_padded_lines = 800 + (int(prefix, 16) % 201)
         src = _write_dump(tmp_path / "ntlm.txt", [(ntlm_hash, 555)])
         compact_ntlm = tmp_path / "ntlm.pwnb"
-        build_compact_index(src, compact_ntlm, ntlm=True)
+        build_compact_index(src, compact_ntlm, ntlm=True, allow_partial=True)
 
         server = create_range_server(
             host="127.0.0.1", port=0, offline_db=compact_ntlm, allow_partial=True, ntlm=True

@@ -249,7 +249,7 @@ class TestRunDoctor:
         assert res_auto.offline_db_kind == "directory"
         assert res_auto.offline_db_mode == "ntlm"
         assert res_auto.offline_db_entries == 1
-        assert {c.name: c for c in res_auto.checks}["offline_db"].status == "ok"
+        assert {c.name: c for c in res_auto.checks}["offline_db"].status == "warn"
 
         # Explicit conflicting ntlm=False -> error
         res_mismatch = run_doctor(
@@ -386,7 +386,7 @@ class TestRunDoctor:
         )
         sha1_src.write_text("".join(sha1_lines), encoding="utf-8")
         compact_sha1 = tmp_path / "sha1.pwnb"
-        build_compact_index(sha1_src, compact_sha1)
+        build_compact_index(sha1_src, compact_sha1, allow_partial=True)
 
         # Auto-detected SHA-1 compact index
         res_sha1 = run_doctor(
@@ -399,7 +399,7 @@ class TestRunDoctor:
         assert res_sha1.offline_db_mode == "sha1"
         assert res_sha1.offline_db_entries == 2
         sha1_check = {c.name: c for c in res_sha1.checks}["offline_db"]
-        assert sha1_check.status == "ok"
+        assert sha1_check.status == "warn"
         assert "Compact binary index" in sha1_check.detail
         assert "SHA1" in sha1_check.detail
         assert "2 records" in sha1_check.detail
@@ -432,7 +432,7 @@ class TestRunDoctor:
         ntlm_src = tmp_path / "ntlm_src.txt"
         ntlm_src.write_text(f"{_ntlm_hex('password')}:12\n", encoding="utf-8")
         compact_ntlm = tmp_path / "ntlm.pwnb"
-        build_compact_index(ntlm_src, compact_ntlm, ntlm=True)
+        build_compact_index(ntlm_src, compact_ntlm, ntlm=True, allow_partial=True)
 
         res_ntlm = run_doctor(
             offline_db=compact_ntlm,
@@ -444,7 +444,7 @@ class TestRunDoctor:
         assert res_ntlm.offline_db_mode == "ntlm"
         assert res_ntlm.offline_db_entries == 1
         ntlm_check = {c.name: c for c in res_ntlm.checks}["offline_db"]
-        assert ntlm_check.status == "ok"
+        assert ntlm_check.status == "warn"
         assert "NTLM" in ntlm_check.detail
         assert "1 records" in ntlm_check.detail
 
@@ -485,7 +485,9 @@ class TestRunDoctor:
             encoding="utf-8",
         )
         bloom_sha1 = tmp_path / "sha1.pwnl"
-        sha1_stats = build_bloom_filter(sha1_src, bloom_sha1, false_positive_rate=0.01)
+        sha1_stats = build_bloom_filter(
+            sha1_src, bloom_sha1, false_positive_rate=0.01, allow_partial=True
+        )
 
         # Auto-detected SHA-1 Bloom filter
         res_sha1 = run_doctor(
@@ -498,7 +500,7 @@ class TestRunDoctor:
         assert res_sha1.offline_db_mode == "sha1"
         assert res_sha1.offline_db_entries == sha1_stats.item_count
         sha1_check = {c.name: c for c in res_sha1.checks}["offline_db"]
-        assert sha1_check.status == "ok"
+        assert sha1_check.status == "warn"
         assert "Bloom filter" in sha1_check.detail
         assert "SHA1" in sha1_check.detail
         assert f"{sha1_stats.item_count} items" in sha1_check.detail
@@ -521,7 +523,7 @@ class TestRunDoctor:
         ntlm_src = tmp_path / "ntlm_src.txt"
         ntlm_src.write_text(f"{_ntlm_hex('password')}:7\n", encoding="utf-8")
         bloom_ntlm = tmp_path / "ntlm.pwnl"
-        ntlm_stats = build_bloom_filter(ntlm_src, bloom_ntlm, ntlm=True)
+        ntlm_stats = build_bloom_filter(ntlm_src, bloom_ntlm, ntlm=True, allow_partial=True)
 
         res_ntlm = run_doctor(
             offline_db=bloom_ntlm,

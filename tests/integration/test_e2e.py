@@ -860,7 +860,7 @@ class TestDoctorCommand:
         by_name = {c["name"]: c for c in data["checks"]}
         assert by_name["pwned_passwords_api"]["status"] == "ok"
         assert by_name["hibp_api"]["status"] == "ok"
-        assert by_name["offline_db"]["status"] == "ok"
+        assert by_name["offline_db"]["status"] == "warn"
         assert by_name["subscription"]["status"] == "skipped"
 
 
@@ -875,7 +875,9 @@ class TestOfflineIndexCommands:
         compact_path = tmp_path / "out.pwned-bin"
         bloom_path = tmp_path / "out.pwned-bloom"
 
-        compact_stats = _run_json("offline", "compact", str(dump_file), str(compact_path))
+        compact_stats = _run_json(
+            "offline", "compact", "--allow-partial", str(dump_file), str(compact_path)
+        )
         assert isinstance(compact_stats, dict)
         assert compact_stats["record_count"] == 2
         assert compact_stats["ntlm"] is False
@@ -890,6 +892,7 @@ class TestOfflineIndexCommands:
         bloom_stats = _run_json(
             "offline",
             "build-bloom",
+            "--allow-partial",
             str(compact_path),
             str(bloom_path),
             "--fpr",
@@ -900,11 +903,21 @@ class TestOfflineIndexCommands:
         assert bloom_stats["ntlm"] is False
         assert bloom_path.is_file()
 
-        pw_bloom = _run_json("password", "--offline-db", str(bloom_path), "password")
+        pw_bloom = _run_json(
+            "password", "--allow-partial", "--offline-db", str(bloom_path), "password"
+        )
         assert isinstance(pw_bloom, dict)
         assert "password" not in pw_bloom
         assert pw_bloom["count"] == 1
-        _run_exit(8, "password", "--offline-db", str(bloom_path), "password", "--fail-if-pwned")
+        _run_exit(
+            8,
+            "password",
+            "--allow-partial",
+            "--offline-db",
+            str(bloom_path),
+            "password",
+            "--fail-if-pwned",
+        )
 
         doctor_compact = _run_json(
             "doctor",

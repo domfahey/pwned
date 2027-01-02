@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import platform
 import re
 import stat
@@ -21,7 +22,13 @@ from pwned.config import (
 )
 from pwned.models import NonNegativeInt, _HIBPBase
 from pwned.offline import OfflinePasswordsClient, _detect_directory_mode, _find_line_start
-from pwned.offline_index import BloomFilterReader, CompactIndexReader, detect_offline_format
+from pwned.offline_index import (
+    PREFIX_COUNT,
+    BloomFilterReader,
+    CompactIndexReader,
+    _describe_missing_ranges,
+    detect_offline_format,
+)
 from pwned.passwords import PwnedPasswordsClient
 
 _PREFIX_FILE_RE = re.compile(r"^[0-9A-Fa-f]{5}\.txt$")
@@ -97,6 +104,23 @@ def _sample_line_offsets(handle: BinaryIO, size: int) -> list[int]:
     return offsets
 
 
+def _ranges_check(detail: str, range_count: int | None) -> DoctorCheck:
+    """Report offline data that can be read, with a warning if ranges are missing."""
+    if range_count is None:
+        detail += (
+            " It was built by v0.12.0 or earlier, so it can't show whether ranges are missing. "
+            "Rebuild it to find out."
+        )
+    elif range_count < PREFIX_COUNT:
+        detail += (
+            f" {_describe_missing_ranges(range_count)}. Use a complete download, unless the "
+            "data is partial on purpose."
+        )
+    else:
+        return DoctorCheck(name="offline_db", status="ok", detail=detail)
+    return DoctorCheck(name="offline_db", status="warn", detail=detail)
+
+
 def _inspect_offline_db(
     offline_db: Path, *, ntlm: bool | None
 ) -> tuple[
@@ -135,11 +159,13 @@ def _inspect_offline_db(
                     None,
                     DoctorCheck(name="offline_db", status="error", detail=str(exc)),
                 )
-            prefix_files = sum(
-                1
-                for item in offline_db.iterdir()
-                if item.is_file() and _PREFIX_FILE_RE.fullmatch(item.name)
-            )
+            prefix_files = 0
+            ranges = bytearray(PREFIX_COUNT)
+            with os.scandir(offline_db) as entries:
+                for entry in entries:
+                    if _PREFIX_FILE_RE.fullmatch(entry.name) and entry.is_file():
+                        prefix_files += 1
+                        ranges[int(entry.name[:5], 16)] |= entry.stat().st_size > 0
             resolved_mode: Literal["sha1", "ntlm"] = "ntlm" if effective_ntlm else "sha1"
             if prefix_files == 0:
                 return (
@@ -156,10 +182,9 @@ def _inspect_offline_db(
                 "directory",
                 resolved_mode,
                 prefix_files,
-                DoctorCheck(
-                    name="offline_db",
-                    status="ok",
-                    detail=f"Directory ({resolved_mode.upper()}): {prefix_files:,} prefix files",
+                _ranges_check(
+                    f"Directory ({resolved_mode.upper()}): {prefix_files:,} prefix files.",
+                    sum(ranges),
                 ),
             )
 
@@ -168,17 +193,15 @@ def _inspect_offline_db(
             with CompactIndexReader(offline_db, ntlm=ntlm) as reader:
                 compact_mode: Literal["sha1", "ntlm"] = "ntlm" if reader.ntlm else "sha1"
                 record_count = reader.record_count
+                compact_ranges = reader.range_count
             return (
                 "compact",
                 compact_mode,
                 record_count,
-                DoctorCheck(
-                    name="offline_db",
-                    status="ok",
-                    detail=(
-                        f"Compact binary index ({compact_mode.upper()}, "
-                        f"{record_count} records) verified."
-                    ),
+                _ranges_check(
+                    f"Compact binary index ({compact_mode.upper()}, {record_count} records) "
+                    "verified.",
+                    compact_ranges,
                 ),
             )
 
@@ -189,17 +212,15 @@ def _inspect_offline_db(
                 item_count = reader.item_count
                 bit_count = reader.bit_count
                 num_hashes = reader.num_hashes
+                bloom_ranges = reader.range_count
             return (
                 "bloom",
                 bloom_mode,
                 item_count,
-                DoctorCheck(
-                    name="offline_db",
-                    status="ok",
-                    detail=(
-                        f"Bloom filter ({bloom_mode.upper()}, {item_count} items, "
-                        f"{bit_count} bits, k={num_hashes}) verified."
-                    ),
+                _ranges_check(
+                    f"Bloom filter ({bloom_mode.upper()}, {item_count} items, "
+                    f"{bit_count} bits, k={num_hashes}) verified.",
+                    bloom_ranges,
                 ),
             )
 
