@@ -33,7 +33,7 @@ Save this as `/srv/pwned/compose.yaml`:
 name: pwned
 
 x-pwned: &pwned
-  image: ghcr.io/domfahey/pwned:0.12.0
+  image: ghcr.io/domfahey/pwned:0.13.0
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
@@ -127,7 +127,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: serve
-          image: ghcr.io/domfahey/pwned:0.12.0
+          image: ghcr.io/domfahey/pwned:0.13.0
           args: [serve, --host, 0.0.0.0, --offline-db, /data/pwned-sha1]
           ports:
             - containerPort: 8080
@@ -193,7 +193,7 @@ spec:
                     matchLabels: {app: pwned-serve}
           containers:
             - name: update
-              image: ghcr.io/domfahey/pwned:0.12.0
+              image: ghcr.io/domfahey/pwned:0.13.0
               args: [offline, download, /data/pwned-sha1, --max-retries, "10"]
               securityContext:
                 allowPrivilegeEscalation: false
@@ -238,8 +238,8 @@ On a connected machine with about 200 GB of free disk space, download the data, 
 pwned offline download pwned-sha1 --max-retries 10
 pwned offline compact pwned-sha1 pwned-sha1.pwnb --overwrite
 sha256sum pwned-sha1.pwnb > pwned-sha1.pwnb.sha256
-docker pull ghcr.io/domfahey/pwned:0.12.0
-docker save --output pwned-image.tar ghcr.io/domfahey/pwned:0.12.0
+docker pull ghcr.io/domfahey/pwned:0.13.0
+docker save --output pwned-image.tar ghcr.io/domfahey/pwned:0.13.0
 ```
 
 Carry the files across. On the server, set up the Compose files as above, with two changes to `compose.yaml`: remove the `update` service, and change `/data/pwned-sha1` to `/data/pwned-sha1.pwnb`. Then, in the folder with the files you carried:
