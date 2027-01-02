@@ -145,7 +145,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **CSV parser errors crash the MCP server** — a `csv.Error` (for example an oversized field) escapes the `audit_vault` tool's error handling, so one bad file ends the `pwned mcp` stdio loop.
 - [x] **KeePass credential errors exit 1** — a wrong KeePass master password or corrupt `.kdbx` raises pykeepass's own exceptions, which `audit` doesn't catch, printing a traceback instead of exiting 7.
 - [x] **Range server leaks its port on backend errors** — `PwnedRangeServer` binds the socket before opening its backend and doesn't close it if that fails.
-- [ ] **Directory refresh stats** — `hashes_written` omits prefixes skipped as unchanged (HTTP 304), so incremental refreshes under-report the dataset size.
+- [x] **Directory refresh stats** — not a bug: `hashes_written` counts only the hashes written in that run, as [documented](offline-and-mcp.md#resumable-offline-hash-dump-downloader). A total would mean reading the whole dataset on every update.
 
 ### Security
 - [x] **Secrets in error output (priority)** — a failed webhook post echoes the full webhook URL (the credential) to stderr, and `monitor` config validation errors echo the expanded GitHub token or SMTP password. Report status code and host only, and set `hide_input_in_errors` on the notification config models.
@@ -163,7 +163,7 @@ Issues found in a code audit of v0.6.1 (November 2026). Items marked **(priority
 - [x] **Rate-limit audit email lookups** — account and stealer-log lookups follow the subscription's requests-per-minute limit. A failed lookup is counted in `failed_accounts` and the audit continues, then exits 5 or 6.
 - [ ] **Lock-free text-file backend for `pwned serve`** — the single-file backend serializes every lookup behind one lock; mmap the file as the compact backend does.
 - [ ] **Single-pass Bloom builds** — `offline build-bloom` from a text dump or directory parses every record twice, once just to count. Count newlines on raw bytes, or recommend building from a `PWNB` index.
-- [ ] **Non-blocking download writes** — `offline download` writes shards and rewrites the ETag index synchronously on the event loop, stalling all workers.
+- [x] **Non-blocking download writes** — measured and left out. Writing in a background thread was 9% faster against the live service and 11% slower in a simulation, and a cancelled download could still be writing. Saving the ETag index takes about 5 seconds of a whole download.
 - [x] **Concurrent MCP audits** — online `audit_vault` calls check up to 10 passwords at a time, like `pwned audit`.
 - [x] **Cache eviction** — storing a response deletes expired entries and leftover temporary files, on the first store and then at most once an hour.
 - [ ] **Incremental async batch progress** — async password batches report progress only after every lookup finishes.
